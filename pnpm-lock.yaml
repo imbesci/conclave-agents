@@ -25,12 +25,12 @@ importers:
 
   packages/harness:
     dependencies:
-      '@conclave/agent-defs':
-        specifier: workspace:*
-        version: link:../agent-defs
       '@aws-sdk/rds-signer':
         specifier: ^3.700.0
         version: 3.1194.0
+      '@conclave/agent-defs':
+        specifier: workspace:*
+        version: link:../agent-defs
       '@earendil-works/chord':
         specifier: 1.10.0
         version: 1.10.0(esbuild@0.28.2)(ws@8.23.4)
@@ -62,6 +62,9 @@ importers:
 
   services/api:
     dependencies:
+      '@aws-sdk/client-kms':
+        specifier: ^3.1194.0
+        version: 3.1194.0
       '@conclave/agent-defs':
         specifier: workspace:*
         version: link:../../packages/agent-defs
@@ -71,9 +74,6 @@ importers:
       '@conclave/worker':
         specifier: workspace:*
         version: link:../worker
-      '@aws-sdk/client-kms':
-        specifier: ^3.1194.0
-        version: 3.1194.0
       '@temporalio/client':
         specifier: 1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
@@ -83,15 +83,15 @@ importers:
 
   services/worker:
     dependencies:
+      '@aws-sdk/client-kms':
+        specifier: ^3.1194.0
+        version: 3.1194.0
       '@conclave/agent-defs':
         specifier: workspace:*
         version: link:../../packages/agent-defs
       '@conclave/harness':
         specifier: workspace:*
         version: link:../../packages/harness
-      '@aws-sdk/client-kms':
-        specifier: ^3.1194.0
-        version: 3.1194.0
       '@opentelemetry/api':
         specifier: ^1.9.0
         version: 1.10.0
