@@ -1,0 +1,55 @@
+image:
+  repository: 000000000000.dkr.ecr.us-east-1.amazonaws.com/conclave-agents
+  tag: latest
+  pullPolicy: IfNotPresent
+
+aws:
+  region: us-east-1
+
+# Temporal: the self-hosted chart in conclave-platform, or Temporal Cloud (then also set tls).
+temporal:
+  address: temporal-frontend.temporal.svc.cluster.local:7233
+  namespace: default
+  taskQueue: conclave-agents
+  # KMS key ID or ARN for Temporal payload encryption (envelope AES-256-GCM).
+  kmsKeyId: ""
+
+model:
+  provider: bedrock                      # or "scripted" for a cluster without Bedrock
+  id: us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  specialistId: ""                       # optional smaller/faster model for analyst, researcher, reviewer
+
+# Agents' own state (leases, parked calls) on the app RDS, signing in with IAM.
+db:
+  url: postgresql://conclave_agents@conclave-app.cluster-xxxx.us-east-1.rds.amazonaws.com:5432/conclave_agents
+  iamAuth: true
+
+# Each task's Pi Durable storage (JSONL) lives on EFS so any worker can resume it; one writer at a time is enforced by
+# a lease, and a writer that lost its lease stops before its next commit.
+harnessStorage:
+  storageClass: efs-sc
+  size: 100Gi
+
+core:
+  sessionUrl: http://conclave-session.core.svc.cluster.local
+  brokerUrl: http://conclave-broker.core.svc.cluster.local
+
+mcpServers: >-
+  store1=http://conclave-mcp-store1.data.svc.cluster.local/mcp,
+  docs=http://conclave-mcp-docs.data.svc.cluster.local/mcp,
+  crm=http://conclave-mcp-crm.data.svc.cluster.local/mcp,
+  actions=http://conclave-mcp-actions.data.svc.cluster.local/mcp,
+  sandbox=http://conclave-sandbox-mcp.sandbox.svc.cluster.local/mcp
+
+worker:
+  replicas: 3
+  maxActivations: 20
+  resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { memory: 2Gi } }
+
+api:
+  replicas: 2
+  allowedCallers: "edge:conclave-edge-api"
+  resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 512Mi } }
+
+otel:
+  endpoint: http://otel-collector.observability:4318

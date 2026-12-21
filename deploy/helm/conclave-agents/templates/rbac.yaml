@@ -1,0 +1,24 @@
+# Agents API verifies callers' projected service-account tokens with Kubernetes TokenReview.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: conclave-agents-tokenreview
+  labels: { app.kubernetes.io/part-of: conclave }
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: conclave-agents-tokenreview
+  labels: { app.kubernetes.io/part-of: conclave }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: conclave-agents-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: conclave-agents-api
+    namespace: {{ .Release.Namespace }}

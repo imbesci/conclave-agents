@@ -1,0 +1,344 @@
+/** Starting and steering task workflows & Temporal playbook schedules, for the agents API (and tests). */
+import {
+  Client,
+  Connection,
+  ScheduleAlreadyRunning,
+  ScheduleNotFoundError,
+  ScheduleOverlapPolicy,
+  WorkflowIdReusePolicy,
+} from "@temporalio/client";
+import type { Duration } from "@temporalio/common";
+import type { CoreClient, PlaybookRecord } from "@conclave/harness";
+
+import { createDataConverter } from "./codec.ts";
+import {
+  agentTask,
+  approvalDecided,
+  cancelTask,
+  type Decision,
+  type ScheduledPlaybookInput,
+  scheduledPlaybookTask,
+  type Steer,
+  steerTask,
+  type TaskState,
+  taskState,
+} from "./workflows.ts";
+
+export const TASK_QUEUE = process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents";
+export const SCHEDULE_PREFIX = "conclave-playbook:";
+export const workflowIdFor = (rootTaskId: string) => `conclave-task-${rootTaskId}`;
+
+/** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
+export const scheduleIdFor = (
+  divisionId: string | null | undefined,
+  slug: string,
+) =>
+  divisionId
+    ? `conclave-playbook:div:${divisionId}:${slug}`
+    : `conclave-playbook:global:${slug}`;
+
+export type ScheduleStatus = {
+  schedule_id: string;
+  playbook_id?: string;
+  division_id?: string | null;
+  slug?: string;
+  cron?: string | null;
+  timezone?: string;
+  paused: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  num_actions: number;
+  running_actions: number;
+};
+
+export async function temporalClient(
+  address = process.env.TEMPORAL_ADDRESS ?? "localhost:7233",
+): Promise<Client> {
+  const connection = await Connection.connect({ address });
+  return new Client({
+    connection,
+    namespace: process.env.TEMPORAL_NAMESPACE ?? "default",
+    dataConverter: createDataConverter(),
+  });
+}
+
+export async function startTask(
+  client: Client,
+  rootTaskId: string,
+  prompt: string,
+): Promise<string> {
+  const workflowId = workflowIdFor(rootTaskId);
+  await client.workflow.start(agentTask, {
+    taskQueue: TASK_QUEUE,
+    workflowId,
+    args: [{ rootTaskId, prompt }],
+    workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+  });
+  return workflowId;
+}
+
+export async function decide(
+  client: Client,
+  workflowId: string,
+  decision: Decision,
+): Promise<void> {
+  await client.workflow.getHandle(workflowId).signal(approvalDecided, decision);
+}
+
+export async function steer(
+  client: Client,
+  rootTaskId: string,
+  s: Steer,
+): Promise<void> {
+  await client.workflow
+    .getHandle(workflowIdFor(rootTaskId))
+    .signal(steerTask, s);
+}
+
+export async function cancel(
+  client: Client,
+  rootTaskId: string,
+): Promise<void> {
+  await client.workflow.getHandle(workflowIdFor(rootTaskId)).signal(cancelTask);
+}
+
+export async function state(
+  client: Client,
+  rootTaskId: string,
+): Promise<TaskState> {
+  return client.workflow.getHandle(workflowIdFor(rootTaskId)).query(taskState);
+}
+
+function parseNoteMeta(note?: string): {
+  playbookId?: string;
+  version?: number;
+  updatedAt?: string;
+} {
+  if (!note) return {};
+  const idMatch = /\((pbk_[a-zA-Z0-9_-]+)\)/.exec(note);
+  const verMatch = /\bv(\d+)\b/.exec(note);
+  const updMatch = /\bupdated=([^\s)]+)/.exec(note);
+  return {
+    playbookId: idMatch?.[1],
+    version: verMatch ? Number(verMatch[1]) : undefined,
+    updatedAt: updMatch?.[1],
+  };
+}
+
+function formatScheduleStatus(
+  scheduleId: string,
+  desc: Awaited<
+    ReturnType<ReturnType<Client["schedule"]["getHandle"]>["describe"]>
+  >,
+  extra?: Partial<ScheduleStatus>,
+): ScheduleStatus {
+  const next = desc.info.nextActionTimes[0];
+  const recent = desc.info.recentActions.at(-1);
+  const lastAt = recent?.takenAt ?? recent?.scheduledAt;
+  const actionArgs = (
+    desc.action as { args?: [{ playbookId?: string }] } | undefined
+  )?.args?.[0];
+  return {
+    schedule_id: scheduleId,
+    playbook_id: extra?.playbook_id ?? actionArgs?.playbookId ?? parseNoteMeta(desc.state.note).playbookId,
+    division_id: extra?.division_id,
+    slug: extra?.slug,
+    cron: extra?.cron,
+    timezone: extra?.timezone ?? desc.spec.timezone,
+    paused: desc.state.paused,
+    next_run_at: next ? next.toISOString() : null,
+    last_run_at: lastAt ? lastAt.toISOString() : null,
+    num_actions: desc.info.numActionsTaken,
+    running_actions: desc.info.runningActions.length,
+  };
+}
+
+/** Create, update, pause, or delete the Temporal Schedule matching a playbook row. */
+export async function syncPlaybookSchedule(
+  client: Client,
+  pb: PlaybookRecord,
+  opts: { isReconcile?: boolean } = {},
+): Promise<ScheduleStatus | null> {
+  const scheduleId = scheduleIdFor(pb.division_id, pb.slug);
+  const cron = (pb.schedule_cron ?? "").trim();
+  const timezone = (pb.schedule_timezone ?? "America/New_York").trim();
+  const handle = client.schedule.getHandle(scheduleId);
+
+  if (!cron) {
+    try {
+      await handle.delete();
+    } catch (err) {
+      if (!(err instanceof ScheduleNotFoundError)) throw err;
+    }
+    return null;
+  }
+
+  const spec = { cronExpressions: [cron], timezone };
+  const action = {
+    type: "startWorkflow" as const,
+    workflowType: scheduledPlaybookTask,
+    taskQueue: TASK_QUEUE,
+    args: [
+      { playbookId: pb.playbook_id, triggerKind: "scheduled" },
+    ] as [ScheduledPlaybookInput],
+  };
+  const catchupWindow = (process.env.CONCLAVE_SCHEDULE_CATCHUP_WINDOW ??
+    "15 minutes") as Duration;
+  const policies = {
+    overlap: ScheduleOverlapPolicy.SKIP,
+    catchupWindow,
+    pauseOnFailure: false,
+  };
+  const updatedTag = pb.updated_at ? ` updated=${pb.updated_at}` : "";
+  const stateObj = {
+    paused: !pb.schedule_enabled,
+    note: `Playbook ${pb.slug} v${pb.version} (${pb.playbook_id})${updatedTag}`,
+  };
+
+  try {
+    await client.schedule.create({
+      scheduleId,
+      spec,
+      action,
+      policies,
+      state: stateObj,
+    });
+  } catch (err) {
+    if (!(err instanceof ScheduleAlreadyRunning)) throw err;
+    await handle.update((prev) => {
+      // During startup reconciliation, never clobber a newer live schedule update (H6).
+      if (opts.isReconcile) {
+        const meta = parseNoteMeta(prev.state.note);
+        if (meta.version !== undefined && meta.version > pb.version) {
+          return prev as unknown as Parameters<typeof handle.update>[0] extends (
+            p: any,
+          ) => infer R
+            ? R
+            : never;
+        }
+        if (
+          meta.version === pb.version &&
+          meta.updatedAt &&
+          pb.updated_at &&
+          meta.updatedAt > pb.updated_at
+        ) {
+          return prev as unknown as Parameters<typeof handle.update>[0] extends (
+            p: any,
+          ) => infer R
+            ? R
+            : never;
+        }
+      }
+      return {
+        ...prev,
+        spec,
+        action,
+        policies,
+        state: stateObj,
+      };
+    });
+  }
+
+  const desc = await handle.describe();
+  return formatScheduleStatus(scheduleId, desc, {
+    playbook_id: pb.playbook_id,
+    division_id: pb.division_id,
+    slug: pb.slug,
+    cron,
+    timezone,
+  });
+}
+
+/** Reconcile every playbook from conclave-core into Temporal Schedules, pruning orphans and isolating per-item errors (H5). */
+export async function reconcilePlaybookSchedules(
+  client: Client,
+  core: CoreClient,
+): Promise<ScheduleStatus[]> {
+  const playbooks = await core.listPlaybooks();
+  const activeIds = new Set<string>();
+  const results: ScheduleStatus[] = [];
+  for (const pb of playbooks) {
+    const sid = scheduleIdFor(pb.division_id, pb.slug);
+    if ((pb.schedule_cron ?? "").trim()) {
+      activeIds.add(sid);
+    }
+    try {
+      const st = await syncPlaybookSchedule(client, pb, { isReconcile: true });
+      if (st) results.push(st);
+    } catch (err) {
+      console.warn(
+        `skipping schedule sync for playbook ${pb.playbook_id} (${pb.slug}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  // Prune any orphaned Conclave schedules (both current `:` prefix and legacy `-` prefix) absent from active playbooks.
+  try {
+    for await (const summary of client.schedule.list()) {
+      const sid = summary.scheduleId;
+      if (
+        !sid.startsWith(SCHEDULE_PREFIX) &&
+        !sid.startsWith("conclave-playbook-")
+      ) {
+        continue;
+      }
+      if (!activeIds.has(sid)) {
+        await client.schedule
+          .getHandle(sid)
+          .delete()
+          .catch(() => undefined);
+      }
+    }
+  } catch (err) {
+    console.warn("orphan schedule prune warning:", err);
+  }
+  return results;
+}
+
+/** List live Conclave playbook schedules from Temporal without invoking KMS decrypt on every schedule (M6). */
+export async function listPlaybookSchedules(
+  client: Client,
+  filterIds?: ReadonlySet<string>,
+): Promise<ScheduleStatus[]> {
+  const out: ScheduleStatus[] = [];
+  for await (const summary of client.schedule.list()) {
+    const sid = summary.scheduleId;
+    if (!sid.startsWith(SCHEDULE_PREFIX) && !sid.startsWith("conclave-playbook-")) {
+      continue;
+    }
+    if (filterIds && !filterIds.has(sid)) continue;
+    const next = summary.info?.nextActionTimes?.[0];
+    const recent = summary.info?.recentActions?.at(-1);
+    const lastAt = recent?.takenAt ?? recent?.scheduledAt;
+    const noteMeta = parseNoteMeta(summary.state?.note);
+    out.push({
+      schedule_id: sid,
+      playbook_id: noteMeta.playbookId,
+      timezone: summary.spec?.timezone,
+      paused: Boolean(summary.state?.paused),
+      next_run_at: next ? next.toISOString() : null,
+      last_run_at: lastAt ? lastAt.toISOString() : null,
+      num_actions: summary.info?.recentActions?.length ?? 0,
+      running_actions: 0,
+    });
+  }
+  return out;
+}
+
+/** Immediately fire a Temporal Schedule (respecting SKIP overlap policy). */
+export async function triggerPlaybookSchedule(
+  client: Client,
+  scheduleId: string,
+): Promise<void> {
+  await client.schedule
+    .getHandle(scheduleId)
+    .trigger(ScheduleOverlapPolicy.SKIP);
+}
+
+export {
+  createDataConverter,
+  createPayloadCodec,
+  KmsPayloadCodec,
+  LocalAesPayloadCodec,
+} from "./codec.ts";
+export type { Decision, Steer, TaskState };

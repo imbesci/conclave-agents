@@ -1,0 +1,10 @@
+{
+  "name": "@conclave/agent-defs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./register": "./src/register.ts"
+  }
+}

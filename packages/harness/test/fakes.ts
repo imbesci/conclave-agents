@@ -1,0 +1,343 @@
+/** A fake core (tasks, broker) and real MCP servers over HTTP, for harness tests. */
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import { AGENTS, toolMatches } from "@conclave/agent-defs";
+
+type Task = {
+  task_id: string;
+  space_id: string;
+  epoch: number;
+  requested_by: string;
+  agent_role: string;
+  agent_version: number;
+  parent_task_id: string | null;
+  root_task_id: string;
+  scope: string[];
+  status: string;
+};
+
+async function body(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const text = Buffer.concat(chunks).toString();
+  return text ? JSON.parse(text) : undefined;
+}
+
+function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+function intersect(
+  child: readonly string[],
+  parent: readonly string[],
+): string[] {
+  const out = new Set<string>();
+  for (const c of child)
+    for (const p of parent) {
+      if (toolMatches(p, c) || p === c) out.add(c);
+      else if (c.endsWith(".*") && toolMatches(c, p)) out.add(p);
+    }
+  return [...out].sort();
+}
+
+export class FakeCore {
+  tasks = new Map<string, Task>();
+  mints: { task: string; tool: string }[] = [];
+  delivered: { task: string; body: unknown }[] = [];
+  approvals = new Map<string, string>();
+  toolGates = new Map<
+    string,
+    {
+      approvalId?: string;
+      status: "approval_required" | "approved" | "declined" | "blocked";
+      reason?: string;
+    }
+  >();
+  gateCalls: { tool: string; call_id?: string }[] = [];
+  statuses: { task: string; status: string }[] = [];
+  playbooks = new Map<
+    string,
+    {
+      playbook_id: string;
+      division_id: string | null;
+      space_id: string;
+      slug: string;
+      name: string;
+      version: number;
+      prompt_template: string;
+      role: string;
+      schedule_cron: string | null;
+      schedule_timezone: string;
+      schedule_enabled: boolean;
+    }
+  >();
+  url = "";
+  private server = createServer((req, res) => void this.handle(req, res));
+  private n = 0;
+
+  async start() {
+    this.url = await listen(this.server);
+    return this;
+  }
+
+  stop() {
+    this.server.close();
+  }
+
+  root(role: string, spaceId = "room"): Task {
+    const id = `t_${++this.n}`;
+    const t: Task = {
+      task_id: id,
+      space_id: spaceId,
+      epoch: 1,
+      requested_by: "ana",
+      agent_role: role,
+      agent_version: 1,
+      parent_task_id: null,
+      root_task_id: id,
+      scope: [...(AGENTS as any)[role].tools],
+      status: "running",
+    };
+    this.tasks.set(id, t);
+    return t;
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url!, "http://x");
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (req.method === "POST" && url.pathname === "/v1/task-tokens") {
+      const { task_id, tool } = await body(req);
+      const t = this.tasks.get(task_id);
+      if (!t) return send(res, 404, { detail: "unknown task" });
+      if (t.status !== "running")
+        return send(res, 403, { detail: { reason: `task is ${t.status}` } });
+      if (!t.scope.some((p) => toolMatches(p, tool)))
+        return send(res, 403, {
+          detail: { reason: `${t.requested_by} may not use ${tool}` },
+        });
+      this.mints.push({ task: task_id, tool });
+      return send(res, 200, {
+        token: `tok|${task_id}|${tool}`,
+        expires_at: 0,
+        audience: tool.split(".")[0],
+      });
+    }
+    if (
+      req.method === "POST" &&
+      url.pathname === "/v1/tasks/check-tool-approval"
+    ) {
+      const { tool, call_id } = await body(req);
+      this.gateCalls.push({ tool, call_id });
+      const gate = this.toolGates.get(tool);
+      if (!gate) return send(res, 200, { status: "ok" });
+      return send(res, 200, {
+        status: gate.status,
+        approval_id: gate.approvalId,
+        reason: gate.reason,
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/config/runtime") {
+      return send(res, 200, {
+        version: 1,
+        lead_model: "",
+        specialist_model: "",
+        max_task_runtime_seconds: 1800,
+        actions_frozen: false,
+        disabled_servers: [],
+        disabled_tools: [],
+        replay_safe_tools: [],
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/playbooks") {
+      return send(res, 200, [...this.playbooks.values()]);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "playbooks" &&
+      parts[3] === "trigger"
+    ) {
+      const pb = this.playbooks.get(parts[2]!);
+      if (!pb) return send(res, 404, { detail: "unknown playbook" });
+      const b = await body(req);
+      if ((b?.trigger_kind ?? "scheduled") === "scheduled" && !pb.schedule_enabled) {
+        return send(res, 200, { skipped: true, reason: "playbook schedule is paused" });
+      }
+      const t = this.root(pb.role, pb.space_id);
+      return send(res, 200, {
+        skipped: false,
+        run_id: `pbr_${this.n}`,
+        playbook_id: pb.playbook_id,
+        task_id: t.task_id,
+        space_id: pb.space_id,
+        epoch: t.epoch,
+        prompt: pb.prompt_template,
+        role: pb.role,
+        allowed_tools: [],
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/tasks") {
+      const b = await body(req);
+      const parent = this.tasks.get(b.parent_task_id)!;
+      const id = `t_${++this.n}`;
+      const t: Task = {
+        ...parent,
+        task_id: id,
+        agent_role: b.agent_role,
+        parent_task_id: parent.task_id,
+        scope: intersect((AGENTS as any)[b.agent_role].tools, parent.scope),
+        status: "running",
+      };
+      this.tasks.set(id, t);
+      return send(res, 200, t);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "deliver"
+    ) {
+      const b = await body(req);
+      this.delivered.push({ task: parts[2]!, body: b.body });
+      return send(res, 200, {
+        delivered_to: "space",
+        space_id: "room",
+        message_id: `msg_${this.delivered.length}`,
+      });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "approvals" &&
+      parts.length === 3
+    ) {
+      return send(res, 200, {
+        approval_id: parts[2],
+        task_id: "",
+        status: this.approvals.get(parts[2]!) ?? "pending",
+        approver: "ana",
+      });
+    }
+    if (req.method === "GET" && parts[1] === "tasks" && parts.length === 3) {
+      const t = this.tasks.get(parts[2]!);
+      return t ? send(res, 200, t) : send(res, 404, {});
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "status"
+    ) {
+      const { status } = await body(req);
+      this.statuses.push({ task: parts[2]!, status });
+      const t = this.tasks.get(parts[2]!);
+      if (t) t.status = status;
+      return send(res, 200, {});
+    }
+    send(res, 404, { detail: `no route ${req.method} ${url.pathname}` });
+  }
+}
+
+type ToolImpl = (
+  args: any,
+  token: { task: string; tool: string },
+) => { text: string; meta?: Record<string, unknown>; isError?: boolean };
+
+/** An MCP server that checks our fake tokens name the exact tool, and returns Conclave metadata. */
+export class FakeMcp {
+  url = "";
+  calls: { tool: string; task: string; args: unknown }[] = [];
+  readonly name: string;
+  private readonly tools: Record<
+    string,
+    { schema: z.ZodRawShape; impl: ToolImpl }
+  >;
+  private server: Server;
+
+  constructor(
+    name: string,
+    tools: Record<string, { schema: z.ZodRawShape; impl: ToolImpl }>,
+  ) {
+    this.name = name;
+    this.tools = tools;
+    this.server = createServer((req, res) => void this.handle(req, res));
+  }
+
+  async start() {
+    this.url = `${await listen(this.server)}/mcp`;
+    return this;
+  }
+
+  stop() {
+    this.server.close();
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    const [, task, tool] = (req.headers.authorization ?? "")
+      .replace("Bearer ", "")
+      .split("|");
+    if (!task || !tool?.startsWith(`${this.name}.`)) {
+      res.writeHead(401).end();
+      return;
+    }
+    const mcp = new McpServer({ name: this.name, version: "0" });
+    for (const [name, def] of Object.entries(this.tools)) {
+      mcp.registerTool(
+        name,
+        { description: `${this.name} ${name}`, inputSchema: def.schema },
+        async (args: any) => {
+          if (
+            tool !== `${this.name}.${name}` &&
+            !tool.endsWith(".list_files")
+          ) {
+            return {
+              content: [{ type: "text" as const, text: "refused: wrong tool" }],
+              isError: true,
+            };
+          }
+          this.calls.push({ tool: name, task, args });
+          const out = def.impl(args, { task, tool });
+          return {
+            content: [{ type: "text" as const, text: out.text }],
+            isError: out.isError ?? false,
+            _meta: out.meta
+              ? {
+                  conclave: {
+                    label_ids: [],
+                    server: this.name,
+                    epoch: 1,
+                    task_id: task,
+                    artifact_ids: [],
+                    status: "ok",
+                    approval_id: null,
+                    ...out.meta,
+                  },
+                }
+              : undefined,
+          };
+        },
+      );
+    }
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    res.on("close", () => {
+      void transport.close();
+      void mcp.close();
+    });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, await body(req));
+  }
+}

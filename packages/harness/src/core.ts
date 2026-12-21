@@ -1,0 +1,338 @@
+/** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
+import { readFileSync } from "node:fs";
+
+export type TaskRecord = {
+  task_id: string;
+  space_id: string;
+  epoch: number;
+  requested_by: string;
+  agent_role: string;
+  agent_version: number;
+  parent_task_id: string | null;
+  root_task_id: string;
+  scope: string[];
+  status: string;
+};
+
+export type PlaybookRecord = {
+  playbook_id: string;
+  division_id: string | null;
+  space_id: string | null;
+  slug: string;
+  name: string;
+  version: number;
+  prompt_template: string;
+  role: string;
+  schedule_cron: string | null;
+  schedule_timezone?: string;
+  schedule_enabled: boolean;
+  diff_threshold_pct?: number;
+  updated_at?: string;
+};
+
+export type PlaybookTriggerResult =
+  | { skipped: true; reason: string }
+  | {
+      skipped: false;
+      run_id: string;
+      playbook_id: string;
+      task_id: string;
+      space_id: string;
+      epoch: number;
+      prompt: string;
+      role: string;
+      allowed_tools: string[];
+    };
+
+export class MintDenied extends Error {
+  readonly reason: string;
+  readonly stopped: boolean;
+
+  constructor(reason: string, stopped: boolean) {
+    super(reason);
+    this.reason = reason;
+    this.stopped = stopped;
+  }
+}
+
+export class CoreHttpError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, detail: unknown, message?: string) {
+    super(message ?? `core request failed (${status}): ${JSON.stringify(detail)}`);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export type CoreOptions = {
+  sessionUrl?: string;
+  brokerUrl?: string;
+  service?: string;
+};
+
+function serviceHeaders(service: string): Record<string, string> {
+  const token =
+    process.env.CONCLAVE_SERVICE_AUTH === "k8s"
+      ? readFileSync(
+          process.env.CONCLAVE_PROJECTED_TOKEN ?? "/var/run/secrets/conclave/token",
+          "utf8",
+        ).trim()
+      : (process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token");
+  return { authorization: `Bearer ${token}`, "x-conclave-service": service };
+}
+
+export class CoreClient {
+  readonly sessionUrl: string;
+  readonly brokerUrl: string;
+  readonly service: string;
+
+  constructor(options: CoreOptions = {}) {
+    this.sessionUrl = (
+      options.sessionUrl ??
+      process.env.CONCLAVE_SESSION_URL ??
+      "http://localhost:8101"
+    ).replace(/\/$/, "");
+    this.brokerUrl = (
+      options.brokerUrl ??
+      process.env.CONCLAVE_BROKER_URL ??
+      "http://localhost:8103"
+    ).replace(/\/$/, "");
+    this.service = options.service ?? "agents";
+  }
+
+  headers(): Record<string, string> {
+    return serviceHeaders(this.service);
+  }
+
+  private async request<T>(
+    method: string,
+    url: string,
+    body?: unknown,
+  ): Promise<{ status: number; data: T }> {
+    const r = await fetch(url, {
+      method,
+      headers: { "content-type": "application/json", ...this.headers() },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await r.text();
+    let data: T;
+    try {
+      data = (text ? JSON.parse(text) : undefined) as T;
+    } catch {
+      data = { detail: text.slice(0, 500) } as unknown as T;
+    }
+    return { status: r.status, data };
+  }
+
+  private async ok<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const { status, data } = await this.request<T>(
+      method,
+      `${this.sessionUrl}${path}`,
+      body,
+    );
+    if (status >= 300) {
+      const detail = (data as { detail?: unknown } | undefined)?.detail ?? data;
+      throw new CoreHttpError(
+        status,
+        detail,
+        `core ${method} ${path} failed: ${status} ${JSON.stringify(data)}`,
+      );
+    }
+    return data;
+  }
+
+  createTask(
+    spaceId: string,
+    requestedBy: string,
+    role: string,
+    threadRootId?: string,
+    allowedTools?: string[],
+  ): Promise<TaskRecord> {
+    const body: Record<string, unknown> = {
+      space_id: spaceId,
+      requested_by: requestedBy,
+      agent_role: role,
+    };
+    if (threadRootId) body.thread_root_id = threadRootId;
+    if (allowedTools && allowedTools.length) body.allowed_tools = allowedTools;
+    return this.ok("POST", "/v1/tasks", body);
+  }
+
+  /** Runtime declarative approval gate: checks all enabled approval_policy rules before a tool executes (fail-closed). */
+  async checkToolApproval(
+    taskId: string,
+    tool: string,
+    args: Record<string, unknown>,
+    callId?: string,
+  ): Promise<{
+    status: "ok" | "approval_required" | "approved" | "declined" | "blocked";
+    approval_id?: string;
+    reason?: string;
+  }> {
+    const payload: Record<string, unknown> = { task_id: taskId, tool, args };
+    if (callId) payload.call_id = callId;
+    const { status, data } = await this.request<{
+      status?: string;
+      approval_id?: string;
+      reason?: string;
+      detail?: unknown;
+    }>("POST", `${this.sessionUrl}/v1/tasks/check-tool-approval`, payload);
+    if (status < 200 || status >= 300) {
+      throw new CoreHttpError(
+        status,
+        data?.detail ?? data,
+        `core check-tool-approval failed: ${status} ${JSON.stringify(data)}`,
+      );
+    }
+    const valid = new Set([
+      "ok",
+      "approval_required",
+      "approved",
+      "declined",
+      "blocked",
+    ]);
+    if (!data?.status || !valid.has(data.status)) {
+      throw new Error(
+        `core check-tool-approval returned invalid status: ${JSON.stringify(data)}`,
+      );
+    }
+    return {
+      status: data.status as
+        | "ok"
+        | "approval_required"
+        | "approved"
+        | "declined"
+        | "blocked",
+      approval_id: data.approval_id,
+      reason: data.reason,
+    };
+  }
+
+  /** Live runtime configuration snapshot (dynamic replay-safe tools, model routing, limits). */
+  async runtimeConfig(): Promise<
+    | {
+        lead_model?: string;
+        specialist_model?: string;
+        max_task_runtime_seconds?: number;
+        replay_safe_tools?: string[];
+      }
+    | undefined
+  > {
+    const { status, data } = await this.request<{
+      lead_model?: string;
+      specialist_model?: string;
+      max_task_runtime_seconds?: number;
+      replay_safe_tools?: string[];
+    }>("GET", `${this.sessionUrl}/v1/config/runtime`);
+    return status === 200 ? data : undefined;
+  }
+
+  /** A child's scope is its role's tools within the parent's, worked out by core. */
+  createChildTask(parentTaskId: string, role: string): Promise<TaskRecord> {
+    return this.ok("POST", "/v1/tasks", {
+      parent_task_id: parentTaskId,
+      agent_role: role,
+    });
+  }
+
+  getTask(taskId: string): Promise<TaskRecord> {
+    return this.ok("GET", `/v1/tasks/${taskId}`);
+  }
+
+  setStatus(
+    taskId: string,
+    status: "done" | "cancelled" | "failed",
+  ): Promise<unknown> {
+    return this.ok("POST", `/v1/tasks/${taskId}/status`, { status });
+  }
+
+  deliver(
+    taskId: string,
+    body: Record<string, unknown>,
+    author: string,
+    failed = false,
+  ): Promise<{ delivered_to: string; space_id: string; message_id: string }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/deliver`, {
+      body,
+      author,
+      ...(failed ? { failed: true } : {}),
+    });
+  }
+
+  labelSet(taskId: string): Promise<{ label_ids: number[] }> {
+    return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
+  }
+
+  getApproval(approvalId: string): Promise<{
+    approval_id: string;
+    task_id: string;
+    status: string;
+    approver: string;
+  }> {
+    return this.ok("GET", `/v1/approvals/${approvalId}`);
+  }
+
+  postMessage(
+    spaceId: string,
+    body: Record<string, unknown>,
+    author: string,
+    kind: string,
+    taskId?: string,
+  ): Promise<unknown> {
+    return this.ok("POST", `/v1/spaces/${spaceId}/messages`, {
+      author,
+      kind,
+      body,
+      task_id: taskId,
+    });
+  }
+
+  listPlaybooks(): Promise<PlaybookRecord[]> {
+    return this.ok("GET", "/v1/playbooks");
+  }
+
+  triggerPlaybook(
+    playbookId: string,
+    opts: {
+      triggerKind?: "scheduled" | "manual";
+      triggeredBy?: string;
+      spaceId?: string;
+      input?: string;
+      idempotencyKey?: string;
+    } = {},
+  ): Promise<PlaybookTriggerResult> {
+    return this.ok("POST", `/v1/playbooks/${playbookId}/trigger`, {
+      trigger_kind: opts.triggerKind ?? "scheduled",
+      triggered_by: opts.triggeredBy,
+      space_id: opts.spaceId,
+      input: opts.input ?? "",
+      ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+    });
+  }
+
+  /** A 5-minute token for one tool on one server, for this task only. */
+  async mint(taskId: string, tool: string): Promise<string> {
+    const { status, data } = await this.request<{
+      token?: string;
+      detail?: unknown;
+    }>("POST", `${this.brokerUrl}/v1/task-tokens`, { task_id: taskId, tool });
+    if (status === 200 && data?.token) return data.token;
+    const detail = data?.detail as { reason?: string } | string | undefined;
+    const reason =
+      typeof detail === "string"
+        ? detail
+        : (detail?.reason ?? `refused (${status})`);
+    // A stopped task can't be helped by retrying: the run should end.
+    const stopped = /task is (cancelled|done|failed)|entitlement change/.test(
+      reason,
+    );
+    throw new MintDenied(reason, stopped);
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@conclave/harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@conclave/agent-defs": "workspace:*",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.10.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@opentelemetry/api": "^1.9.0",
+    "pg": "^8.13.0",
+    "@aws-sdk/rds-signer": "^3.700.0"
+  },
+  "devDependencies": {
+    "zod": "^4.0.0"
+  }
+}

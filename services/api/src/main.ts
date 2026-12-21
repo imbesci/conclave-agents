@@ -1,0 +1,388 @@
+/**
+ * The agents API, called by conclave-edge:
+ *   POST /v1/runs                            start a task: core task (pinned to the space's epoch) + workflow
+ *   GET  /v1/runs/{taskId}                   the workflow's state, live steps and queued steers
+ *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity)
+ *   POST /v1/runs/{taskId}/steer             steer a running or sleeping task
+ *   POST /v1/approvals/{approvalId}/decided  route a decision (already recorded in core) to the waiting call
+ *
+ * The decision's status is read from core, never taken from the caller, so this endpoint can only wake a call, not
+ * approve one.
+ */
+import { randomUUID } from "node:crypto";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { request as httpsRequest } from "node:https";
+import { readFileSync } from "node:fs";
+
+import { type Client, ScheduleNotFoundError } from "@temporalio/client";
+import { agent } from "@conclave/agent-defs";
+import {
+  CoreClient,
+  CoreHttpError,
+  type ParkStore,
+  PgState,
+  type SteerStore,
+  type StepStore,
+} from "@conclave/harness";
+import {
+  cancel,
+  decide,
+  listPlaybookSchedules,
+  reconcilePlaybookSchedules,
+  startTask,
+  state,
+  steer,
+  syncPlaybookSchedule,
+  temporalClient,
+  triggerPlaybookSchedule,
+} from "@conclave/worker";
+
+type Deps = {
+  core: CoreClient;
+  temporal: Client;
+  parks: ParkStore;
+  steps?: StepStore;
+  steers?: SteerStore;
+  checkCaller: (h: string | undefined) => Promise<boolean>;
+};
+
+async function json(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  if (!chunks.length) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString());
+  } catch {
+    throw new SyntaxError("invalid JSON body");
+  }
+}
+
+function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+
+function k8sTokenReview(
+  host: string,
+  port: number,
+  ca: Buffer,
+  ownToken: string,
+  callerToken: string,
+): Promise<any> {
+  const body = JSON.stringify({
+    apiVersion: "authentication.k8s.io/v1",
+    kind: "TokenReview",
+    spec: { token: callerToken, audiences: ["conclave-internal"] },
+  });
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      {
+        hostname: host,
+        port,
+        path: "/apis/authentication.k8s.io/v1/tokenreviews",
+        method: "POST",
+        ca,
+        headers: {
+          authorization: `Bearer ${ownToken}`,
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
+        timeout: 5000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c as Buffer));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString()));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      },
+    );
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("TokenReview timed out")));
+    req.write(body);
+    req.end();
+  });
+}
+
+/** Static token locally; Kubernetes TokenReview (audience conclave-internal, trusting cluster CA) in EKS. */
+export function callerCheck(): (
+  header: string | undefined,
+) => Promise<boolean> {
+  if (process.env.CONCLAVE_SERVICE_AUTH !== "k8s") {
+    const expected = `Bearer ${process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token"}`;
+    return async (h) => h === expected;
+  }
+  const host = process.env.KUBERNETES_SERVICE_HOST!;
+  const port = Number(process.env.KUBERNETES_SERVICE_PORT ?? "443");
+  const saDir = "/var/run/secrets/kubernetes.io/serviceaccount";
+  const ca = readFileSync(`${saDir}/ca.crt`);
+  const own = () => readFileSync(`${saDir}/token`, "utf8").trim();
+  const allowed = new Set(
+    (process.env.CONCLAVE_ALLOWED_CALLERS ?? "edge:conclave-edge-api")
+      .split(",")
+      .map((s) => s.trim()),
+  );
+  return async (h) => {
+    if (!h?.startsWith("Bearer ")) return false;
+    try {
+      const review = (await k8sTokenReview(
+        host,
+        port,
+        ca,
+        own(),
+        h.slice(7),
+      )) as {
+        status?: { authenticated?: boolean; user?: { username?: string } };
+      };
+      const user = review.status?.user?.username ?? "";
+      const [, , ns, sa] = user.split(":");
+      return (
+        Boolean(review.status?.authenticated) && allowed.has(`${ns}:${sa}`)
+      );
+    } catch {
+      return false;
+    }
+  };
+}
+
+export function createApi(deps: Deps) {
+  return createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+      if (!(await deps.checkCaller(req.headers.authorization)))
+        return send(res, 401, { detail: "unauthenticated" });
+      const parts = url.pathname.split("/").filter(Boolean);
+
+      if (req.method === "POST" && url.pathname === "/v1/runs") {
+        let b: any;
+        try {
+          b = await json(req);
+        } catch {
+          return send(res, 400, { detail: "invalid JSON body" });
+        }
+        if (!b.space_id || !b.requested_by)
+          return send(res, 400, {
+            detail: "space_id and requested_by are required",
+          });
+        const role = b.role ?? "lead";
+        try {
+          agent(role);
+        } catch {
+          return send(res, 400, { detail: `unknown agent role ${role}` });
+        }
+        const task = await deps.core.createTask(
+          b.space_id,
+          b.requested_by,
+          role,
+          b.thread_root_id,
+          Array.isArray(b.allowed_tools) ? b.allowed_tools : undefined,
+        );
+        let workflowId: string;
+        try {
+          workflowId = await startTask(
+            deps.temporal,
+            task.task_id,
+            String(b.prompt ?? ""),
+          );
+        } catch (err) {
+          // Release concurrency slot cleanly if Temporal fails to start the workflow.
+          await deps.core.setStatus(task.task_id, "failed").catch(() => undefined);
+          throw err;
+        }
+        return send(res, 201, {
+          task_id: task.task_id,
+          workflow_id: workflowId,
+          epoch: task.epoch,
+        });
+      }
+      if (req.method === "GET" && parts[1] === "runs" && parts.length === 3) {
+        const taskId = parts[2]!;
+        const [wf, steps, steers] = await Promise.all([
+          state(deps.temporal, taskId).catch(() => null),
+          deps.steps ? deps.steps.listSteps(taskId) : Promise.resolve([]),
+          deps.steers ? deps.steers.listSteers(taskId) : Promise.resolve([]),
+        ]);
+        return send(res, 200, { ...(wf ?? {}), steps, steers });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "runs" &&
+        parts[3] === "cancel"
+      ) {
+        const taskId = parts[2]!;
+        // Mark cancelled in core right away so broker & MCP guards refuse any further tool calls immediately.
+        await deps.core.setStatus(taskId, "cancelled");
+        await cancel(deps.temporal, taskId).catch(() => undefined);
+        return send(res, 202, { cancelling: true });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "runs" &&
+        parts[3] === "steer"
+      ) {
+        const taskId = parts[2]!;
+        let b: any;
+        try {
+          b = await json(req);
+        } catch {
+          return send(res, 400, { detail: "invalid JSON body" });
+        }
+        const text = String(b.text ?? "").trim();
+        const author = String(b.author ?? "").trim();
+        if (!text || !author)
+          return send(res, 400, { detail: "author and text are required" });
+        const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        const record = deps.steers
+          ? await deps.steers.addSteer({
+              steerId,
+              rootTaskId: taskId,
+              author,
+              text,
+            })
+          : { steerId, rootTaskId: taskId, author, text, applied: false };
+        await steer(deps.temporal, taskId, { steerId, author, text }).catch(
+          () => undefined,
+        );
+        return send(res, 202, { steered: true, steer: record });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "approvals" &&
+        parts[3] === "decided"
+      ) {
+        const approvalId = parts[2]!;
+        const approval = await deps.core.getApproval(approvalId);
+        if (approval.status === "pending")
+          return send(res, 409, { detail: "not decided yet" });
+        const parked = await deps.parks.lookupAll(approvalId);
+        if (!parked.length)
+          return send(res, 404, {
+            detail: "nothing is waiting on this approval",
+          });
+        for (const park of parked) {
+          await decide(deps.temporal, park.workflowId, {
+            approvalId,
+            piTaskId: park.piTaskId,
+            status: approval.status,
+          });
+        }
+        return send(res, 202, {
+          routed: true,
+          workflow_id: parked[0]!.workflowId,
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/v1/schedules") {
+        const idsParam = url.searchParams.get("ids");
+        const filterIds = idsParam
+          ? new Set(
+              idsParam
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+            )
+          : undefined;
+        const schedules = await listPlaybookSchedules(deps.temporal, filterIds);
+        return send(res, 200, schedules);
+      }
+      if (req.method === "POST" && url.pathname === "/v1/schedules/sync") {
+        let b: any;
+        try {
+          b = await json(req);
+        } catch {
+          return send(res, 400, { detail: "invalid JSON body" });
+        }
+        if (b && b.playbook_id && b.slug) {
+          const synced = await syncPlaybookSchedule(deps.temporal, b);
+          return send(res, 200, { synced });
+        }
+        const all = await reconcilePlaybookSchedules(deps.temporal, deps.core);
+        return send(res, 200, { schedules: all });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "schedules" &&
+        parts[3] === "trigger" &&
+        parts.length === 4
+      ) {
+        const scheduleId = decodeURIComponent(parts[2]!);
+        await triggerPlaybookSchedule(deps.temporal, scheduleId);
+        return send(res, 202, { triggered: true, schedule_id: scheduleId });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "playbooks" &&
+        parts[3] === "run" &&
+        parts.length === 4
+      ) {
+        const playbookId = parts[2]!;
+        let b: any;
+        try {
+          b = await json(req);
+        } catch {
+          return send(res, 400, { detail: "invalid JSON body" });
+        }
+        const tr = await deps.core.triggerPlaybook(playbookId, {
+          triggerKind: "manual",
+          triggeredBy: b.requested_by,
+          spaceId: b.space_id,
+          input: String(b.input ?? ""),
+        });
+        if (tr.skipped) {
+          return send(res, 409, { detail: tr.reason });
+        }
+        let workflowId: string;
+        try {
+          workflowId = await startTask(deps.temporal, tr.task_id, tr.prompt);
+        } catch (err) {
+          await deps.core.setStatus(tr.task_id, "failed").catch(() => undefined);
+          throw err;
+        }
+        return send(res, 201, {
+          run_id: tr.run_id,
+          task_id: tr.task_id,
+          workflow_id: workflowId,
+          epoch: tr.epoch,
+        });
+      }
+      send(res, 404, { detail: "not found" });
+    } catch (err) {
+      if (
+        err instanceof CoreHttpError &&
+        [400, 403, 404, 409, 429].includes(err.status)
+      ) {
+        return send(res, err.status, { detail: err.detail });
+      }
+      if (err instanceof ScheduleNotFoundError) {
+        return send(res, 404, { detail: err.message });
+      }
+      if (err instanceof TypeError) {
+        return send(res, 400, { detail: err.message });
+      }
+      send(res, 500, { detail: String(err) });
+    }
+  });
+}
+
+if (import.meta.main) {
+  const state_ = new PgState();
+  await state_.migrate();
+  const server = createApi({
+    core: new CoreClient(),
+    temporal: await temporalClient(),
+    parks: state_,
+    steps: state_,
+    steers: state_,
+    checkCaller: callerCheck(),
+  });
+  const port = Number(process.env.PORT ?? 8401);
+  server.listen(port, () => console.log(`agents api on :${port}`));
+}

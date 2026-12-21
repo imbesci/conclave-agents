@@ -1,0 +1,6 @@
+apiVersion: v2
+name: conclave-agents
+description: Conclave agents - the Temporal worker running Pi Durable harnesses, and the agents API
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

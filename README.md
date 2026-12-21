@@ -1,0 +1,84 @@
+# conclave-agents
+
+The agents namespace of Conclave, in TypeScript: [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable)
+harnesses that run each task's agents, supervised by Temporal, reaching data only through MCP with a fresh task
+token per call.
+
+```
+edge ──POST /v1/runs──▶ agents-api ──▶ core: create task (pinned to the space's epoch)
+                             │
+                             └──▶ Temporal: workflow conclave-task-<id>
+                                      loop: activate ──▶ worker: open the task's Pi storage under a lease,
+                                            │                 run until answered or everything is asleep
+                                            └─ asleep? wait (no worker held) for a decision or the next Pi deadline
+                                      finish ──▶ core: deliver (flow check, then the space or the requester)
+```
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `packages/agent-defs` | Agents as code: `lead`, `analyst`, `researcher`, with tools, delegates, instructions and turn limits; registered with core at worker start |
+| `packages/harness` | The Conclave extension for Pi Durable, the MCP bridge, models, leases and fencing, the run loop, the OpenTelemetry adapter |
+| `services/worker` | The Temporal workflow (`agentTask`), activities, and the worker process |
+| `services/api` | The agents API the edge calls |
+| `deploy/helm/conclave-agents` | Worker and API Deployments, the EFS volume for task storage, default-deny network policy |
+
+## How it works
+
+**One task, one Pi storage.** Each root task gets a JSONL storage directory (EFS on AWS). Subagents live in the same
+storage as conversations owned by the `delegate` call. Pi Durable allows one writer per storage, so an activation
+first takes a lease in Postgres; a fencing wrapper refuses every commit once the lease may have passed to another
+worker, so a paused or partitioned worker fails instead of corrupting the history.
+
+**Tools are MCP calls with a token each.** Every tool an MCP server declares becomes a Pi tool (`store1__search`).
+A call mints a five-minute token from the broker for exactly that tool and this conversation's Conclave task, opens a
+connection with it, calls, and closes. The result's `_meta.conclave` labels and artifacts are recorded in the
+conversation; core's read log is the record delivery and flow checks trust. Calls are replay-safe: reads are, and
+writes are idempotent at the server.
+
+**Approvals hold no process.** When `actions.email_send` answers `approval_required`, the call records which Pi task
+waits on which approval, then parks on a signal keyed by the approval id. The activation ends ("asleep"), and the
+workflow waits. When the requester decides in the edge, core records it and the edge calls
+`POST /v1/approvals/{id}/decided`; the API reads the decision from core (it never trusts the caller), signals the
+workflow, and the next activation delivers the Pi signal. The call wakes, makes the same request, and the server
+sends or refuses.
+
+**Delegation narrows.** `delegate(role, task)` creates a child Conclave task (core intersects the role's tools with the
+parent's), a child conversation owned by the call, and parks until the child's answer settles. Roles a delegate
+needs must be within the lead's scope, which is why the lead's tools include `sandbox.*`.
+
+**Stopped tasks stop.** If the broker refuses a token because the task was cancelled or its epoch revoked, the tool
+result tells the model to finish and ends the round.
+
+**Telemetry.** Pi Durable's spans (submit, task phases) and the bridge's spans (`execute_tool store1.search` with
+task, role, label count and status) go to OpenTelemetry in one trace per input, which is what the task "maze" view
+draws. Attributes carry ids and metadata only, never content.
+
+## Models
+
+`CONCLAVE_MODEL_PROVIDER=bedrock` uses Claude on Amazon Bedrock (`CONCLAVE_MODEL_ID`, default
+`us.anthropic.claude-sonnet-5-5`) with the pod's role. The default, `scripted`, is a planner that searches every data
+tool it has, emails when asked, and answers from what it found, so the stack runs end to end without a model. Tests
+script exact turns with pi-ai's faux provider.
+
+## Run
+
+```sh
+pnpm install
+pnpm test                      # harness tests, and the workflow against a Temporal dev server if `temporal` is installed
+pnpm typecheck
+```
+
+Against a running stack (conclave-platform's `make up` starts everything):
+
+```sh
+temporal server start-dev &
+pnpm worker                    # registers agent definitions, then runs workflows
+PORT=8401 pnpm api
+```
+
+Environment: `CONCLAVE_SESSION_URL`, `CONCLAVE_BROKER_URL`, `CONCLAVE_MCP_SERVERS` (`name=url,...`), `CONCLAVE_AGENTS_DB_URL`,
+`TEMPORAL_ADDRESS`, `CONCLAVE_HARNESS_DIR`, `CONCLAVE_MODEL_PROVIDER`, `CONCLAVE_MODEL_ID`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+Node 22.18+ runs the TypeScript sources directly, so there is no build step; CI type-checks with `tsc`.

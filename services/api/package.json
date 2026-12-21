@@ -1,0 +1,14 @@
+{
+  "name": "@conclave/agents-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@conclave/agent-defs": "workspace:*",
+    "@conclave/harness": "workspace:*",
+    "@conclave/worker": "workspace:*",
+    "@aws-sdk/client-kms": "^3.1194.0",
+    "@temporalio/client": "1.28.0",
+    "pg": "^8.13.0"
+  }
+}

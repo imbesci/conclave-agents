@@ -1,0 +1,123 @@
+/**
+ * Agents as code. Each role declares the tools its job needs; core stores the definition (versioned, so a running
+ * task keeps the version it started with) and the broker mints tokens only for tools the role declares. A subagent's
+ * tools are its role's tools intersected with its parent's, so delegation can only narrow.
+ */
+
+export type AgentDefinition = {
+  readonly role: string;
+  readonly version: number;
+  readonly description: string;
+  /** Namespaced MCP tools forming the permission ceiling registered with core (`server.*` = all tools of server). */
+  readonly tools: readonly string[];
+  /** Optional subset exposed directly to this role's LLM (the rest are delegable-only, e.g. sandbox for analyst). */
+  readonly directTools?: readonly string[];
+  /** Roles this agent may delegate to. */
+  readonly delegates: readonly string[];
+  /** Which model tier this role uses: frontier for lead, faster/smaller for specialists. */
+  readonly modelTier: "lead" | "specialist";
+  readonly instructions: string;
+  readonly maxTurns: number;
+};
+
+const SHARED = [
+  "You work inside Conclave, a shared workspace at a financial firm. Everything you can read has already been limited to",
+  "what every person in this space may see, so never speculate about data you weren't given, and never say that",
+  "something was withheld or why.",
+  "Cite the records and documents you used by their id. Keep answers short and factual.",
+].join(" ");
+
+export const AGENTS = {
+  lead: {
+    role: "lead",
+    version: 1,
+    description: "Answers the space's requests, gathers data, delegates analysis and review, and acts with approval.",
+    // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
+    // only the analyst executes code in a sandbox.
+    tools: [
+      "store1.search", "store1.get", "store1.aggregate", "store1.export",
+      "docs.search", "docs.read", "docs.export",
+      "crm.search", "crm.get",
+      "actions.email_send",
+      "sandbox.*",
+    ],
+    directTools: [
+      "store1.search", "store1.get", "store1.aggregate", "store1.export",
+      "docs.search", "docs.read", "docs.export",
+      "crm.search", "crm.get",
+      "actions.email_send",
+    ],
+    delegates: ["analyst", "researcher", "reviewer"],
+    modelTier: "lead",
+    instructions: [
+      SHARED,
+      "Search the warehouse (store1), the document library (docs) and client notes (crm) as needed.",
+      "For calculations or charts over data, export it and delegate to the analyst, who has the code sandbox.",
+      "For high-stakes memos or external communications, delegate to the reviewer to verify every claim has a source.",
+      "Sending email needs the requester's approval; if a tool says approval is required, wait for it.",
+    ].join("\n"),
+    maxTurns: 24,
+  },
+  analyst: {
+    role: "analyst",
+    version: 1,
+    description: "Works through exported data in a sandbox and returns figures and files.",
+    tools: ["sandbox.*", "store1.export", "docs.export"],
+    delegates: [],
+    modelTier: "specialist",
+    instructions: [
+      SHARED,
+      "You are the only agent with a Linux sandbox with Python (pandas, numpy, duckdb, matplotlib, openpyxl, python-pptx, reportlab).",
+      "Load exported artifacts with sandbox load_data, compute with sandbox python, export raw files with sandbox export,",
+      "or use sandbox render_deliverable to produce board-ready styled .xlsx financial models (with live Excel formulas)",
+      "and .pptx/.pdf IC memos carrying embedded Conclave provenance watermarks.",
+      "Return the numbers and the ids of artifacts you exported.",
+    ].join("\n"),
+    maxTurns: 30,
+  },
+  researcher: {
+    role: "researcher",
+    version: 1,
+    description: "Finds and summarises records and documents.",
+    tools: ["store1.search", "store1.get", "docs.search", "docs.read", "crm.search", "crm.get"],
+    delegates: [],
+    modelTier: "specialist",
+    instructions: [SHARED, "Find what is relevant and summarise it with citations."].join("\n"),
+    maxTurns: 16,
+  },
+  reviewer: {
+    role: "reviewer",
+    version: 1,
+    description: "Checks that every claim has a source and that answers read as compliance expects.",
+    tools: ["store1.get", "docs.read", "crm.get"],
+    delegates: [],
+    modelTier: "specialist",
+    instructions: [
+      SHARED,
+      "Verify that every factual claim in the draft matches a cited source id and contains no speculation about",
+      "missing or restricted data. Return a short list of issues or confirm the draft is ready.",
+    ].join("\n"),
+    maxTurns: 8,
+  },
+} as const satisfies Record<string, AgentDefinition>;
+
+export type Role = keyof typeof AGENTS;
+
+export function agent(role: string): AgentDefinition {
+  const def = (AGENTS as Record<string, AgentDefinition>)[role];
+  if (!def) throw new Error(`unknown agent role ${role}`);
+  return def;
+}
+
+export function toolMatches(pattern: string, tool: string): boolean {
+  return pattern.endsWith(".*") ? tool.startsWith(pattern.slice(0, -1)) : pattern === tool;
+}
+
+export function serversOf(def: AgentDefinition): string[] {
+  return [...new Set(def.tools.map((t) => t.split(".")[0]!))];
+}
+
+/** Core's shape for /v1/agent-definitions. */
+export function coreDefinition(def: AgentDefinition) {
+  return { role: def.role, version: def.version, tools: [...def.tools], description: def.description };
+}

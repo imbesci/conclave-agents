@@ -1,0 +1,68 @@
+# Default-deny for the agents namespace. Workers call core, the MCP servers, Temporal, the database and Bedrock; the
+# API takes calls from the edge only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-egress
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/part-of: conclave }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - {
+                  key: kubernetes.io/metadata.name,
+                  operator: In,
+                  values: [core, data, sandbox],
+                }
+      ports: [{ port: 80 }, { port: 8080 }]
+    - to:
+        [
+          {
+            namespaceSelector:
+              { matchLabels: { kubernetes.io/metadata.name: temporal } },
+          },
+        ]
+      ports: [{ port: 7233 }]
+    - to: [{ ipBlock: { cidr: 169.254.170.23/32 } }]
+      ports: [{ port: 80 }] # EKS Pod Identity Agent
+    - ports: [{ port: 5432 }] # app RDS
+    - ports: [{ port: 443 }] # Bedrock, KMS, STS and the Kubernetes API through VPC endpoints
+    - ports: [{ port: 2049 }] # EFS
+    - ports: [{ port: 4318 }] # OTel collector
+    - to:
+        [
+          {
+            namespaceSelector: {},
+            podSelector: { matchLabels: { k8s-app: kube-dns } },
+          },
+        ]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-api-ingress
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: conclave-agents-api }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        [
+          {
+            namespaceSelector:
+              { matchLabels: { kubernetes.io/metadata.name: edge } },
+          },
+        ]
+      ports: [{ port: 8080 }]
