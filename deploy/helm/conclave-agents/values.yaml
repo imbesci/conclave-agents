@@ -15,9 +15,11 @@ temporal:
   kmsKeyId: ""
 
 model:
-  provider: bedrock                      # or "scripted" for a cluster without Bedrock
+  provider: bedrock                      # "bedrock", "openrouter", or "scripted"
   id: us.anthropic.claude-sonnet-4-5-20250929-v1:0
   specialistId: ""                       # optional smaller/faster model for analyst, researcher, reviewer
+  openrouterBaseUrl: ""                  # optional custom OpenRouter base URL (default https://openrouter.ai/api/v1)
+  openrouterSecretName: ""               # optional k8s Secret containing key "OPENROUTER_API_KEY"
 
 # Agents' own state (leases, parked calls) on the app RDS, signing in with IAM.
 db:

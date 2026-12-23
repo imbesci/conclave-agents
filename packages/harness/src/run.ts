@@ -25,7 +25,12 @@ import {
   conclaveExtension,
 } from "./extension.ts";
 import type { McpBridge, McpTool } from "./mcp.ts";
-import type { ConclaveModels } from "./models.ts";
+import {
+  DEFAULT_BEDROCK_MODEL_ID,
+  DEFAULT_OPENROUTER_MODEL_ID,
+  isOpenRouterModelId,
+  type ConclaveModels,
+} from "./models.ts";
 import {
   fenced,
   type LeaseStore,
@@ -121,7 +126,25 @@ export async function runHarness(
   }
   const def = agent(task.agent_role);
   const tools = await discover(task, deps);
-  const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+  let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
+  try {
+    rtCfg = await deps.core.runtimeConfig();
+  } catch (err) {
+    // H4: Fail closed on live workers so a transient runtimeConfig error never routes prompts to an unintended provider!
+    if (deps.models.liveSwitchable) {
+      return {
+        kind: "failed",
+        reason: `Failed to load runtime provider configuration from conclave-core: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    rtCfg = undefined;
+  }
+  if (deps.models.liveSwitchable && !rtCfg) {
+    return {
+      kind: "failed",
+      reason: "Failed to load runtime provider configuration from conclave-core",
+    };
+  }
   const oneLine = (raw: string | undefined, maxLen: number): string =>
     (raw ?? "")
       .replace(/[\x00-\x1f\x7f]+/g, " ")
@@ -219,22 +242,122 @@ export async function runHarness(
   const extraReplaySafe = rtCfg?.replay_safe_tools?.length
     ? new Set(rtCfg.replay_safe_tools)
     : undefined;
-  const resolveModelForRole = (role: string) => {
-    const base = deps.models.forRole
-      ? deps.models.forRole(role)
-      : deps.models.model;
-    if (base.provider !== "amazon-bedrock" || !rtCfg) return base;
-    const isSpec = agent(role).modelTier === "specialist";
-    const candidate = (isSpec ? rtCfg.specialist_model : rtCfg.lead_model)?.trim();
-    if (!candidate) return base;
-    if (deps.models.models.getModel(base.provider as never, candidate)) {
-      return { ...base, modelId: candidate };
+
+  // Use an activation-scoped Models instance on live workers so concurrent tasks never share or clobber API keys.
+  const activeModels = deps.models.forActivation
+    ? deps.models.forActivation()
+    : deps.models;
+
+  // Determine the effective provider (allowing live platform_config.model_provider switching on real workers).
+  const cfgProvider = rtCfg?.model_provider?.trim() ?? "";
+  const effectiveProvider =
+    activeModels.liveSwitchable && cfgProvider
+      ? cfgProvider === "bedrock"
+        ? "amazon-bedrock"
+        : cfgProvider === "openrouter"
+          ? "openrouter"
+          : "conclave-scripted"
+      : activeModels.model.provider;
+
+  // Hydrate the stored OpenRouter key whenever one is stored (even if provider just switched away),
+  // so previously parked OpenRouter runs resuming on a fresh worker can still authenticate cleanly!
+  let resolvedOpenRouterKey = "";
+  if (activeModels.liveSwitchable && rtCfg?.openrouter_secret_stored) {
+    try {
+      const sec = await deps.core.getInternalProviderSecret("openrouter");
+      if (sec.configured && sec.api_key.trim()) {
+        resolvedOpenRouterKey = sec.api_key.trim();
+        await activeModels.setOpenRouterKey?.(resolvedOpenRouterKey);
+      } else {
+        await activeModels.setOpenRouterKey?.(undefined);
+      }
+    } catch (err) {
+      if (effectiveProvider === "openrouter") {
+        return {
+          kind: "failed",
+          reason: `Failed to load stored OpenRouter API key from core: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
     }
-    console.warn(
-      `ignoring unrecognized ${base.provider} model override "${candidate}" for role "${role}"; falling back to "${base.modelId}"`,
-    );
+  } else if (activeModels.liveSwitchable) {
+    await activeModels.setOpenRouterKey?.(undefined);
+  }
+
+  if (effectiveProvider === "openrouter") {
+    const envKey = process.env.OPENROUTER_API_KEY?.trim() || "";
+    if (!resolvedOpenRouterKey && !envKey) {
+      return {
+        kind: "failed",
+        reason:
+          "OpenRouter is selected as the model provider, but no OpenRouter API key is configured. Add a key in Admin -> Platform or set OPENROUTER_API_KEY.",
+      };
+    }
+  }
+
+  let invalidModelReason: string | undefined;
+  const resolveModelForRole = (role: string) => {
+    const isSpec = agent(role).modelTier === "specialist";
+    const base = activeModels.forRole
+      ? activeModels.forRole(role)
+      : activeModels.model;
+    const provider = effectiveProvider;
+
+    if (provider === "conclave-scripted") {
+      return { provider: "conclave-scripted", modelId: "planner" };
+    }
+
+    if (provider === "openrouter") {
+      const rawCfgModel = (
+        isSpec ? rtCfg?.specialist_model || rtCfg?.lead_model : rtCfg?.lead_model
+      )?.trim();
+      const baseFallback =
+        base.provider === "openrouter" ? base.modelId : DEFAULT_OPENROUTER_MODEL_ID;
+      // H5: When using environment default (model_provider="") with CONCLAVE_MODEL_PROVIDER=openrouter,
+      // ignore a seeded Bedrock model ID (no '/') in platform_config.lead_model and honor CONCLAVE_MODEL_ID!
+      let modelId: string;
+      if (!rawCfgModel) {
+        modelId = baseFallback;
+      } else if (!cfgProvider && !isOpenRouterModelId(rawCfgModel)) {
+        modelId = baseFallback;
+      } else {
+        modelId = rawCfgModel;
+      }
+      const registered =
+        activeModels.ensureOpenRouterModel?.(modelId) ??
+        activeModels.models.getModel("openrouter", modelId);
+      if (!registered) {
+        invalidModelReason = `Invalid OpenRouter model ID "${modelId}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-4o".`;
+        return { provider: "openrouter", modelId: DEFAULT_OPENROUTER_MODEL_ID };
+      }
+      return { provider: "openrouter", modelId: registered.id };
+    }
+
+    if (provider === "amazon-bedrock") {
+      const baseModelId =
+        base.provider === "amazon-bedrock" ? base.modelId : DEFAULT_BEDROCK_MODEL_ID;
+      // MEDIUM-3: Preserve HEAD specialist precedence so env CONCLAVE_SPECIALIST_MODEL_ID (e.g. Haiku)
+      // is never overridden by seeded platform_config.lead_model when specialist_model is blank!
+      const candidate = (
+        isSpec ? rtCfg?.specialist_model : rtCfg?.lead_model
+      )?.trim();
+      if (!candidate) {
+        return { provider: "amazon-bedrock", modelId: baseModelId };
+      }
+      if (activeModels.models.getModel("amazon-bedrock", candidate)) {
+        return { provider: "amazon-bedrock", modelId: candidate };
+      }
+      console.warn(
+        `ignoring unrecognized amazon-bedrock model override "${candidate}" for role "${role}"; falling back to "${baseModelId}"`,
+      );
+      return { provider: "amazon-bedrock", modelId: baseModelId };
+    }
+
     return base;
   };
+  const precheckedRootModel = resolveModelForRole(def.role);
+  if (invalidModelReason) {
+    return { kind: "failed", reason: invalidModelReason };
+  }
   const conclave = conclaveExtension(tools, {
     core: deps.core,
     bridge: deps.bridge,
@@ -276,7 +399,7 @@ export async function runHarness(
   const harness = await Harness.open(
     storage,
     {
-      models: deps.models.models,
+      models: activeModels.models,
       registry,
       onWake,
       identity: { attribution: null },
@@ -300,7 +423,7 @@ export async function runHarness(
         context,
       );
     }
-    const rootModel = resolveModelForRole(def.role);
+    const rootModel = precheckedRootModel;
     const root = await harness.root(context, {
       agent: {
         model: rootModel,

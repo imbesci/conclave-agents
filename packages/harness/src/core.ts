@@ -221,20 +221,34 @@ export class CoreClient {
   /** Live runtime configuration snapshot (dynamic replay-safe tools, model routing, limits). */
   async runtimeConfig(): Promise<
     | {
+        model_provider?: string;
         lead_model?: string;
         specialist_model?: string;
+        openrouter_secret_stored?: boolean;
         max_task_runtime_seconds?: number;
         replay_safe_tools?: string[];
       }
     | undefined
   > {
     const { status, data } = await this.request<{
+      model_provider?: string;
       lead_model?: string;
       specialist_model?: string;
+      openrouter_secret_stored?: boolean;
       max_task_runtime_seconds?: number;
       replay_safe_tools?: string[];
     }>("GET", `${this.sessionUrl}/v1/config/runtime`);
     return status === 200 ? data : undefined;
+  }
+
+  /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */
+  async getInternalProviderSecret(
+    provider: "openrouter",
+  ): Promise<{ configured: boolean; api_key: string }> {
+    return this.ok(
+      "GET",
+      `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+    );
   }
 
   /** A child's scope is its role's tools within the parent's, worked out by core. */

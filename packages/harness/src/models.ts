@@ -1,11 +1,16 @@
 /**
- * Models. On AWS the agents call Claude through Amazon Bedrock (the pod's role, no API keys), with a frontier
- * model for the lead and an optional smaller/faster model for specialists. Locally and in tests a scripted planner
- * stands in: it searches every data tool it has, delegates computation to the analyst (who holds the sandbox),
- * sends an email when asked, and answers from what it found.
+ * Models. Supports:
+ * - Amazon Bedrock (IAM role on AWS, no API keys)
+ * - OpenRouter (API key via OPENROUTER_API_KEY or admin-stored encrypted secret + any free-text model ID)
+ * - Scripted local planner (deterministic offline demo / CI)
+ *
+ * All three real providers are registered on non-test runtimes so platform admins can switch between
+ * scripted, OpenRouter, and Bedrock live from Admin -> Platform without restarting worker pods.
  */
-import { createModels, type Models } from "@earendil-works/pi-ai/models";
+import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/pi-ai";
+import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   type FauxProviderHandle,
   type FauxResponseFactory,
@@ -17,12 +22,23 @@ import {
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { agent } from "@conclave/agent-defs";
 
+export const DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+export const DEFAULT_OPENROUTER_MODEL_ID = "anthropic/claude-sonnet-4.5";
+
 export type ConclaveModels = {
   models: Models;
   model: ModelRef;
   specialistModel?: ModelRef;
   faux?: FauxProviderHandle;
   forRole?: (role: string) => ModelRef;
+  /** True when scripted/bedrock/openrouter are all registered and live runtimeConfig switching is enabled. */
+  liveSwitchable?: boolean;
+  /** Create an activation-scoped copy with its own isolated InMemoryCredentialStore (prevents concurrent key races). */
+  forActivation?: () => ConclaveModels;
+  /** Register any arbitrary OpenRouter model ID (falls back to openai-completions when not in the static catalog). */
+  ensureOpenRouterModel?: (modelId: string) => Model<Api> | undefined;
+  /** Set or clear the in-memory OpenRouter API key (overrides OPENROUTER_API_KEY env when set). */
+  setOpenRouterKey?: (apiKey: string | undefined) => Promise<void>;
 };
 
 type Msg = { role: string; content?: unknown; toolName?: string; toolsAdded?: { name: string }[]; toolsRemoved?: { name: string }[] };
@@ -350,31 +366,172 @@ function summarise(results: Msg[]): string {
   return lines.length ? `Here is what I found:\n${[...new Set(lines)].slice(0, 20).join("\n")}` : "I found nothing relevant.";
 }
 
-export function createConclaveModels(kind = process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted"): ConclaveModels {
-  const models = createModels();
+/** OpenRouter model IDs always carry a provider prefix, e.g. `anthropic/claude-sonnet-4.5` or `openai/gpt-4o`. */
+export const OPENROUTER_MODEL_ID_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/+-]{1,180}$/;
+
+export function isOpenRouterModelId(id: string | undefined): boolean {
+  return Boolean(id && OPENROUTER_MODEL_ID_RE.test(id.trim()));
+}
+
+function createConclaveOpenRouterProvider() {
+  const base = openrouterProvider();
+  const customBaseUrl =
+    process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") || undefined;
+  const effectiveBaseUrl =
+    customBaseUrl ?? base.baseUrl ?? "https://openrouter.ai/api/v1";
+  const dynamicModels = new Map<string, Model<"openai-completions">>();
+
+  const applyBase = <T extends Model<Api>>(m: T): T =>
+    customBaseUrl ? ({ ...m, baseUrl: customBaseUrl } as T) : m;
+
+  const ensureModel = (rawId: string): Model<Api> | undefined => {
+    const id = rawId.trim();
+    if (!id || !OPENROUTER_MODEL_ID_RE.test(id)) return undefined;
+    const existing = base.getModels().find((m) => m.id === id);
+    if (existing) return applyBase(existing);
+    let dyn = dynamicModels.get(id);
+    if (!dyn) {
+      dyn = {
+        id,
+        name: id,
+        api: "openai-completions",
+        provider: "openrouter",
+        baseUrl: effectiveBaseUrl,
+        reasoning: false,
+        input: ["text", "image"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 16_384,
+      };
+      dynamicModels.set(id, dyn);
+    }
+    return dyn;
+  };
+
+  const provider: Provider<"anthropic-messages" | "openai-completions"> = {
+    ...base,
+    baseUrl: effectiveBaseUrl,
+    getModels: () => [
+      ...base.getModels().map((m) => applyBase(m)),
+      ...dynamicModels.values(),
+    ],
+    getAllModels: () => [
+      ...(base.getAllModels ? base.getAllModels() : base.getModels()).map((m) =>
+        customBaseUrl && "baseUrl" in m ? { ...m, baseUrl: customBaseUrl } : m,
+      ),
+      ...dynamicModels.values(),
+    ],
+  };
+
+  return { provider, ensureModel };
+}
+
+export function createConclaveModels(
+  kind = process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted",
+): ConclaveModels {
+  const credentials = new InMemoryCredentialStore();
+  const models = createModels({ credentials });
+  const setOpenRouterKey = async (apiKey: string | undefined): Promise<void> => {
+    const cleaned = apiKey?.trim();
+    if (cleaned) {
+      await credentials.modify("openrouter", async () => ({
+        type: "api_key",
+        key: cleaned,
+      }));
+    } else {
+      await credentials.delete("openrouter");
+    }
+  };
+
+  if (kind === "faux") {
+    const faux = fauxProvider({
+      provider: "conclave-scripted",
+      models: [{ id: "planner", contextWindow: 200_000, maxTokens: 8192 }],
+    });
+    models.setProvider(faux.provider);
+    const ref: ModelRef = { provider: "conclave-scripted", modelId: "planner" };
+    return {
+      models,
+      model: ref,
+      specialistModel: ref,
+      faux,
+      forRole: () => ref,
+      liveSwitchable: false,
+    };
+  }
+
+  // Register all three providers so platform_config.model_provider can switch live without worker restarts.
+  models.setProvider(amazonBedrockProvider());
+  const openrouter = createConclaveOpenRouterProvider();
+  models.setProvider(openrouter.provider);
+  const faux = fauxProvider({
+    provider: "conclave-scripted",
+    models: [{ id: "planner", contextWindow: 200_000, maxTokens: 8192 }],
+  });
+  const step: FauxResponseFactory = (...a) => {
+    faux.appendResponses([step]);
+    return planner(...a);
+  };
+  faux.setResponses([step]);
+  models.setProvider(faux.provider);
+
   if (kind === "bedrock") {
-    models.setProvider(amazonBedrockProvider());
-    const leadModel: ModelRef = { provider: "amazon-bedrock", modelId: process.env.CONCLAVE_MODEL_ID ?? "us.anthropic.claude-sonnet-4-5-20250929-v1:0" };
+    const leadModel: ModelRef = {
+      provider: "amazon-bedrock",
+      modelId: process.env.CONCLAVE_MODEL_ID?.trim() || DEFAULT_BEDROCK_MODEL_ID,
+    };
     const specialistModel: ModelRef = {
       provider: "amazon-bedrock",
-      modelId: process.env.CONCLAVE_SPECIALIST_MODEL_ID ?? leadModel.modelId,
+      modelId: process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim() || leadModel.modelId,
     };
     return {
       models,
       model: leadModel,
       specialistModel,
-      forRole: (role: string) => (agent(role).modelTier === "specialist" ? specialistModel : leadModel),
+      faux,
+      forRole: (role: string) =>
+        agent(role).modelTier === "specialist" ? specialistModel : leadModel,
+      liveSwitchable: true,
+      forActivation: () => createConclaveModels("bedrock"),
+      ensureOpenRouterModel: openrouter.ensureModel,
+      setOpenRouterKey,
     };
   }
-  const faux = fauxProvider({ provider: "conclave-scripted", models: [{ id: "planner", contextWindow: 200_000, maxTokens: 8192 }] });
-  models.setProvider(faux.provider);
-  if (kind === "scripted") {
-    const step: FauxResponseFactory = (...a) => {
-      faux.appendResponses([step]);
-      return planner(...a);
+
+  if (kind === "openrouter") {
+    const rawLead = process.env.CONCLAVE_MODEL_ID?.trim();
+    const leadId =
+      rawLead && isOpenRouterModelId(rawLead) ? rawLead : DEFAULT_OPENROUTER_MODEL_ID;
+    const rawSpec = process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim();
+    const specId = rawSpec && isOpenRouterModelId(rawSpec) ? rawSpec : leadId;
+    openrouter.ensureModel(leadId);
+    openrouter.ensureModel(specId);
+    const leadModel: ModelRef = { provider: "openrouter", modelId: leadId };
+    const specialistModel: ModelRef = { provider: "openrouter", modelId: specId };
+    return {
+      models,
+      model: leadModel,
+      specialistModel,
+      faux,
+      forRole: (role: string) =>
+        agent(role).modelTier === "specialist" ? specialistModel : leadModel,
+      liveSwitchable: true,
+      forActivation: () => createConclaveModels("openrouter"),
+      ensureOpenRouterModel: openrouter.ensureModel,
+      setOpenRouterKey,
     };
-    faux.setResponses([step]);
   }
+
   const ref: ModelRef = { provider: "conclave-scripted", modelId: "planner" };
-  return { models, model: ref, specialistModel: ref, faux, forRole: () => ref };
+  return {
+    models,
+    model: ref,
+    specialistModel: ref,
+    faux,
+    forRole: () => ref,
+    liveSwitchable: true,
+    forActivation: () => createConclaveModels("scripted"),
+    ensureOpenRouterModel: openrouter.ensureModel,
+    setOpenRouterKey,
+  };
 }

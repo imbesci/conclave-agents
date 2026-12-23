@@ -70,6 +70,8 @@ export class FakeCore {
   >();
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string }[] = [];
+  runtimeConfigOverride: Record<string, unknown> = {};
+  providerSecrets = new Map<string, string>();
   memories: {
     memory_id: string;
     title: string;
@@ -191,14 +193,26 @@ export class FakeCore {
     if (req.method === "GET" && url.pathname === "/v1/config/runtime") {
       return send(res, 200, {
         version: 1,
+        model_provider: "",
         lead_model: "",
         specialist_model: "",
+        openrouter_secret_stored: this.providerSecrets.has("openrouter"),
         max_task_runtime_seconds: 1800,
         actions_frozen: false,
         disabled_servers: [],
         disabled_tools: [],
         replay_safe_tools: [],
+        ...this.runtimeConfigOverride,
       });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "internal" &&
+      parts[2] === "provider-secrets" &&
+      parts.length === 4
+    ) {
+      const key = this.providerSecrets.get(parts[3]!);
+      return send(res, 200, { configured: Boolean(key), api_key: key ?? "" });
     }
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
       return send(res, 200, [...this.playbooks.values()]);

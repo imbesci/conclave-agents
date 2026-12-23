@@ -52,6 +52,17 @@ spec:
             {{- if .Values.model.specialistId }}
             - { name: CONCLAVE_SPECIALIST_MODEL_ID, value: {{ .Values.model.specialistId | quote }} }
             {{- end }}
+            {{- if .Values.model.openrouterBaseUrl }}
+            - { name: OPENROUTER_BASE_URL, value: {{ .Values.model.openrouterBaseUrl | quote }} }
+            {{- end }}
+            {{- if .Values.model.openrouterSecretName }}
+            - name: OPENROUTER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.model.openrouterSecretName | quote }}
+                  key: OPENROUTER_API_KEY
+                  optional: true
+            {{- end }}
             - { name: CONCLAVE_HARNESS_DIR, value: /var/lib/conclave/harness }
             - { name: CONCLAVE_MAX_ACTIVATIONS, value: {{ .Values.worker.maxActivations | quote }} }
             - { name: CONCLAVE_WORKER_HEALTH_PORT, value: "8402" }
