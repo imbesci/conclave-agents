@@ -154,6 +154,7 @@ export class CoreClient {
     role: string,
     threadRootId?: string,
     allowedTools?: string[],
+    sourceArtifactIds?: string[],
   ): Promise<TaskRecord> {
     const body: Record<string, unknown> = {
       space_id: spaceId,
@@ -162,6 +163,8 @@ export class CoreClient {
     };
     if (threadRootId) body.thread_root_id = threadRootId;
     if (allowedTools && allowedTools.length) body.allowed_tools = allowedTools;
+    if (sourceArtifactIds && sourceArtifactIds.length)
+      body.source_artifact_ids = sourceArtifactIds;
     return this.ok("POST", "/v1/tasks", body);
   }
 
@@ -419,6 +422,98 @@ export class CoreClient {
     preferred_role: string;
   }> {
     return this.ok("POST", `/v1/tasks/${taskId}/skills/load`, body);
+  }
+
+  readTaskArtifact(
+    taskId: string,
+    artifactId: string,
+  ): Promise<{
+    artifact_id: string;
+    series_id: string;
+    version: number;
+    title: string;
+    name: string;
+    render_mode: string;
+    content_sha256: string;
+    inline_content: string | null;
+    open_comments: {
+      comment_id: string;
+      author: string;
+      author_name?: string;
+      anchor: Record<string, unknown>;
+      body: string;
+    }[];
+    chunks: {
+      chunk_id: string;
+      page: number | null;
+      ord: number;
+      heading: string;
+      text: string;
+    }[];
+    label_ids: number[];
+  }> {
+    return this.ok(
+      "GET",
+      `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}`,
+    );
+  }
+
+  createTaskArtifact(
+    taskId: string,
+    body: {
+      render_mode: "chart" | "html" | "svg" | "mermaid" | "markdown";
+      title: string;
+      content: string;
+      name?: string;
+      series_id?: string;
+      parent_artifact_id?: string;
+      summary?: string;
+    },
+  ): Promise<{
+    artifact_id: string;
+    series_id: string;
+    version: number;
+    parent_artifact_id: string | null;
+    name: string;
+    title: string;
+    kind: string;
+    render_mode: string;
+    mime_type: string;
+    size_bytes: number;
+    label_ids: number[];
+    content_sha256: string;
+  }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/artifacts`, body);
+  }
+
+  reviseTaskArtifact(
+    taskId: string,
+    artifactId: string,
+    body: {
+      edits?: { find: string; replace: string }[];
+      content?: string;
+      title?: string;
+      summary?: string;
+    },
+  ): Promise<{
+    artifact_id: string;
+    series_id: string;
+    version: number;
+    parent_artifact_id: string | null;
+    name: string;
+    title: string;
+    kind: string;
+    render_mode: string;
+    mime_type: string;
+    size_bytes: number;
+    label_ids: number[];
+    content_sha256: string;
+  }> {
+    return this.ok(
+      "POST",
+      `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}/revise`,
+      body,
+    );
   }
 
   getApproval(approvalId: string): Promise<{

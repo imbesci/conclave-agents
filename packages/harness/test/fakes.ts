@@ -89,6 +89,24 @@ export class FakeCore {
     tags: string[];
   }[] = [];
   skillLoads: { task: string; slug?: string }[] = [];
+  artifacts = new Map<
+    string,
+    {
+      artifact_id: string;
+      series_id: string;
+      version: number;
+      parent_artifact_id: string | null;
+      name: string;
+      title: string;
+      kind: string;
+      render_mode: string;
+      mime_type: string;
+      size_bytes: number;
+      label_ids: number[];
+      content_sha256: string;
+      inline_content: string;
+    }
+  >();
   playbooks = new Map<
     string,
     {
@@ -298,6 +316,88 @@ export class FakeCore {
       this.skillLoads.push({ task: parts[2]!, slug: b?.slug });
       const sk = this.skills.find((x) => x.slug === b?.slug);
       return sk ? send(res, 200, sk) : send(res, 404, { detail: "unknown skill" });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "artifacts" &&
+      parts.length === 5
+    ) {
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") {
+        return send(res, 409, { detail: "task is no longer active" });
+      }
+      const art = this.artifacts.get(parts[4]!);
+      if (!art) return send(res, 404, { detail: "unknown artifact" });
+      return send(res, 200, { ...art, open_comments: [], chunks: [] });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "artifacts" &&
+      parts.length === 4
+    ) {
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") {
+        return send(res, 409, { detail: "task is no longer active" });
+      }
+      const b = await body(req);
+      const id = `art_${++this.n}`;
+      const seriesId = b?.series_id || id;
+      const prevMax = [...this.artifacts.values()]
+        .filter((a) => a.series_id === seriesId)
+        .reduce((mx, a) => Math.max(mx, a.version), 0);
+      const rec = {
+        artifact_id: id,
+        series_id: seriesId,
+        version: prevMax + 1,
+        parent_artifact_id: b?.parent_artifact_id ?? null,
+        name: b?.name || `${b?.render_mode ?? "artifact"}.json`,
+        title: b?.title || "Artifact",
+        kind: b?.render_mode === "chart" ? "chart" : b?.render_mode || "text",
+        render_mode: b?.render_mode || "chart",
+        mime_type: b?.render_mode === "chart" ? "application/vnd.conclave.chart+json" : "text/plain",
+        size_bytes: String(b?.content ?? "").length,
+        label_ids: [1],
+        content_sha256: `sha256:fake_${this.n}`,
+        inline_content: String(b?.content ?? ""),
+      };
+      this.artifacts.set(id, rec);
+      return send(res, 201, rec);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "artifacts" &&
+      parts[5] === "revise"
+    ) {
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") {
+        return send(res, 409, { detail: "task is no longer active" });
+      }
+      const parent = this.artifacts.get(parts[4]!);
+      if (!parent) return send(res, 404, { detail: "unknown artifact" });
+      const b = await body(req);
+      let nextContent = typeof b?.content === "string" ? b.content : parent.inline_content;
+      for (const e of b?.edits ?? []) {
+        if (!nextContent.includes(e.find)) {
+          return send(res, 400, { detail: `edit target not found: ${e.find}` });
+        }
+        nextContent = nextContent.replace(e.find, e.replace);
+      }
+      const id = `art_${++this.n}`;
+      const rec = {
+        ...parent,
+        artifact_id: id,
+        version: parent.version + 1,
+        parent_artifact_id: parent.artifact_id,
+        title: b?.title || parent.title,
+        size_bytes: nextContent.length,
+        content_sha256: `sha256:fake_${this.n}`,
+        inline_content: nextContent,
+      };
+      this.artifacts.set(id, rec);
+      return send(res, 201, rec);
     }
     if (
       req.method === "POST" &&

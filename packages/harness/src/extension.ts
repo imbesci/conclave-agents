@@ -10,6 +10,7 @@
  * - `delegate` creates a child Conclave task (core narrows its scope) and a child conversation owned by the call, then
  *   propagates the child's seen labels and exported artifacts back into the parent conversation.
  */
+import { createHash } from "node:crypto";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
   configure,
@@ -23,7 +24,7 @@ import {
   SubmissionSettled,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
@@ -88,6 +89,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "docs.read",
   "room_files.search",
   "room_files.read",
+  "artifacts.read",
   "skills.load",
   "crm.search",
   "crm.get",
@@ -111,6 +113,8 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "sandbox.office_mutate",
   "sandbox.render_deliverable",
   "sandbox.release",
+  "artifacts.create",
+  "artifacts.revise",
 ]);
 
 /** Tools whose MCP server enforces a content-bound declarative approval gate directly (e.g. hashing file bytes). */
@@ -184,6 +188,9 @@ function stepLabel(full: string): string {
     "sandbox.office_mutate": "Edit Office document (Extend-HQ)",
     "sandbox.render_deliverable": "Generate styled Office deliverable",
     "sandbox.release": "Release sandbox",
+    "artifacts.read": "Read interactive artifact",
+    "artifacts.create": "Create interactive artifact",
+    "artifacts.revise": "Revise artifact (new version)",
   };
   return labels[full] ?? full;
 }
@@ -968,6 +975,286 @@ function memoryTools(deps: Deps): ToolRegistration {
   });
 }
 
+function artifactTools(deps: Deps): ToolRegistration[] {
+  const readParams = obj({
+    artifact_id: str({ description: "The artifact_id of the room artifact to read before revising or analyzing" }),
+  });
+  const readTool = defineTool<typeof readParams, JsonValue, { approvalId: string }>({
+    name: piToolName("artifacts", "read"),
+    description:
+      "Read an existing room artifact's exact inline content (chart JSON, HTML, SVG, Mermaid, Markdown) and open anchored review comments by artifact_id. Always call this before artifacts__revise so edits target the exact current text.",
+    parameters: readParams,
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
+      const label = `Read artifact ${args.artifact_id}`;
+      const push = (status: "running" | "waiting" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: "artifacts.read",
+            label,
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: "artifacts.read",
+            label,
+            replaySafe: true,
+            status,
+          })
+          .catch(() => undefined);
+      };
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "artifacts.read",
+        { artifact_id: args.artifact_id },
+        api as never,
+        context,
+        push,
+      );
+      if (!gated.proceed) return gated.result;
+      await push("running");
+      try {
+        const res = await deps.core.readTaskArtifact(task.taskId, args.artifact_id);
+        await api.commit(async (tx) => {
+          const seen = await tx.doc(ConclaveSeen, api.conversationId);
+          for (const id of res.label_ids ?? [])
+            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
+        }, context);
+        await push("done");
+        return { output: text(JSON.stringify(res)) };
+      } catch (err) {
+        await push("failed");
+        return await handleCore409(deps, task.taskId, err);
+      }
+    },
+  });
+
+  const createParams = obj({
+    render_mode: oneOf(["chart", "html", "svg", "mermaid", "markdown"] as [
+      "chart",
+      "html",
+      "svg",
+      "mermaid",
+      "markdown",
+    ]),
+    title: str({ description: "Short human-readable title shown in the room and Artifact Drawer" }),
+    content: str({
+      description:
+        "Full artifact content. For render_mode='chart', a JSON object string with {type, title, subtitle?, xKey?, yLabel?, valuePrefix?, valueSuffix?, series: [{key, label, color?}], data: [{...}]} where type is one of bar|grouped_bar|stacked_bar|line|area|waterfall|scatter|donut.",
+    }),
+    name: opt(str({ description: "Optional filename override (e.g. leverage-bridge.chart.json)" })),
+    series_id: opt(str({ description: "Optional existing series_id to append a new version to" })),
+    parent_artifact_id: opt(str({ description: "Optional parent artifact_id when superseding an earlier version" })),
+    summary: opt(str({ description: "Optional short note describing this version" })),
+  });
+  const createTool = defineTool<typeof createParams, JsonValue, { approvalId: string }>({
+    name: piToolName("artifacts", "create"),
+    description:
+      "Create a versioned interactive room artifact (interactive financial chart, sandboxed HTML/SVG brief, Mermaid diagram, or structured Markdown memo) that renders live inline and in the Split-Pane Artifact Drawer. Inherits this task's IFC taint labels and undergoes DLP scanning.",
+    parameters: createParams,
+    replay: "unsafe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
+      const label = `Create ${args.render_mode} artifact: ${args.title.slice(0, 48)}`;
+      const push = (status: "running" | "waiting" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: "artifacts.create",
+            label,
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: "artifacts.create",
+            label,
+            replaySafe: false,
+            status,
+          })
+          .catch(() => undefined);
+      };
+      const contentHash =
+        "sha256:" + createHash("sha256").update(args.content ?? "", "utf8").digest("hex");
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "artifacts.create",
+        {
+          render_mode: args.render_mode,
+          title: args.title,
+          name: args.name,
+          series_id: args.series_id,
+          parent_artifact_id: args.parent_artifact_id,
+          summary: args.summary,
+          content_sha256: contentHash,
+          size_bytes: Buffer.byteLength(args.content ?? "", "utf8"),
+        },
+        api as never,
+        context,
+        push,
+      );
+      if (!gated.proceed) return gated.result;
+      await push("running");
+      try {
+        const res = await deps.core.createTaskArtifact(task.taskId, {
+          render_mode: args.render_mode,
+          title: args.title,
+          content: args.content,
+          name: args.name,
+          series_id: args.series_id,
+          parent_artifact_id: args.parent_artifact_id,
+          summary: args.summary,
+        });
+        await api.commit(async (tx) => {
+          const seen = await tx.doc(ConclaveSeen, api.conversationId);
+          for (const id of res.label_ids ?? [])
+            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
+          if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
+            seen.artifacts.push(res.artifact_id);
+        }, context);
+        await push("done");
+        return {
+          output: text(JSON.stringify(res)),
+          details: {
+            labels: res.label_ids ?? [],
+            artifacts: [res.artifact_id],
+            status: "ok",
+          },
+        };
+      } catch (err) {
+        await push("failed");
+        return await handleCore409(deps, task.taskId, err);
+      }
+    },
+  });
+
+  const reviseParams = obj({
+    artifact_id: str({ description: "Existing artifact_id to revise into the next version" }),
+    edits: opt(
+      arr(
+        obj({
+          find: str({ description: "Exact substring to locate in the parent artifact's inline content" }),
+          replace: str({ description: "Replacement substring" }),
+        }),
+      ),
+    ),
+    content: opt(str({ description: "Full replacement content (use only when surgical edits are impractical)" })),
+    title: opt(str({ description: "Optional updated title" })),
+    summary: opt(str({ description: "Short summary of what changed in this revision" })),
+  });
+  const reviseTool = defineTool<typeof reviseParams, JsonValue, { approvalId: string }>({
+    name: piToolName("artifacts", "revise"),
+    description:
+      "Revise an existing interactive artifact (chart, HTML, SVG, Mermaid, or Markdown) into a new version (v2, v3...) using surgical find/replace edits or full content while monotonically preserving parent IFC taint labels and version diffs.",
+    parameters: reviseParams,
+    replay: "unsafe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
+      const label = `Revise artifact ${args.artifact_id}`;
+      const push = (status: "running" | "waiting" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: "artifacts.revise",
+            label,
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: "artifacts.revise",
+            label,
+            replaySafe: false,
+            status,
+          })
+          .catch(() => undefined);
+      };
+      const revPayload =
+        args.content !== undefined ? args.content : JSON.stringify(args.edits ?? []);
+      const revHash =
+        "sha256:" + createHash("sha256").update(revPayload, "utf8").digest("hex");
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "artifacts.revise",
+        {
+          artifact_id: args.artifact_id,
+          title: args.title,
+          summary: args.summary,
+          content_sha256: revHash,
+          size_bytes: Buffer.byteLength(revPayload, "utf8"),
+        },
+        api as never,
+        context,
+        push,
+      );
+      if (!gated.proceed) return gated.result;
+      await push("running");
+      try {
+        const res = await deps.core.reviseTaskArtifact(task.taskId, args.artifact_id, {
+          edits: args.edits,
+          content: args.content,
+          title: args.title,
+          summary: args.summary,
+        });
+        await api.commit(async (tx) => {
+          const seen = await tx.doc(ConclaveSeen, api.conversationId);
+          for (const id of res.label_ids ?? [])
+            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
+          if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
+            seen.artifacts.push(res.artifact_id);
+        }, context);
+        await push("done");
+        return {
+          output: text(JSON.stringify(res)),
+          details: {
+            labels: res.label_ids ?? [],
+            artifacts: [res.artifact_id],
+            status: "ok",
+          },
+        };
+      } catch (err) {
+        await push("failed");
+        return await handleCore409(deps, task.taskId, err);
+      }
+    },
+  });
+
+  return [readTool, createTool, reviseTool];
+}
+
 /** Build the extension from the tools the MCP servers declared. */
 export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtension {
   const byName = new Map<string, ToolRegistration>();
@@ -978,6 +1265,10 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   if (rfRead) byName.set("room_files.read", rfRead);
   const [skLoad] = skillTools(deps);
   if (skLoad) byName.set("skills.load", skLoad);
+  const [artRead, artCreate, artRevise] = artifactTools(deps);
+  if (artRead) byName.set("artifacts.read", artRead);
+  if (artCreate) byName.set("artifacts.create", artCreate);
+  if (artRevise) byName.set("artifacts.revise", artRevise);
   const memRead = memoryTools(deps);
   const delegates = new Map<string, ToolRegistration>();
 

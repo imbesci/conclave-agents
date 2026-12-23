@@ -185,6 +185,9 @@ export function createApi(deps: Deps) {
           role,
           b.thread_root_id,
           Array.isArray(b.allowed_tools) ? b.allowed_tools : undefined,
+          Array.isArray(b.source_artifact_ids)
+            ? b.source_artifact_ids.filter((x: unknown): x is string => typeof x === "string")
+            : undefined,
         );
         let workflowId: string;
         try {

@@ -30,7 +30,7 @@ const SHARED = [
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 3,
+    version: 5,
     description: "Answers the space's requests, gathers data, delegates analysis and review, and acts with approval.",
     // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
     // only the analyst executes code in a sandbox.
@@ -39,6 +39,7 @@ export const AGENTS = {
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
       "skills.load",
+      "artifacts.read", "artifacts.create", "artifacts.revise",
       "crm.search", "crm.get",
       "actions.email_send",
       "sandbox.*",
@@ -48,6 +49,7 @@ export const AGENTS = {
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
       "skills.load",
+      "artifacts.read", "artifacts.create", "artifacts.revise",
       "crm.search", "crm.get",
       "actions.email_send",
     ],
@@ -58,7 +60,8 @@ export const AGENTS = {
       "Search the warehouse (store1), the document library (docs), uploaded room files (room_files), and client notes (crm) as needed.",
       "When an available Conclave skill matches the task, load its full procedure via skills__load and follow its checklist.",
       "Use clean Markdown formatting (headings, bullet lists, and Markdown tables for financial figures).",
-      "For calculations, charts, or creating/inspecting/editing/mutating Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) files over data or uploaded spreadsheets/CSVs, export or pass the artifact_id and delegate to the analyst, who runs Extend-HQ's Office processors in the code sandbox.",
+      "For interactive charts (bar, grouped_bar, stacked_bar, line, area, waterfall, scatter, donut), HTML/SVG briefs, Mermaid diagrams, or versioned Markdown memos, use artifacts__create so they render live inline and in the Split-Pane Artifact Drawer. When asked to inspect or revise an existing artifact, ALWAYS call artifacts__read first to inspect its exact current content and open comments, then call artifacts__revise with exact surgical find/replace edits so version history and diffs are preserved.",
+      "For Python calculations or creating/inspecting/editing/mutating Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) files over data or uploaded spreadsheets/CSVs, export or pass the artifact_id and delegate to the analyst, who runs Extend-HQ's Office processors in the code sandbox.",
       "For high-stakes memos or external communications, delegate to the reviewer to verify every claim has a source.",
       "Sending email needs the requester's approval; if a tool says approval is required, wait for it.",
     ].join("\n"),
@@ -66,15 +69,16 @@ export const AGENTS = {
   },
   analyst: {
     role: "analyst",
-    version: 1,
+    version: 3,
     description: "Works through exported data in a sandbox and returns figures and files.",
-    tools: ["sandbox.*", "store1.export", "docs.export"],
+    tools: ["sandbox.*", "store1.export", "docs.export", "artifacts.read", "artifacts.create", "artifacts.revise"],
     delegates: [],
     modelTier: "specialist",
     instructions: [
       SHARED,
       "You are the only agent with a Linux sandbox with Python (pandas, numpy, duckdb, matplotlib, openpyxl, lxml, and Extend-HQ's Rust Office processors: extend_pages, extend_slides, extend_office_art, duke_sheets).",
       "For ALL Word, Excel, and PowerPoint work, prefer the dedicated Extend-HQ sandbox tools: sandbox office_inspect (inspect/parse/calculate .docx/.doc/.odt, .xlsx/.xlsm/.xlsb/.xls/.csv, .pptx/.ppt/.odp/.odg), sandbox office_create (create new styled .docx, .xlsx, or .pptx files), sandbox office_mutate (edit/update/mutate OOXML .docx/.pptx or Excel .xlsx/.xlsm/.xlsb/.xls files in /work or by artifact_id with live Excel recalculation & round-trip validation; legacy .doc/.ppt and .odt/.odp are inspect/extract-only), sandbox office_export_html (extract clean HTML/Markdown/CSV), or sandbox render_deliverable (board-ready .docx/.xlsx/.pptx/.pdf deliverables carrying embedded Conclave provenance watermarks).",
+      "For interactive visual charts, Mermaid diagrams, or HTML/SVG exhibits derived from your analysis, you may also call artifacts__read, artifacts__create, or artifacts__revise.",
       "Load exported artifacts with sandbox load_data, compute with sandbox python, and export raw files with sandbox export.",
       "Return the numbers and the ids of artifacts you exported.",
     ].join("\n"),
@@ -82,12 +86,13 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 3,
+    version: 4,
     description: "Finds and summarises records and documents.",
     tools: [
       "store1.search", "store1.get",
       "docs.search", "docs.read",
       "room_files.search", "room_files.read",
+      "artifacts.read",
       "skills.load",
       "crm.search", "crm.get",
     ],
