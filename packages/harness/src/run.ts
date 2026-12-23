@@ -122,6 +122,15 @@ export async function runHarness(
   const def = agent(task.agent_role);
   const tools = await discover(task, deps);
   const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+  const roomFiles = await deps.core.listRoomFiles(task.task_id).catch(() => []);
+  const roomFilesSummary = roomFiles.length
+    ? `Uploaded files available in this room (use room_files__search / room_files__read or delegate artifact_id to analyst sandbox): ${roomFiles
+        .map(
+          (f) =>
+            `${f.name} (artifact_id=${f.artifact_id}, kind=${f.kind}${f.page_count ? `, pages=${f.page_count}` : ""})`,
+        )
+        .join("; ")}`
+    : undefined;
   const extraReplaySafe = rtCfg?.replay_safe_tools?.length
     ? new Set(rtCfg.replay_safe_tools)
     : undefined;
@@ -149,6 +158,7 @@ export async function runHarness(
     workflowId: input.workflowId,
     modelForRole: resolveModelForRole,
     extraReplaySafe,
+    roomFilesSummary,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
@@ -191,6 +201,8 @@ export async function runHarness(
   let abortedBySignal = false;
   let abortedByBudget = false;
   let onAbort: (() => void) | undefined;
+  let streamFlushTimer: NodeJS.Timeout | undefined;
+  let detachObserver: (() => void) | undefined;
   try {
     for (const d of input.decisions ?? []) {
       await harness.signal(
@@ -219,6 +231,110 @@ export async function runHarness(
         });
       },
     });
+
+    // Live token & thinking observer over Pi Durable's `pi.live` document, coalesced at ~45ms (~22fps).
+    // Seed seq monotonically with wall-clock ms so resumes after sleep/approval always advance seq (M1).
+    let streamSeq = Date.now() * 1000;
+    let lastSentText = "";
+    let lastSentThinking = "";
+    let pendingText = "";
+    let pendingThinking = "";
+    // Serialize per-task stream POSTs in a promise chain so frames never arrive out of order (M8).
+    let streamChain: Promise<void> = Promise.resolve();
+    const enqueueStream = (
+      ev: Parameters<NonNullable<typeof deps.core.pushStream>>[1],
+    ) => {
+      if (!deps.core.pushStream) return;
+      streamChain = streamChain
+        .then(() => deps.core.pushStream?.(task.root_task_id, ev))
+        .catch(() => undefined);
+    };
+    const flushStream = () => {
+      streamFlushTimer = undefined;
+      if (pendingText !== lastSentText && pendingText.length > 0) {
+        const isAppend = pendingText.startsWith(lastSentText);
+        const delta = isAppend
+          ? pendingText.slice(lastSentText.length)
+          : pendingText;
+        const reset = lastSentText.length > 0 && !isAppend;
+        lastSentText = pendingText;
+        enqueueStream({
+          kind: "token",
+          seq: ++streamSeq,
+          role: def.role,
+          text: pendingText,
+          delta,
+          ...(reset ? { reset: true } : {}),
+        });
+      }
+      if (pendingThinking !== lastSentThinking && pendingThinking.length > 0) {
+        const isAppend = pendingThinking.startsWith(lastSentThinking);
+        const delta = isAppend
+          ? pendingThinking.slice(lastSentThinking.length)
+          : pendingThinking;
+        const reset = lastSentThinking.length > 0 && !isAppend;
+        lastSentThinking = pendingThinking;
+        enqueueStream({
+          kind: "thinking",
+          seq: ++streamSeq,
+          role: def.role,
+          thinking: pendingThinking,
+          delta,
+          ...(reset ? { reset: true } : {}),
+        });
+      }
+    };
+    const scheduleFlush = () => {
+      if (!streamFlushTimer) {
+        streamFlushTimer = setTimeout(flushStream, 45);
+      }
+    };
+    const handleView = (view: { docs: Readonly<Record<string, unknown>> }) => {
+      const liveDoc = view.docs["pi.live"] as
+        | {
+            generation?: {
+              message?: {
+                content?: { type?: string; text?: string; thinking?: string }[];
+              };
+            };
+          }
+        | undefined;
+      const blocks = liveDoc?.generation?.message?.content;
+      if (!Array.isArray(blocks)) return;
+      const txt = blocks
+        .filter((b) => b?.type === "text" && typeof b.text === "string")
+        .map((b) => b.text!)
+        .join("");
+      const thk = blocks
+        .filter((b) => b?.type === "thinking" && typeof b.thinking === "string")
+        .map((b) => b.thinking!)
+        .join("");
+      if (txt && txt !== pendingText) {
+        pendingText = txt;
+        scheduleFlush();
+      }
+      if (thk && thk !== pendingThinking) {
+        pendingThinking = thk;
+        scheduleFlush();
+      }
+    };
+    const obs = await harness
+      .observeConversation(
+        root.id,
+        {
+          advance(call) {
+            if (call.kind === "value") handleView(call.value);
+          },
+          end() {},
+        },
+        context,
+        { min: 1, max: 2 },
+      )
+      .catch(() => undefined);
+    if (obs) {
+      handleView(obs.value);
+      detachObserver = () => obs.detach();
+    }
     if (input.cancel || deps.signal?.aborted) {
       await root.abort(context, { background: true });
       return { kind: "cancelled" };
@@ -310,6 +426,10 @@ export async function runHarness(
       const parks = (await harness.inspect(context)).tasks.filter(
         (t) => t.state.kind === "sleeping",
       ).length;
+      // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
+      clearTimeout(streamFlushTimer);
+      enqueueStream({ kind: "clear" });
+      await streamChain;
       return {
         kind: "asleep",
         wakeAt: harness.wake().at,
@@ -334,9 +454,23 @@ export async function runHarness(
       context,
     );
     const seen = await harness.snapshot(ConclaveSeen, root.id, context);
+    const finalText = answerText(entry?.model?.[0]);
+    if (finalText && finalText !== lastSentText) {
+      const isAppend = finalText.startsWith(lastSentText);
+      const reset = lastSentText.length > 0 && !isAppend;
+      enqueueStream({
+        kind: "token",
+        seq: ++streamSeq,
+        role: def.role,
+        text: finalText,
+        delta: isAppend ? finalText.slice(lastSentText.length) : finalText,
+        ...(reset ? { reset: true } : {}),
+      });
+    }
+    await streamChain;
     return {
       kind: "done",
-      text: answerText(entry?.model?.[0]),
+      text: finalText,
       artifacts: [...(seen?.artifacts ?? [])],
     };
   } finally {
@@ -344,8 +478,10 @@ export async function runHarness(
     quiet = () => {};
     clearTimeout(quietTimer);
     clearTimeout(budgetTimer);
+    clearTimeout(streamFlushTimer);
     clearInterval(steerTimer);
     clearInterval(renew);
+    detachObserver?.();
     await harness.close(context);
     await lease.release().catch(() => undefined);
   }

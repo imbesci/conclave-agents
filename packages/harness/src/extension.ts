@@ -23,7 +23,7 @@ import {
   SubmissionSettled,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { obj, oneOf, str } from "@earendil-works/pi-schema";
+import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
@@ -134,6 +134,7 @@ type Deps = {
   workflowId: string;
   modelForRole?: (role: string) => ModelRef;
   extraReplaySafe?: ReadonlySet<string>;
+  roomFilesSummary?: string;
 };
 
 function text(s: string) {
@@ -149,6 +150,8 @@ function stepLabel(full: string): string {
     "docs.search": "Search research documents",
     "docs.read": "Read research document",
     "docs.export": "Export documents for sandbox",
+    "room_files.search": "Search uploaded room files",
+    "room_files.read": "Read uploaded room file",
     "crm.search": "Search client notes",
     "crm.get": "Read client note",
     "actions.email_send": "Send email (approval required)",
@@ -183,19 +186,32 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           isError: true,
         };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const recordStep = (status: "running" | "waiting" | "done" | "failed") =>
-        deps.steps
+      const recordStep = (status: "running" | "waiting" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        const label = stepLabel(full);
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: full,
+            label,
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
           ?.upsertStep({
             stepId,
-            rootTaskId: task.rootTaskId || task.taskId,
+            rootTaskId: rootId,
             taskId: task.taskId,
             role: task.role,
             tool: full,
-            label: stepLabel(full),
+            label,
             replaySafe,
             status,
           })
           .catch(() => undefined);
+      };
 
       if (api.checkpoint?.approvalId) {
         const decision = await api.readSignal(
@@ -554,11 +570,126 @@ export type ConclaveExtension = {
   toolsFor(role: string): ToolRegistration[];
 };
 
+function roomFileTools(deps: Deps): ToolRegistration[] {
+  const searchTool = defineTool({
+    name: piToolName("room_files", "search"),
+    description:
+      "Search PDFs, Excel workbooks, CSVs, and notes uploaded directly to this room (current epoch only). Records live Click-to-Verify citations.",
+    parameters: obj({
+      query: opt(str({ description: "Search terms (empty lists recent uploaded passages)" })),
+      artifact_id: opt(str({ description: "Optional artifact_id to restrict search to one uploaded file" })),
+      k: opt(int({ description: "Max passages to return (1-20)" })),
+    }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
+      const push = (status: "running" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: "room_files.search",
+            label: "Search uploaded room files",
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: "room_files.search",
+            label: "Search uploaded room files",
+            replaySafe: true,
+            status,
+          })
+          .catch(() => undefined);
+      };
+      await push("running");
+      try {
+        const res = await deps.core.searchRoomFiles(task.taskId, {
+          query: args.query ?? "",
+          artifact_id: args.artifact_id,
+          k: args.k ?? 8,
+        });
+        await push("done");
+        return { output: text(JSON.stringify(res)) };
+      } catch (err) {
+        await push("failed");
+        return { output: text((err as Error).message), isError: true };
+      }
+    },
+  });
+
+  const readTool = defineTool({
+    name: piToolName("room_files", "read"),
+    description:
+      "Read an uploaded room file (or a specific 1-indexed PDF page / Excel sheet) by artifact_id. Records live Click-to-Verify citations.",
+    parameters: obj({
+      artifact_id: str({ description: "The artifact_id of the uploaded room file" }),
+      page: opt(int({ description: "Optional 1-indexed PDF page or Excel sheet number" })),
+    }),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
+      const push = (status: "running" | "done" | "failed") => {
+        const rootId = task.rootTaskId || task.taskId;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: "room_files.read",
+            label: "Read uploaded room file",
+            role: task.role,
+            status,
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: "room_files.read",
+            label: "Read uploaded room file",
+            replaySafe: true,
+            status,
+          })
+          .catch(() => undefined);
+      };
+      await push("running");
+      try {
+        const res = await deps.core.readRoomFile(task.taskId, {
+          artifact_id: args.artifact_id,
+          page: args.page,
+        });
+        await push("done");
+        return { output: text(JSON.stringify(res)) };
+      } catch (err) {
+        await push("failed");
+        return { output: text((err as Error).message), isError: true };
+      }
+    },
+  });
+
+  return [searchTool, readTool];
+}
+
 /** Build the extension from the tools the MCP servers declared. */
 export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtension {
   const byName = new Map<string, ToolRegistration>();
   for (const t of tools)
     byName.set(`${t.server}.${t.name}`, bridgeTool(t, deps));
+  const [rfSearch, rfRead] = roomFileTools(deps);
+  if (rfSearch) byName.set("room_files.search", rfSearch);
+  if (rfRead) byName.set("room_files.read", rfRead);
   const delegates = new Map<string, ToolRegistration>();
 
   const toolsFor = (role: string): ToolRegistration[] => {
@@ -591,9 +722,16 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
           input.conversationId,
           context,
         );
-        return task?.taskId
-          ? `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`
-          : undefined;
+        if (!task?.taskId) return undefined;
+        const base = `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`;
+        const def = agent(task.role);
+        const exposed = def.directTools ?? def.tools;
+        const canUseRoomFiles = exposed.some(
+          (p) => toolMatches(p, "room_files.search") || toolMatches(p, "room_files.read"),
+        );
+        return canUseRoomFiles && deps.roomFilesSummary
+          ? `${base}\n${deps.roomFilesSummary}`
+          : base;
       }),
     ],
   });

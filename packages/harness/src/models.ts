@@ -57,7 +57,10 @@ export const planner: FauxResponseFactory = (context) => {
   messages.forEach((m, i) => {
     if (m.role === "user") lastUser = i;
   });
-  const prompt = lastUser >= 0 ? textOf(messages[lastUser]!.content) : "";
+  const rawPrompt = lastUser >= 0 ? textOf(messages[lastUser]!.content) : "";
+  const attachedMatch = /\n\n\[Attached room files:[\s\S]*$/.exec(rawPrompt);
+  const prompt = attachedMatch ? rawPrompt.slice(0, attachedMatch.index).trim() : rawPrompt;
+  const attachedArtId = /artifact_id=(art_[a-z0-9]+)/i.exec(attachedMatch?.[0] ?? "")?.[1];
   const results = messages.slice(lastUser + 1).filter((m) => m.role === "toolResult");
   const used = new Set(results.map((r) => r.toolName));
   const words = keywords(prompt);
@@ -67,6 +70,15 @@ export const planner: FauxResponseFactory = (context) => {
     if (tools.has("store1__search")) calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
     if (tools.has("docs__search")) calls.push(fauxToolCall("docs__search", { query: prompt, k: 4 }));
     if (tools.has("crm__search")) calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
+    if (tools.has("room_files__search") && (attachedMatch || /\b(upload|uploaded|attached|file|sheet|spreadsheet|cim|deck|csv|xlsx)\b/i.test(prompt))) {
+      calls.push(
+        fauxToolCall("room_files__search", {
+          query: words.join(" "),
+          ...(attachedArtId ? { artifact_id: attachedArtId } : {}),
+          k: 6,
+        }),
+      );
+    }
     if (/\b(xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i.test(prompt)) {
       const fmt = /\b(pptx|deck|slides)\b/i.test(prompt)
         ? "pptx"

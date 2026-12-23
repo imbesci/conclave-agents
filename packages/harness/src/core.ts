@@ -270,6 +270,63 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
   }
 
+  /** Push an ephemeral live token / thinking / tool-activity update (best-effort; never fails the task). */
+  async pushStream(
+    taskId: string,
+    event: {
+      kind: "token" | "thinking" | "activity" | "clear";
+      seq?: number;
+      role?: string;
+      text?: string;
+      delta?: string;
+      thinking?: string;
+      reset?: boolean;
+      step_id?: string;
+      tool?: string;
+      label?: string;
+      status?: string;
+    },
+  ): Promise<void> {
+    try {
+      await fetch(`${this.sessionUrl}/v1/tasks/${taskId}/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...this.headers() },
+        body: JSON.stringify(event),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      // Ephemeral live streaming must never fail durable task execution.
+    }
+  }
+
+  listRoomFiles(taskId: string): Promise<
+    {
+      artifact_id: string;
+      name: string;
+      kind: string;
+      size_bytes: number | null;
+      page_count: number | null;
+      uploaded_by: string | null;
+      meta?: Record<string, unknown>;
+    }[]
+  > {
+    return this.ok("GET", `/v1/tasks/${taskId}/room-files`);
+  }
+
+  searchRoomFiles(
+    taskId: string,
+    body: { query?: string; artifact_id?: string; k?: number },
+  ): Promise<{ items: Record<string, unknown>[] }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/room-files/search`, body);
+  }
+
+  readRoomFile(
+    taskId: string,
+    body: { artifact_id: string; page?: number },
+  ): Promise<Record<string, unknown>> {
+    return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
+  }
+
   getApproval(approvalId: string): Promise<{
     approval_id: string;
     task_id: string;

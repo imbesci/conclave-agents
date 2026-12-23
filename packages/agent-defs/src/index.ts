@@ -30,13 +30,14 @@ const SHARED = [
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 1,
+    version: 2,
     description: "Answers the space's requests, gathers data, delegates analysis and review, and acts with approval.",
     // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
     // only the analyst executes code in a sandbox.
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.export",
       "docs.search", "docs.read", "docs.export",
+      "room_files.search", "room_files.read",
       "crm.search", "crm.get",
       "actions.email_send",
       "sandbox.*",
@@ -44,6 +45,7 @@ export const AGENTS = {
     directTools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.export",
       "docs.search", "docs.read", "docs.export",
+      "room_files.search", "room_files.read",
       "crm.search", "crm.get",
       "actions.email_send",
     ],
@@ -51,8 +53,9 @@ export const AGENTS = {
     modelTier: "lead",
     instructions: [
       SHARED,
-      "Search the warehouse (store1), the document library (docs) and client notes (crm) as needed.",
-      "For calculations or charts over data, export it and delegate to the analyst, who has the code sandbox.",
+      "Search the warehouse (store1), the document library (docs), uploaded room files (room_files), and client notes (crm) as needed.",
+      "Use clean Markdown formatting (headings, bullet lists, and Markdown tables for financial figures).",
+      "For calculations or charts over data or uploaded spreadsheets/CSVs, export or pass the artifact_id and delegate to the analyst, who has the code sandbox.",
       "For high-stakes memos or external communications, delegate to the reviewer to verify every claim has a source.",
       "Sending email needs the requester's approval; if a tool says approval is required, wait for it.",
     ].join("\n"),
@@ -77,9 +80,14 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 1,
+    version: 2,
     description: "Finds and summarises records and documents.",
-    tools: ["store1.search", "store1.get", "docs.search", "docs.read", "crm.search", "crm.get"],
+    tools: [
+      "store1.search", "store1.get",
+      "docs.search", "docs.read",
+      "room_files.search", "room_files.read",
+      "crm.search", "crm.get",
+    ],
     delegates: [],
     modelTier: "specialist",
     instructions: [SHARED, "Find what is relevant and summarise it with citations."].join("\n"),
