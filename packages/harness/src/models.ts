@@ -67,6 +67,11 @@ export const planner: FauxResponseFactory = (context) => {
 
   if (results.length === 0) {
     const calls = [];
+    const skillMatch = /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(prompt);
+    const skillSlug = (skillMatch?.[1] ?? skillMatch?.[2])?.toLowerCase();
+    if (skillSlug && tools.has("skills__load")) {
+      calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
+    }
     if (tools.has("store1__search")) calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
     if (tools.has("docs__search")) calls.push(fauxToolCall("docs__search", { query: prompt, k: 4 }));
     if (tools.has("crm__search")) calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
@@ -141,9 +146,13 @@ function summarise(results: Msg[]): string {
   for (const r of results) {
     const raw = textOf(r.content);
     try {
-      const body = JSON.parse(raw) as { items?: Record<string, unknown>[]; status?: string };
+      const body = JSON.parse(raw) as { items?: Record<string, unknown>[]; status?: string; slug?: string; name?: string };
       if (body.status) {
         lines.push(`${r.toolName}: ${body.status}`);
+        continue;
+      }
+      if (r.toolName === "skills__load" && body.slug) {
+        lines.push(`- Applied skill /${body.slug} (${body.name ?? body.slug})`);
         continue;
       }
       for (const item of body.items ?? []) {

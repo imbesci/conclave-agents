@@ -327,6 +327,100 @@ export class CoreClient {
     return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
   }
 
+  async listTaskMemories(
+    taskId: string,
+    limit = 10,
+  ): Promise<{
+    memories: {
+      memory_id: string;
+      title: string;
+      body: string;
+      created_by: string;
+      created_by_name?: string;
+      created_at?: string;
+    }[];
+    total_count: number;
+    truncated: boolean;
+  }> {
+    const raw = await this.ok<
+      | {
+          memories: {
+            memory_id: string;
+            title: string;
+            body: string;
+            created_by: string;
+            created_by_name?: string;
+            created_at?: string;
+          }[];
+          total_count: number;
+          truncated: boolean;
+        }
+      | {
+          memory_id: string;
+          title: string;
+          body: string;
+          created_by: string;
+          created_by_name?: string;
+          created_at?: string;
+        }[]
+    >("GET", `/v1/tasks/${taskId}/memories?limit=${encodeURIComponent(String(limit))}`);
+    if (Array.isArray(raw)) {
+      return { memories: raw, total_count: raw.length, truncated: false };
+    }
+    return {
+      memories: raw.memories ?? [],
+      total_count: raw.total_count ?? (raw.memories?.length ?? 0),
+      truncated: Boolean(raw.truncated),
+    };
+  }
+
+  readTaskMemory(
+    taskId: string,
+    memoryId: string,
+  ): Promise<{
+    memory_id: string;
+    title: string;
+    body: string;
+    created_by: string;
+    created_by_name?: string;
+    created_at?: string;
+  }> {
+    return this.ok(
+      "GET",
+      `/v1/tasks/${taskId}/memories/${encodeURIComponent(memoryId)}`,
+    );
+  }
+
+  listTaskSkills(taskId: string): Promise<
+    {
+      skill_id: string;
+      slug: string;
+      scope: string;
+      kind: string;
+      name: string;
+      description: string;
+      preferred_role: string;
+      tags: string[];
+    }[]
+  > {
+    return this.ok("GET", `/v1/tasks/${taskId}/skills`);
+  }
+
+  loadTaskSkill(
+    taskId: string,
+    body: { slug?: string; skill_id?: string },
+  ): Promise<{
+    skill_id: string;
+    slug: string;
+    name: string;
+    description: string;
+    instructions: string;
+    parameters?: Record<string, unknown>[];
+    preferred_role: string;
+  }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/skills/load`, body);
+  }
+
   getApproval(approvalId: string): Promise<{
     approval_id: string;
     task_id: string;

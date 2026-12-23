@@ -17,7 +17,7 @@ import {
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { agent, serversOf, toolMatches } from "@conclave/agent-defs";
 
-import type { CoreClient, TaskRecord } from "./core.ts";
+import { CoreHttpError, type CoreClient, type TaskRecord } from "./core.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -122,14 +122,99 @@ export async function runHarness(
   const def = agent(task.agent_role);
   const tools = await discover(task, deps);
   const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
-  const roomFiles = await deps.core.listRoomFiles(task.task_id).catch(() => []);
+  const oneLine = (raw: string | undefined, maxLen: number): string =>
+    (raw ?? "")
+      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen);
+
+  let sawInit409 = false;
+  const handleInitErr = <T>(label: string, fallback: T) => (err: unknown): T => {
+    if (err instanceof CoreHttpError && err.status === 409) {
+      sawInit409 = true;
+      return fallback;
+    }
+    if (!(err instanceof CoreHttpError && err.status === 404)) {
+      console.warn(`conclave-harness: failed to fetch ${label}:`, err);
+    }
+    return fallback;
+  };
+
+  const [roomFiles, pinnedMemRes, taskSkills] = await Promise.all([
+    deps.core.listRoomFiles(task.task_id).catch(handleInitErr("room-files", [])),
+    deps.core.listTaskMemories?.(task.task_id, 10).catch(
+      handleInitErr("memories", { memories: [], total_count: 0, truncated: false }),
+    ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
+    deps.core.listTaskSkills?.(task.task_id).catch(handleInitErr("skills", [])) ??
+      Promise.resolve([]),
+  ]);
+  // Pass2-H2: A benign member join advances space.current_epoch (returning 409 on room-context routes)
+  // while leaving the task `running` so it can finish & deliver privately to its requester. Only cancel if
+  // core confirms the task is no longer running!
+  if (sawInit409) {
+    const latest = await deps.core.getTask(task.task_id).catch(() => task);
+    if (latest.status !== "running") {
+      return { kind: "cancelled" };
+    }
+  }
+
   const roomFilesSummary = roomFiles.length
-    ? `Uploaded files available in this room (use room_files__search / room_files__read or delegate artifact_id to analyst sandbox): ${roomFiles
-        .map(
+    ? [
+        "<uploaded_room_files>",
+        "Uploaded files available in this room (use room_files__search / room_files__read or delegate artifact_id to analyst sandbox):",
+        ...roomFiles.map(
           (f) =>
-            `${f.name} (artifact_id=${f.artifact_id}, kind=${f.kind}${f.page_count ? `, pages=${f.page_count}` : ""})`,
-        )
-        .join("; ")}`
+            `- ${oneLine(f.name, 140)} (artifact_id=${f.artifact_id}, kind=${oneLine(f.kind, 32)}${f.page_count ? `, pages=${f.page_count}` : ""})`,
+        ),
+        "</uploaded_room_files>",
+      ].join("\n")
+    : undefined;
+
+  let pinnedMemoriesSummary: string | undefined;
+  if (pinnedMemRes.memories.length) {
+    const lines: string[] = [];
+    let anyClipped = pinnedMemRes.truncated;
+    let totalChars = 0;
+    const MAX_PIN_TOTAL_CHARS = 3_500;
+    for (const m of pinnedMemRes.memories.slice(0, 10)) {
+      const heading = m.title ? `[${oneLine(m.title, 120)}] ` : "";
+      const rawBody = oneLine(m.body, 4000);
+      const clipped = rawBody.length > 360;
+      if (clipped) anyClipped = true;
+      const snippet = clipped ? `${rawBody.slice(0, 360)}…` : rawBody;
+      const entry = `- (${m.memory_id}) ${heading}${snippet}`;
+      if (totalChars + entry.length > MAX_PIN_TOTAL_CHARS && lines.length > 0) {
+        anyClipped = true;
+        break;
+      }
+      lines.push(entry);
+      totalChars += entry.length + 1;
+    }
+    const header = anyClipped
+      ? `Pinned room context (showing ${lines.length} of ${pinnedMemRes.total_count}; some entries truncated — call memory__read with memory_id for full text; cite memory_id if relied on):`
+      : "Pinned room context (user-curated reference notes for this room's current epoch; cite memory_id if relied on):";
+    pinnedMemoriesSummary = [
+      "<pinned_room_context>",
+      header,
+      ...lines,
+      "</pinned_room_context>",
+    ].join("\n");
+  }
+
+  const skillsSummary = taskSkills.length
+    ? [
+        "<available_skills>",
+        "Available Conclave skills (call skills__load with slug to load full checklist):",
+        ...taskSkills.slice(0, 30).map((s) => {
+          const nm = oneLine(s.name, 90);
+          const desc = oneLine(s.description, 100);
+          return `- /${oneLine(s.slug, 48)} (${nm}${desc ? `: ${desc}` : ""})`;
+        }),
+        "</available_skills>",
+      ].join("\n")
     : undefined;
   const extraReplaySafe = rtCfg?.replay_safe_tools?.length
     ? new Set(rtCfg.replay_safe_tools)
@@ -159,6 +244,8 @@ export async function runHarness(
     modelForRole: resolveModelForRole,
     extraReplaySafe,
     roomFilesSummary,
+    pinnedMemoriesSummary,
+    skillsSummary,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);

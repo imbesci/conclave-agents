@@ -30,7 +30,7 @@ const SHARED = [
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 2,
+    version: 3,
     description: "Answers the space's requests, gathers data, delegates analysis and review, and acts with approval.",
     // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
     // only the analyst executes code in a sandbox.
@@ -38,6 +38,7 @@ export const AGENTS = {
       "store1.search", "store1.get", "store1.aggregate", "store1.export",
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
+      "skills.load",
       "crm.search", "crm.get",
       "actions.email_send",
       "sandbox.*",
@@ -46,6 +47,7 @@ export const AGENTS = {
       "store1.search", "store1.get", "store1.aggregate", "store1.export",
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
+      "skills.load",
       "crm.search", "crm.get",
       "actions.email_send",
     ],
@@ -54,6 +56,7 @@ export const AGENTS = {
     instructions: [
       SHARED,
       "Search the warehouse (store1), the document library (docs), uploaded room files (room_files), and client notes (crm) as needed.",
+      "When an available Conclave skill matches the task, load its full procedure via skills__load and follow its checklist.",
       "Use clean Markdown formatting (headings, bullet lists, and Markdown tables for financial figures).",
       "For calculations or charts over data or uploaded spreadsheets/CSVs, export or pass the artifact_id and delegate to the analyst, who has the code sandbox.",
       "For high-stakes memos or external communications, delegate to the reviewer to verify every claim has a source.",
@@ -80,12 +83,13 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 2,
+    version: 3,
     description: "Finds and summarises records and documents.",
     tools: [
       "store1.search", "store1.get",
       "docs.search", "docs.read",
       "room_files.search", "room_files.read",
+      "skills.load",
       "crm.search", "crm.get",
     ],
     delegates: [],

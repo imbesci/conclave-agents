@@ -88,10 +88,23 @@ export class McpBridge {
     return this.tools.get(server);
   }
 
-  async call(server: string, tool: string, args: Record<string, unknown>, token: string): Promise<McpResult> {
+  async call(
+    server: string,
+    tool: string,
+    args: Record<string, unknown>,
+    token: string,
+    timeoutMs?: number,
+  ): Promise<McpResult> {
     const client = await this.connect(server, token);
+    const defaultTimeout = server === "sandbox" ? 960_000 : 120_000;
+    const envTimeout = Number(process.env.CONCLAVE_MCP_TIMEOUT_MS || "0");
+    const effectiveTimeout = timeoutMs ?? (envTimeout > 0 ? envTimeout : defaultTimeout);
     try {
-      const result = await client.callTool({ name: tool, arguments: args });
+      const result = await client.callTool(
+        { name: tool, arguments: args },
+        undefined,
+        { timeout: effectiveTimeout },
+      );
       const content = (result.content ?? []) as { type: string; text?: string }[];
       const text = content.map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type}]`)).join("\n");
       const meta = (result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined;

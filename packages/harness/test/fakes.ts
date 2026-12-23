@@ -70,6 +70,25 @@ export class FakeCore {
   >();
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string }[] = [];
+  memories: {
+    memory_id: string;
+    title: string;
+    body: string;
+    created_by: string;
+    created_by_name?: string;
+  }[] = [];
+  skills: {
+    skill_id: string;
+    slug: string;
+    scope: string;
+    kind: string;
+    name: string;
+    description: string;
+    instructions: string;
+    preferred_role: string;
+    tags: string[];
+  }[] = [];
+  skillLoads: { task: string; slug?: string }[] = [];
   playbooks = new Map<
     string,
     {
@@ -233,6 +252,52 @@ export class FakeCore {
     if (req.method === "GET" && parts[1] === "tasks" && parts.length === 3) {
       const t = this.tasks.get(parts[2]!);
       return t ? send(res, 200, t) : send(res, 404, {});
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts.length === 4
+    ) {
+      const lim = Number(url.searchParams.get("limit") || "10") || 10;
+      const slice = this.memories.slice(0, lim);
+      return send(res, 200, {
+        memories: slice,
+        total_count: this.memories.length,
+        truncated: this.memories.length > slice.length,
+      });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts.length === 5
+    ) {
+      const m = this.memories.find((x) => x.memory_id === parts[4]);
+      return m ? send(res, 200, m) : send(res, 404, { detail: "unknown memory" });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "skills" &&
+      parts.length === 4
+    ) {
+      return send(res, 200, this.skills);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "skills" &&
+      parts[4] === "load"
+    ) {
+      const b = await body(req);
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") {
+        return send(res, 409, { detail: "task is no longer active" });
+      }
+      this.skillLoads.push({ task: parts[2]!, slug: b?.slug });
+      const sk = this.skills.find((x) => x.slug === b?.slug);
+      return sk ? send(res, 200, sk) : send(res, 404, { detail: "unknown skill" });
     }
     if (
       req.method === "POST" &&

@@ -159,6 +159,10 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     } else {
       this.pool = new pg.Pool({ connectionString: url, max: 5 });
     }
+    // Pass2-#24: Prevent idle DB disconnects from crashing the Node process with unhandled 'error' events!
+    this.pool.on("error", (err) => {
+      console.warn("conclave-agents pg pool idle client error:", err.message);
+    });
   }
 
   async migrate(): Promise<void> {
