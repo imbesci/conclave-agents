@@ -84,12 +84,14 @@ export const planner: FauxResponseFactory = (context) => {
         }),
       );
     }
-    if (/\b(xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i.test(prompt)) {
-      const fmt = /\b(pptx|deck|slides)\b/i.test(prompt)
-        ? "pptx"
-        : /\b(pdf|ic memo)\b/i.test(prompt)
-          ? "pdf"
-          : "xlsx";
+    if (/\b(docx|word\s+(?:doc|document|memo|report|deliverable)|xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i.test(prompt)) {
+      const fmt = /\b(docx|word\s+(?:doc|document|memo|report|deliverable))\b/i.test(prompt)
+        ? "docx"
+        : /\b(pptx|deck|slides)\b/i.test(prompt)
+          ? "pptx"
+          : /\b(pdf|ic memo)\b/i.test(prompt)
+            ? "pdf"
+            : "xlsx";
       if (tools.has("sandbox__render_deliverable")) {
         calls.push(
           fauxToolCall("sandbox__render_deliverable", {

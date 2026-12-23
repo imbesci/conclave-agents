@@ -94,6 +94,8 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "sandbox.read_file",
   "sandbox.list_files",
   "sandbox.job_status",
+  "sandbox.office_inspect",
+  "sandbox.office_export_html",
 ]);
 
 /** Side-effecting or mutating tools that may NEVER be promoted to replay-safe via dynamic config. */
@@ -105,6 +107,8 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "sandbox.write_file",
   "sandbox.export",
   "sandbox.snapshot",
+  "sandbox.office_create",
+  "sandbox.office_mutate",
   "sandbox.render_deliverable",
   "sandbox.release",
 ]);
@@ -113,6 +117,10 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
 const SERVER_GATED_TOOLS = new Set([
   "sandbox.export",
   "sandbox.snapshot",
+  "sandbox.office_inspect",
+  "sandbox.office_export_html",
+  "sandbox.office_create",
+  "sandbox.office_mutate",
   "sandbox.render_deliverable",
 ]);
 
@@ -170,6 +178,10 @@ function stepLabel(full: string): string {
     "sandbox.read_file": "Read file from sandbox",
     "sandbox.list_files": "List sandbox files",
     "sandbox.snapshot": "Snapshot sandbox workspace",
+    "sandbox.office_inspect": "Inspect Office document (Extend-HQ)",
+    "sandbox.office_export_html": "Extract Office document content (Extend-HQ)",
+    "sandbox.office_create": "Create Office document (Extend-HQ)",
+    "sandbox.office_mutate": "Edit Office document (Extend-HQ)",
     "sandbox.render_deliverable": "Generate styled Office deliverable",
     "sandbox.release": "Release sandbox",
   };

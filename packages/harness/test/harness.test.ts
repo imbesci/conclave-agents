@@ -247,9 +247,13 @@ describe("runHarness", () => {
   it("marks only read-only data tools replay-safe and never promotes actions or sandbox mutations", () => {
     expect(isReplaySafe("store1.search")).toBe(true);
     expect(isReplaySafe("docs.read")).toBe(true);
+    expect(isReplaySafe("sandbox.office_inspect")).toBe(true);
+    expect(isReplaySafe("sandbox.office_export_html")).toBe(true);
     expect(isReplaySafe("sandbox.exec")).toBe(false);
     expect(isReplaySafe("sandbox.python")).toBe(false);
     expect(isReplaySafe("sandbox.export")).toBe(false);
+    expect(isReplaySafe("sandbox.office_create")).toBe(false);
+    expect(isReplaySafe("sandbox.office_mutate")).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable")).toBe(false);
     expect(isReplaySafe("actions.email_send")).toBe(false);
     // Even if misconfigured in dynamic runtimeConfig, actions.* and mutating sandbox tools stay unsafe.
@@ -257,12 +261,16 @@ describe("runHarness", () => {
       "actions.email_send",
       "sandbox.exec",
       "sandbox.export",
+      "sandbox.office_create",
+      "sandbox.office_mutate",
       "sandbox.render_deliverable",
       "custom.read",
     ]);
     expect(isReplaySafe("actions.email_send", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.exec", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.export", badExtra)).toBe(false);
+    expect(isReplaySafe("sandbox.office_create", badExtra)).toBe(false);
+    expect(isReplaySafe("sandbox.office_mutate", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable", badExtra)).toBe(false);
     expect(isReplaySafe("custom.read", badExtra)).toBe(true);
   });
