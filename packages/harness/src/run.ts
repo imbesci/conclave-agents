@@ -166,13 +166,16 @@ export async function runHarness(
     return fallback;
   };
 
-  const [roomFiles, pinnedMemRes, taskSkills] = await Promise.all([
+  const [roomFiles, pinnedMemRes, taskSkills, historyRes] = await Promise.all([
     deps.core.listRoomFiles(task.task_id).catch(handleInitErr("room-files", [])),
     deps.core.listTaskMemories?.(task.task_id, 10).catch(
       handleInitErr("memories", { memories: [], total_count: 0, truncated: false }),
     ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
     deps.core.listTaskSkills?.(task.task_id).catch(handleInitErr("skills", [])) ??
       Promise.resolve([]),
+    deps.core.listTaskHistory?.(task.task_id, 16).catch(
+      handleInitErr("history", { turns: [], truncated: false }),
+    ) ?? Promise.resolve({ turns: [], truncated: false }),
   ]);
   // Pass2-H2: A benign member join advances space.current_epoch (returning 409 on room-context routes)
   // while leaving the task `running` so it can finish & deliver privately to its requester. Only cancel if
@@ -238,6 +241,27 @@ export async function runHarness(
         }),
         "</available_skills>",
       ].join("\n")
+    : undefined;
+
+  const sanitizeHistoryText = (raw: string): string =>
+    raw
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ")
+      .replace(/<\/?conversation_history>/gi, "")
+      .trim();
+
+  const conversationHistorySummary = historyRes.turns.length
+    ? [
+        "<conversation_history>",
+        "Recent turns in this conversation (oldest to newest, before the user's latest message):",
+        ...historyRes.turns.map((t) => {
+          const speaker =
+            t.role === "assistant"
+              ? "Assistant"
+              : `User (${oneLine(t.author_name || t.author, 80)})`;
+          return `${speaker}: ${sanitizeHistoryText(t.text)}`;
+        }),
+        "</conversation_history>",
+      ].join("\n\n")
     : undefined;
   const extraReplaySafe = rtCfg?.replay_safe_tools?.length
     ? new Set(rtCfg.replay_safe_tools)
@@ -369,6 +393,7 @@ export async function runHarness(
     roomFilesSummary,
     pinnedMemoriesSummary,
     skillsSummary,
+    conversationHistorySummary,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);

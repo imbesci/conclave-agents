@@ -1107,6 +1107,64 @@ describe("runHarness", () => {
       mockOpenRouter.close();
     }
   });
+
+  it("injects multi-turn conversation history into the root model context and answers casual greetings without calling tools", async () => {
+    core.historyTurns = [
+      {
+        message_id: "msg_1",
+        role: "user",
+        author: "ana",
+        author_name: "Ana Reyes",
+        text: "Our target company is Northwind Logistics.",
+        created_at: "2026-12-23T18:00:00Z",
+      },
+      {
+        message_id: "msg_2",
+        role: "assistant",
+        author: "agent:lead",
+        author_name: "agent:lead",
+        text: "Got it — Northwind Logistics.",
+        created_at: "2026-12-23T18:00:05Z",
+      },
+    ];
+    try {
+      const d = deps();
+      let capturedSystem = "";
+      d.models.faux!.setResponses([
+        (ctx) => {
+          capturedSystem = JSON.stringify(ctx.messages);
+          return fauxAssistantMessage([fauxText("You asked about Northwind Logistics.")]);
+        },
+      ]);
+      const t = core.root("lead");
+      const out = await runHarness(
+        { rootTaskId: t.task_id, prompt: "Which company did I just mention?", workflowId: "wf-hist-1" },
+        d,
+      );
+      expect(out).toMatchObject({ kind: "done", text: "You asked about Northwind Logistics." });
+      expect(capturedSystem).toContain("<conversation_history>");
+      expect(capturedSystem).toContain("Our target company is Northwind Logistics.");
+      expect(capturedSystem).toContain("Got it — Northwind Logistics.");
+
+      // Offline scripted planner replies conversationally to "Hi" with ZERO tool executions!
+      const { planner } = await import("../src/models.ts");
+      const store1Before = store1.calls.length;
+      const d2 = deps();
+      d2.models.faux!.setResponses([planner]);
+      const t2 = core.root("lead");
+      const hiOut = await runHarness(
+        { rootTaskId: t2.task_id, prompt: "Hi", workflowId: "wf-hi-1" },
+        d2,
+      );
+      expect(hiOut.kind).toBe("done");
+      if (hiOut.kind === "done") {
+        expect(hiOut.text.toLowerCase()).toContain("hi");
+      }
+      expect(store1.calls.length).toBe(store1Before);
+    } finally {
+      core.historyTurns = [];
+    }
+  });
 });
 
 describe("leases", () => {

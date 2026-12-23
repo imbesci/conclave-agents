@@ -109,6 +109,14 @@ export class FakeCore {
       inline_content: string;
     }
   >();
+  historyTurns: {
+    message_id: string;
+    role: "user" | "assistant";
+    author: string;
+    author_name: string;
+    text: string;
+    created_at: string;
+  }[] = [];
   playbooks = new Map<
     string,
     {
@@ -213,6 +221,14 @@ export class FakeCore {
     ) {
       const key = this.providerSecrets.get(parts[3]!);
       return send(res, 200, { configured: Boolean(key), api_key: key ?? "" });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "history" &&
+      parts.length === 4
+    ) {
+      return send(res, 200, { turns: this.historyTurns, truncated: false });
     }
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
       return send(res, 200, [...this.playbooks.values()]);

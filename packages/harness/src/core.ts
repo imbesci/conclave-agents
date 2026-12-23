@@ -530,6 +530,26 @@ export class CoreClient {
     );
   }
 
+  listTaskHistory(
+    taskId: string,
+    limit = 16,
+  ): Promise<{
+    turns: {
+      message_id: string;
+      role: "user" | "assistant";
+      author: string;
+      author_name: string;
+      text: string;
+      created_at: string;
+    }[];
+    truncated: boolean;
+  }> {
+    return this.ok(
+      "GET",
+      `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 24))}`,
+    );
+  }
+
   getApproval(approvalId: string): Promise<{
     approval_id: string;
     task_id: string;

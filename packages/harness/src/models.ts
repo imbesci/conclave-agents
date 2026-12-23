@@ -89,6 +89,21 @@ export const planner: FauxResponseFactory = (context) => {
     if (skillSlug && tools.has("skills__load")) {
       calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
     }
+    // Respond conversationally to simple greetings/small-talk without firing firm search tools.
+    if (
+      !attachedMatch &&
+      !skillSlug &&
+      !reviseMatch &&
+      /^(hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|ping|test)[!?. ]*$/i.test(
+        prompt.trim(),
+      )
+    ) {
+      return fauxAssistantMessage([
+        fauxText(
+          "Hi! I'm Conclave's offline demo assistant. Ask me about firm exposures, research docs, uploaded files, or charts — or activate OpenRouter / Amazon Bedrock in Admin → Platform for live LLM conversations.",
+        ),
+      ]);
+    }
     // HIGH 5: On revise prompts, read the artifact FIRST via artifacts__read so the edit derives from real content!
     if (reviseMatch && tools.has("artifacts__read")) {
       calls.push(fauxToolCall("artifacts__read", { artifact_id: reviseMatch[1]! }));
