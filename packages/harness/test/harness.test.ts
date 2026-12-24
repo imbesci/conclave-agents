@@ -1224,6 +1224,136 @@ describe("runHarness", () => {
       core.historyTurns = [];
     }
   });
+
+  it("supports per-run modelId and thinkingLevel overrides, catalog listing, and safe clamping", async () => {
+    const {
+      listAvailableModels,
+      resolveEffectiveModelsCatalog,
+      validateModelOverride,
+    } = await import("../src/models.ts");
+
+    // 1. Catalog listing for OpenRouter, Bedrock, and Scripted.
+    const orCat = listAvailableModels("openrouter", "custom-lab/my-default");
+    expect(orCat.provider).toBe("openrouter");
+    expect(orCat.allow_custom).toBe(true);
+    expect(orCat.default_model).toBe("custom-lab/my-default");
+    expect(orCat.models[0]!.id).toBe("custom-lab/my-default");
+    expect(orCat.models.some((m) => m.id === "anthropic/claude-opus-4.6" && m.thinking_levels.includes("max"))).toBe(true);
+    expect(orCat.models.some((m) => m.id === "openai/gpt-4.1" && !m.reasoning)).toBe(true);
+
+    const brCat = listAvailableModels("bedrock");
+    expect(brCat.provider).toBe("bedrock");
+    expect(brCat.allow_custom).toBe(false);
+    expect(brCat.models.some((m) => m.id === "us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toBe(true);
+
+    const scCat = resolveEffectiveModelsCatalog({ model_provider: "scripted" });
+    expect(scCat.provider).toBe("scripted");
+    expect(scCat.allow_custom).toBe(false);
+
+    // 2. Override validation.
+    expect(validateModelOverride("openrouter", "openai/gpt-5.4")).toBeUndefined();
+    expect(validateModelOverride("openrouter", "not valid")).toBeTruthy();
+    expect(validateModelOverride("bedrock", "us.anthropic.claude-opus-4-6-v1")).toBeUndefined();
+    expect(validateModelOverride("bedrock", "anthropic/claude-opus-4.6")).toBeTruthy();
+
+    // 3. End-to-end OpenRouter per-run modelId + thinkingLevel forwarding & clamping.
+    const { createServer } = await import("node:http");
+    const seenPayloads: Record<string, unknown>[] = [];
+    const mockOr = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      seenPayloads.push(payload);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-think",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: payload.model,
+          choices: [{ index: 0, delta: { role: "assistant", content: "Override ok." }, finish_reason: null }],
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-think",
+          object: "chat.completion.chunk",
+          created: Math.floor(Date.now() / 1000),
+          model: payload.model,
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+        })}\n\n`,
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise<void>((r) => mockOr.listen(0, "127.0.0.1", r));
+    const addr = mockOr.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const prevBase = process.env.OPENROUTER_BASE_URL;
+    process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${port}/api/v1`;
+    core.providerSecrets.set("openrouter", "sk-or-v1-override-test");
+    core.runtimeConfigOverride = {
+      model_provider: "openrouter",
+      lead_model: "anthropic/claude-sonnet-4.5",
+      openrouter_secret_stored: true,
+    };
+    try {
+      const liveModels = createConclaveModels("scripted");
+      // Custom OpenRouter model with thinkingLevel="high" forwards model + reasoning!
+      const t1 = core.root("researcher");
+      const out1 = await runHarness(
+        {
+          rootTaskId: t1.task_id,
+          prompt: "Think carefully",
+          workflowId: "wf-or-override-1",
+          modelId: "custom-lab/reasoning-v2",
+          thinkingLevel: "high",
+        },
+        deps(liveModels),
+      );
+      expect(out1).toMatchObject({ kind: "done", text: "Override ok." });
+      expect(seenPayloads[0]?.model).toBe("custom-lab/reasoning-v2");
+      expect(seenPayloads[0]?.reasoning || seenPayloads[0]?.reasoning_effort).toBeTruthy();
+
+      // Non-reasoning model (openai/gpt-4.1) safely clamps thinkingLevel="high" to off!
+      const t2 = core.root("researcher");
+      const out2 = await runHarness(
+        {
+          rootTaskId: t2.task_id,
+          prompt: "Quick answer",
+          workflowId: "wf-or-override-2",
+          modelId: "openai/gpt-4.1",
+          thinkingLevel: "high",
+        },
+        deps(liveModels),
+      );
+      expect(out2).toMatchObject({ kind: "done", text: "Override ok." });
+      expect(seenPayloads[1]?.model).toBe("openai/gpt-4.1");
+      expect(seenPayloads[1]?.reasoning).toBeUndefined();
+      expect(seenPayloads[1]?.reasoning_effort).toBeUndefined();
+
+      // Invalid OpenRouter model override fails cleanly before invoking upstream.
+      const t3 = core.root("researcher");
+      const out3 = await runHarness(
+        {
+          rootTaskId: t3.task_id,
+          prompt: "Bad model",
+          workflowId: "wf-or-override-3",
+          modelId: "bad model id",
+        },
+        deps(liveModels),
+      );
+      expect(out3.kind).toBe("failed");
+      expect(seenPayloads.length).toBe(2);
+    } finally {
+      core.runtimeConfigOverride = {};
+      core.providerSecrets.delete("openrouter");
+      if (prevBase === undefined) delete process.env.OPENROUTER_BASE_URL;
+      else process.env.OPENROUTER_BASE_URL = prevBase;
+      mockOr.close();
+    }
+  });
 });
 
 describe("leases", () => {

@@ -8,7 +8,22 @@ export {
 } from "./core.ts";
 export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS } from "./extension.ts";
 export { McpBridge, parseServers, type McpTool } from "./mcp.ts";
-export { createConclaveModels, keywords, planner, type ConclaveModels } from "./models.ts";
+export {
+  clampThinkingLevel,
+  createConclaveModels,
+  isOpenRouterModelId,
+  isValidThinkingLevel,
+  keywords,
+  listAvailableModels,
+  planner,
+  resolveEffectiveModelsCatalog,
+  THINKING_LEVELS,
+  validateModelOverride,
+  type ConclaveModels,
+  type ModelOption,
+  type ModelsCatalog,
+  type ThinkingLevel,
+} from "./models.ts";
 export { runHarness, type RunDeps, type RunInput, type RunOutcome } from "./run.ts";
 export {
   fenced,

@@ -28,8 +28,10 @@ import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
-import { type CoreClient, CoreHttpError, MintDenied } from "./core.ts";
+import type { CoreClient } from "./core.ts";
+import { CoreHttpError, MintDenied } from "./core.ts";
 import type { McpBridge, McpTool } from "./mcp.ts";
+import type { ThinkingLevel } from "./models.ts";
 import type { ParkStore, StepStore } from "./state.ts";
 
 export type ConclaveTaskDoc = {
@@ -148,6 +150,10 @@ type Deps = {
   steps?: StepStore;
   workflowId: string;
   modelForRole?: (role: string) => ModelRef;
+  thinkingLevelForRole?: (
+    role: string,
+    model: ModelRef,
+  ) => ThinkingLevel | undefined;
   extraReplaySafe?: ReadonlySet<string>;
   roomFilesSummary?: string;
   pinnedMemoriesSummary?: string;
@@ -683,6 +689,10 @@ function delegateTool(
         );
       }
       const childModel = deps.modelForRole?.(args.role);
+      const childThinking =
+        childModel && deps.thinkingLevelForRole
+          ? deps.thinkingLevelForRole(args.role, childModel)
+          : undefined;
       const conversationId = await api.commit(async (tx) => {
         const existing = (
           await tx.scanConversations({ ownerTaskId: api.taskId }, 1)
@@ -699,6 +709,7 @@ function delegateTool(
         });
         await configure(tx, created.id, {
           ...(childModel ? { model: childModel } : {}),
+          ...(childThinking ? { thinkingLevel: childThinking } : {}),
           tools: toolsFor(args.role),
           instructions: def.instructions,
           maxTurns: def.maxTurns,

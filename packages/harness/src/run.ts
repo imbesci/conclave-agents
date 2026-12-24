@@ -10,6 +10,7 @@ import {
   AssistantEntry,
   createRegistry,
   Harness,
+  type ModelRef,
   type Storage,
   type TaskId,
   type Wake,
@@ -26,10 +27,13 @@ import {
 } from "./extension.ts";
 import type { McpBridge, McpTool } from "./mcp.ts";
 import {
+  clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
   isOpenRouterModelId,
+  isValidThinkingLevel,
   type ConclaveModels,
+  type ThinkingLevel,
 } from "./models.ts";
 import {
   fenced,
@@ -44,6 +48,8 @@ export type RunInput = {
   rootTaskId: string;
   prompt: string;
   workflowId: string;
+  modelId?: string;
+  thinkingLevel?: ThinkingLevel;
   decisions?: { approvalId: string; piTaskId: string; status: string }[];
   steers?: { steerId: string; author: string; text: string }[];
   cancel?: boolean;
@@ -333,8 +339,16 @@ export async function runHarness(
     }
   }
 
+  const requestedModelId = input.modelId?.trim() || undefined;
+  const requestedThinking = isValidThinkingLevel(input.thinkingLevel)
+    ? input.thinkingLevel
+    : undefined;
+  const enableDynamicReasoning = Boolean(
+    requestedThinking && requestedThinking !== "off",
+  );
+
   let invalidModelReason: string | undefined;
-  const resolveModelForRole = (role: string) => {
+  const resolveModelForRole = (role: string): ModelRef => {
     const isSpec = agent(role).modelTier === "specialist";
     const base = activeModels.forRole
       ? activeModels.forRole(role)
@@ -346,26 +360,30 @@ export async function runHarness(
     }
 
     if (provider === "openrouter") {
-      const rawCfgModel = (
-        isSpec ? rtCfg?.specialist_model || rtCfg?.lead_model : rtCfg?.lead_model
-      )?.trim();
-      const baseFallback =
-        base.provider === "openrouter" ? base.modelId : DEFAULT_OPENROUTER_MODEL_ID;
-      // H5: When using environment default (model_provider="") with CONCLAVE_MODEL_PROVIDER=openrouter,
-      // ignore a seeded Bedrock model ID (no '/') in platform_config.lead_model and honor CONCLAVE_MODEL_ID!
       let modelId: string;
-      if (!rawCfgModel) {
-        modelId = baseFallback;
-      } else if (!cfgProvider && !isOpenRouterModelId(rawCfgModel)) {
-        modelId = baseFallback;
+      if (requestedModelId) {
+        modelId = requestedModelId;
       } else {
-        modelId = rawCfgModel;
+        const rawCfgModel = (
+          isSpec ? rtCfg?.specialist_model || rtCfg?.lead_model : rtCfg?.lead_model
+        )?.trim();
+        const baseFallback =
+          base.provider === "openrouter" ? base.modelId : DEFAULT_OPENROUTER_MODEL_ID;
+        // H5: When using environment default (model_provider="") with CONCLAVE_MODEL_PROVIDER=openrouter,
+        // ignore a seeded Bedrock model ID (no '/') in platform_config.lead_model and honor CONCLAVE_MODEL_ID!
+        if (!rawCfgModel) {
+          modelId = baseFallback;
+        } else if (!cfgProvider && !isOpenRouterModelId(rawCfgModel)) {
+          modelId = baseFallback;
+        } else {
+          modelId = rawCfgModel;
+        }
       }
       const registered =
-        activeModels.ensureOpenRouterModel?.(modelId) ??
+        activeModels.ensureOpenRouterModel?.(modelId, enableDynamicReasoning) ??
         activeModels.models.getModel("openrouter", modelId);
       if (!registered) {
-        invalidModelReason = `Invalid OpenRouter model ID "${modelId}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-4o".`;
+        invalidModelReason = `Invalid OpenRouter model ID "${modelId}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-5.4".`;
         return { provider: "openrouter", modelId: DEFAULT_OPENROUTER_MODEL_ID };
       }
       return { provider: "openrouter", modelId: registered.id };
@@ -374,6 +392,13 @@ export async function runHarness(
     if (provider === "amazon-bedrock") {
       const baseModelId =
         base.provider === "amazon-bedrock" ? base.modelId : DEFAULT_BEDROCK_MODEL_ID;
+      if (requestedModelId) {
+        if (activeModels.models.getModel("amazon-bedrock", requestedModelId)) {
+          return { provider: "amazon-bedrock", modelId: requestedModelId };
+        }
+        invalidModelReason = `Unrecognized Amazon Bedrock model ID "${requestedModelId}". Choose a model from the available Bedrock catalog.`;
+        return { provider: "amazon-bedrock", modelId: baseModelId };
+      }
       // MEDIUM-3: Preserve HEAD specialist precedence so env CONCLAVE_SPECIALIST_MODEL_ID (e.g. Haiku)
       // is never overridden by seeded platform_config.lead_model when specialist_model is blank!
       const candidate = (
@@ -393,6 +418,16 @@ export async function runHarness(
 
     return base;
   };
+  const resolveThinkingLevelForRole = (
+    _role: string,
+    ref: ModelRef,
+  ): ThinkingLevel | undefined => {
+    if (!requestedThinking) return undefined;
+    if (requestedThinking === "off") return "off";
+    const modelObj = activeModels.models.getModel(ref.provider, ref.modelId);
+    if (!modelObj) return undefined;
+    return clampThinkingLevel(modelObj, requestedThinking) as ThinkingLevel;
+  };
   const precheckedRootModel = resolveModelForRole(def.role);
   if (invalidModelReason) {
     return { kind: "failed", reason: invalidModelReason };
@@ -404,6 +439,7 @@ export async function runHarness(
     steps: deps.steps,
     workflowId: input.workflowId,
     modelForRole: resolveModelForRole,
+    thinkingLevelForRole: resolveThinkingLevelForRole,
     extraReplaySafe,
     roomFilesSummary,
     pinnedMemoriesSummary,
@@ -464,9 +500,11 @@ export async function runHarness(
       );
     }
     const rootModel = precheckedRootModel;
+    const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
     const root = await harness.root(context, {
       agent: {
         model: rootModel,
+        ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
         tools: conclave.toolsFor(def.role),
         instructions: def.instructions,
         maxTurns: def.maxTurns,

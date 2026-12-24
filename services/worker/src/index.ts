@@ -20,7 +20,9 @@ import {
   scheduledPlaybookTask,
   type Steer,
   steerTask,
+  type TaskInput,
   type TaskState,
+  type TaskThinkingLevel,
   taskState,
 } from "./workflows.ts";
 
@@ -66,12 +68,19 @@ export async function startTask(
   client: Client,
   rootTaskId: string,
   prompt: string,
+  opts?: { modelId?: string; thinkingLevel?: TaskThinkingLevel },
 ): Promise<string> {
   const workflowId = workflowIdFor(rootTaskId);
+  const arg: TaskInput = {
+    rootTaskId,
+    prompt,
+    ...(opts?.modelId ? { modelId: opts.modelId } : {}),
+    ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+  };
   await client.workflow.start(agentTask, {
     taskQueue: TASK_QUEUE,
     workflowId,
-    args: [{ rootTaskId, prompt }],
+    args: [arg],
     workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
   });
   return workflowId;

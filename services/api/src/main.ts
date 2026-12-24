@@ -23,10 +23,14 @@ import { agent } from "@conclave/agent-defs";
 import {
   CoreClient,
   CoreHttpError,
+  isValidThinkingLevel,
   type ParkStore,
   PgState,
+  resolveEffectiveModelsCatalog,
   type SteerStore,
   type StepStore,
+  type ThinkingLevel,
+  validateModelOverride,
 } from "@conclave/harness";
 import {
   cancel,
@@ -162,6 +166,10 @@ export function createApi(deps: Deps) {
         return send(res, 401, { detail: "unauthenticated" });
       const parts = url.pathname.split("/").filter(Boolean);
 
+      if (req.method === "GET" && url.pathname === "/v1/models") {
+        const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+        return send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
+      }
       if (req.method === "POST" && url.pathname === "/v1/runs") {
         let b: any;
         try {
@@ -179,6 +187,35 @@ export function createApi(deps: Deps) {
         } catch {
           return send(res, 400, { detail: `unknown agent role ${role}` });
         }
+        let modelId: string | undefined;
+        if (b.model_id !== undefined && b.model_id !== null && String(b.model_id).trim() !== "") {
+          if (typeof b.model_id !== "string") {
+            return send(res, 400, { detail: "model_id must be a string" });
+          }
+          modelId = b.model_id.trim();
+        }
+        let thinkingLevel: ThinkingLevel | undefined;
+        if (
+          b.thinking_level !== undefined &&
+          b.thinking_level !== null &&
+          String(b.thinking_level).trim() !== ""
+        ) {
+          const rawThinking = String(b.thinking_level).trim();
+          if (!isValidThinkingLevel(rawThinking)) {
+            return send(res, 400, {
+              detail: `invalid thinking_level "${rawThinking}"`,
+            });
+          }
+          thinkingLevel = rawThinking;
+        }
+        if (modelId) {
+          const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+          const catalog = resolveEffectiveModelsCatalog(rtCfg);
+          const modelErr = validateModelOverride(catalog.provider, modelId);
+          if (modelErr) {
+            return send(res, 400, { detail: modelErr });
+          }
+        }
         const task = await deps.core.createTask(
           b.space_id,
           b.requested_by,
@@ -195,6 +232,7 @@ export function createApi(deps: Deps) {
             deps.temporal,
             task.task_id,
             String(b.prompt ?? ""),
+            { modelId, thinkingLevel },
           );
         } catch (err) {
           // Release concurrency slot cleanly if Temporal fails to start the workflow.
@@ -205,12 +243,15 @@ export function createApi(deps: Deps) {
           task_id: task.task_id,
           workflow_id: workflowId,
           epoch: task.epoch,
+          ...(modelId ? { model_id: modelId } : {}),
+          ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
         });
       }
       if (req.method === "GET" && parts[1] === "runs" && parts.length === 3) {
         const taskId = parts[2]!;
+        const includeWf = url.searchParams.get("workflow") !== "0";
         const [wf, steps, steers] = await Promise.all([
-          state(deps.temporal, taskId).catch(() => null),
+          includeWf ? state(deps.temporal, taskId).catch(() => null) : Promise.resolve(null),
           deps.steps ? deps.steps.listSteps(taskId) : Promise.resolve([]),
           deps.steers ? deps.steers.listSteers(taskId) : Promise.resolve([]),
         ]);

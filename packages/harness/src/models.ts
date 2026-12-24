@@ -8,7 +8,13 @@
  * scripted, OpenRouter, and Bedrock live from Admin -> Platform without restarting worker pods.
  */
 import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/pi-ai";
-import { createModels, type Models, type Provider } from "@earendil-works/pi-ai/models";
+import {
+  clampThinkingLevel,
+  createModels,
+  getSupportedThinkingLevels,
+  type Models,
+  type Provider,
+} from "@earendil-works/pi-ai/models";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
@@ -25,6 +31,41 @@ import { agent } from "@conclave/agent-defs";
 export const DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 export const DEFAULT_OPENROUTER_MODEL_ID = "anthropic/claude-sonnet-4.5";
 
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export function isValidThinkingLevel(v: unknown): v is ThinkingLevel {
+  return (
+    typeof v === "string" &&
+    (THINKING_LEVELS as readonly string[]).includes(v)
+  );
+}
+
+export type ModelOption = {
+  id: string;
+  name: string;
+  group: string;
+  reasoning: boolean;
+  thinking_levels: ThinkingLevel[];
+};
+
+export type ModelsCatalog = {
+  provider: "openrouter" | "bedrock" | "scripted";
+  default_model: string;
+  specialist_model: string;
+  allow_custom: boolean;
+  models: ModelOption[];
+};
+
 export type ConclaveModels = {
   models: Models;
   model: ModelRef;
@@ -36,7 +77,10 @@ export type ConclaveModels = {
   /** Create an activation-scoped copy with its own isolated InMemoryCredentialStore (prevents concurrent key races). */
   forActivation?: () => ConclaveModels;
   /** Register any arbitrary OpenRouter model ID (falls back to openai-completions when not in the static catalog). */
-  ensureOpenRouterModel?: (modelId: string) => Model<Api> | undefined;
+  ensureOpenRouterModel?: (
+    modelId: string,
+    enableReasoning?: boolean,
+  ) => Model<Api> | undefined;
   /** Set or clear the in-memory OpenRouter API key (overrides OPENROUTER_API_KEY env when set). */
   setOpenRouterKey?: (apiKey: string | undefined) => Promise<void>;
 };
@@ -392,6 +436,252 @@ export function isOpenRouterModelId(id: string | undefined): boolean {
   return Boolean(id && OPENROUTER_MODEL_ID_RE.test(id.trim()));
 }
 
+const CURATED_OPENROUTER: ReadonlyArray<{
+  id: string;
+  name: string;
+  group: string;
+}> = [
+  { id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6", group: "Anthropic" },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", group: "Anthropic" },
+  { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5", group: "Anthropic" },
+  { id: "anthropic/claude-opus-4.5", name: "Claude Opus 4.5", group: "Anthropic" },
+  { id: "anthropic/claude-haiku-4.5", name: "Claude Haiku 4.5", group: "Anthropic" },
+  { id: "openai/gpt-5.4", name: "GPT-5.4", group: "OpenAI" },
+  { id: "openai/gpt-5.2", name: "GPT-5.2", group: "OpenAI" },
+  { id: "openai/gpt-5-mini", name: "GPT-5 Mini", group: "OpenAI" },
+  { id: "openai/gpt-4.1", name: "GPT-4.1", group: "OpenAI" },
+  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro", group: "Google" },
+  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", group: "Google" },
+  { id: "google/gemini-2.5-pro-preview", name: "Gemini 2.5 Pro", group: "Google" },
+  { id: "deepseek/deepseek-r1-0528", name: "DeepSeek R1", group: "DeepSeek" },
+];
+
+const CURATED_BEDROCK: ReadonlyArray<{
+  id: string;
+  name: string;
+  group: string;
+}> = [
+  { id: "us.anthropic.claude-opus-4-6-v1", name: "Claude Opus 4.6", group: "Anthropic" },
+  { id: "us.anthropic.claude-sonnet-4-6", name: "Claude Sonnet 4.6", group: "Anthropic" },
+  { id: "us.anthropic.claude-sonnet-4-5-20250929-v1:0", name: "Claude Sonnet 4.5", group: "Anthropic" },
+  { id: "us.anthropic.claude-opus-4-5-20251101-v1:0", name: "Claude Opus 4.5", group: "Anthropic" },
+  { id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", name: "Claude Haiku 4.5", group: "Anthropic" },
+  { id: "amazon.nova-pro-v1:0", name: "Amazon Nova Pro", group: "Amazon" },
+  { id: "amazon.nova-2-lite-v1:0", name: "Amazon Nova 2 Lite", group: "Amazon" },
+];
+
+let cachedOpenRouterById: Map<string, Model<Api>> | undefined;
+let cachedBedrockById: Map<string, Model<Api>> | undefined;
+
+function openrouterCatalogMap(): Map<string, Model<Api>> {
+  if (!cachedOpenRouterById) {
+    cachedOpenRouterById = new Map(
+      openrouterProvider()
+        .getModels()
+        .map((m) => [m.id, m]),
+    );
+  }
+  return cachedOpenRouterById;
+}
+
+function bedrockCatalogMap(): Map<string, Model<Api>> {
+  if (!cachedBedrockById) {
+    cachedBedrockById = new Map(
+      amazonBedrockProvider()
+        .getModels()
+        .map((m) => [m.id, m]),
+    );
+  }
+  return cachedBedrockById;
+}
+
+function modelGroupFromId(id: string): string {
+  const prefix = id.split("/")[0]?.toLowerCase() ?? "";
+  if (prefix === "anthropic" || id.includes("anthropic")) return "Anthropic";
+  if (prefix === "openai") return "OpenAI";
+  if (prefix === "google") return "Google";
+  if (prefix === "deepseek") return "DeepSeek";
+  if (prefix === "meta-llama") return "Meta";
+  if (prefix === "x-ai") return "xAI";
+  if (id.startsWith("amazon.")) return "Amazon";
+  return prefix ? prefix[0]!.toUpperCase() + prefix.slice(1) : "Custom";
+}
+
+function optionFromStaticModel(
+  m: Model<Api>,
+  displayName?: string,
+  group?: string,
+): ModelOption {
+  const levels = getSupportedThinkingLevels(m) as ThinkingLevel[];
+  return {
+    id: m.id,
+    name: displayName ?? m.name.replace(/^[A-Za-z0-9._-]+:\s*/, ""),
+    group: group ?? modelGroupFromId(m.id),
+    reasoning: Boolean(m.reasoning),
+    thinking_levels: levels.length ? levels : ["off"],
+  };
+}
+
+export function listAvailableModels(
+  provider: "openrouter" | "bedrock" | "scripted",
+  defaultModel?: string,
+  specialistModel?: string,
+): ModelsCatalog {
+  if (provider === "scripted") {
+    return {
+      provider: "scripted",
+      default_model: "planner",
+      specialist_model: "planner",
+      allow_custom: false,
+      models: [
+        {
+          id: "planner",
+          name: "Offline Demo Planner",
+          group: "Demo",
+          reasoning: false,
+          thinking_levels: ["off"],
+        },
+      ],
+    };
+  }
+
+  const byId =
+    provider === "openrouter" ? openrouterCatalogMap() : bedrockCatalogMap();
+  const curated =
+    provider === "openrouter" ? CURATED_OPENROUTER : CURATED_BEDROCK;
+  const fallbackDefault =
+    provider === "openrouter"
+      ? DEFAULT_OPENROUTER_MODEL_ID
+      : DEFAULT_BEDROCK_MODEL_ID;
+  const effDefault = defaultModel?.trim() || fallbackDefault;
+  const effSpec = specialistModel?.trim() || effDefault;
+
+  const seen = new Set<string>();
+  const options: ModelOption[] = [];
+
+  const pushExtra = (id: string) => {
+    if (!id || seen.has(id)) return;
+    if (curated.some((c) => c.id === id)) return;
+    const mod = byId.get(id);
+    if (mod) {
+      seen.add(id);
+      options.push(optionFromStaticModel(mod));
+    } else if (provider === "openrouter" && isOpenRouterModelId(id)) {
+      seen.add(id);
+      options.push({
+        id,
+        name: id,
+        group: modelGroupFromId(id),
+        reasoning: true,
+        thinking_levels: ["off", "minimal", "low", "medium", "high"],
+      });
+    }
+  };
+
+  pushExtra(effDefault);
+  pushExtra(effSpec);
+
+  for (const item of curated) {
+    if (seen.has(item.id)) continue;
+    const mod = byId.get(item.id);
+    if (!mod) continue;
+    seen.add(item.id);
+    options.push(optionFromStaticModel(mod, item.name, item.group));
+  }
+
+  return {
+    provider,
+    default_model: effDefault,
+    specialist_model: effSpec,
+    allow_custom: provider === "openrouter",
+    models: options,
+  };
+}
+
+export function resolveEffectiveModelsCatalog(rtCfg?: {
+  model_provider?: string;
+  lead_model?: string;
+  specialist_model?: string;
+}): ModelsCatalog {
+  const envRaw = (process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted").trim();
+  const envProvider: "openrouter" | "bedrock" | "scripted" =
+    envRaw === "openrouter"
+      ? "openrouter"
+      : envRaw === "bedrock"
+        ? "bedrock"
+        : "scripted";
+  const cfgProvider = rtCfg?.model_provider?.trim() ?? "";
+  const provider: "openrouter" | "bedrock" | "scripted" = cfgProvider
+    ? cfgProvider === "openrouter"
+      ? "openrouter"
+      : cfgProvider === "bedrock"
+        ? "bedrock"
+        : "scripted"
+    : envProvider;
+
+  if (provider === "openrouter") {
+    const rawEnvLead = process.env.CONCLAVE_MODEL_ID?.trim();
+    const envLead =
+      rawEnvLead && isOpenRouterModelId(rawEnvLead)
+        ? rawEnvLead
+        : DEFAULT_OPENROUTER_MODEL_ID;
+    const rawEnvSpec = process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim();
+    const envSpec =
+      rawEnvSpec && isOpenRouterModelId(rawEnvSpec) ? rawEnvSpec : envLead;
+    const rawCfgLead = rtCfg?.lead_model?.trim();
+    const defaultModel =
+      !rawCfgLead || (!cfgProvider && !isOpenRouterModelId(rawCfgLead))
+        ? envLead
+        : rawCfgLead;
+    const rawCfgSpec = (rtCfg?.specialist_model || rtCfg?.lead_model)?.trim();
+    const specialistModel =
+      !rawCfgSpec || (!cfgProvider && !isOpenRouterModelId(rawCfgSpec))
+        ? envSpec
+        : rawCfgSpec;
+    return listAvailableModels("openrouter", defaultModel, specialistModel);
+  }
+
+  if (provider === "bedrock") {
+    const byId = bedrockCatalogMap();
+    const envLead =
+      process.env.CONCLAVE_MODEL_ID?.trim() || DEFAULT_BEDROCK_MODEL_ID;
+    const envSpec =
+      process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim() || envLead;
+    const cfgLead = rtCfg?.lead_model?.trim();
+    const cfgSpec = rtCfg?.specialist_model?.trim();
+    const defaultModel =
+      cfgLead && byId.has(cfgLead) ? cfgLead : envLead;
+    const specialistModel =
+      cfgSpec && byId.has(cfgSpec) ? cfgSpec : envSpec;
+    return listAvailableModels("bedrock", defaultModel, specialistModel);
+  }
+
+  return listAvailableModels("scripted");
+}
+
+/** Validate a user-supplied per-run model override against the active provider. Returns an error string if invalid. */
+export function validateModelOverride(
+  provider: "openrouter" | "bedrock" | "scripted",
+  modelId: string | undefined,
+): string | undefined {
+  const id = modelId?.trim();
+  if (!id) return undefined;
+  if (id.length > 200) return "model_id must be 200 characters or fewer";
+  if (provider === "scripted") return undefined;
+  if (provider === "openrouter") {
+    if (!isOpenRouterModelId(id)) {
+      return `Invalid OpenRouter model ID "${id}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-5.4".`;
+    }
+    return undefined;
+  }
+  if (!bedrockCatalogMap().has(id)) {
+    return `Unrecognized Amazon Bedrock model ID "${id}". Choose a model from the available Bedrock catalog.`;
+  }
+  return undefined;
+}
+
+export { clampThinkingLevel };
+
 function createConclaveOpenRouterProvider() {
   const base = openrouterProvider();
   const customBaseUrl =
@@ -403,7 +693,10 @@ function createConclaveOpenRouterProvider() {
   const applyBase = <T extends Model<Api>>(m: T): T =>
     customBaseUrl ? ({ ...m, baseUrl: customBaseUrl } as T) : m;
 
-  const ensureModel = (rawId: string): Model<Api> | undefined => {
+  const ensureModel = (
+    rawId: string,
+    enableReasoning = false,
+  ): Model<Api> | undefined => {
     const id = rawId.trim();
     if (!id || !OPENROUTER_MODEL_ID_RE.test(id)) return undefined;
     const existing = base.getModels().find((m) => m.id === id);
@@ -416,12 +709,15 @@ function createConclaveOpenRouterProvider() {
         api: "openai-completions",
         provider: "openrouter",
         baseUrl: effectiveBaseUrl,
-        reasoning: false,
+        reasoning: enableReasoning,
         input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
         maxTokens: 16_384,
       };
+      dynamicModels.set(id, dyn);
+    } else if (enableReasoning && !dyn.reasoning) {
+      dyn = { ...dyn, reasoning: true };
       dynamicModels.set(id, dyn);
     }
     return dyn;

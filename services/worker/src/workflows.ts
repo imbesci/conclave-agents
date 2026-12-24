@@ -24,7 +24,21 @@ import {
 
 import type * as activities from "./activities.ts";
 
-export type TaskInput = { rootTaskId: string; prompt: string };
+export type TaskThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export type TaskInput = {
+  rootTaskId: string;
+  prompt: string;
+  modelId?: string;
+  thinkingLevel?: TaskThinkingLevel;
+};
 export type ScheduledPlaybookInput = {
   playbookId: string;
   triggerKind?: "scheduled" | "manual";
@@ -171,6 +185,8 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
           steers: pendingSteers.splice(0),
           cancel,
           budgetMs: remainingMs,
+          ...(input.modelId ? { modelId: input.modelId } : {}),
+          ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
         }),
       );
     } catch (err) {
