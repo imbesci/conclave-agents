@@ -10,6 +10,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import type { CoreClient } from "../core.ts";
 import { GRIDS_TOOLS } from "./grids.ts";
+import { monitorTools } from "./monitors.ts";
 import { SCENARIO_TOOLS } from "./scenarios.ts";
 
 export type FeatureTool = {
@@ -35,4 +36,4 @@ export type FeatureTool = {
   }>;
 };
 
-export const FEATURE_TOOLS: FeatureTool[] = [...SCENARIO_TOOLS, ...GRIDS_TOOLS];
+export const FEATURE_TOOLS: FeatureTool[] = [...SCENARIO_TOOLS, ...GRIDS_TOOLS, ...monitorTools];

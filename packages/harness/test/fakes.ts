@@ -113,6 +113,9 @@ export class FakeCore {
     tags: string[];
   }[] = [];
   skillLoads: { task: string; slug?: string }[] = [];
+  /** Calls to core's monitor endpoints, and what to answer next (201 with a small monitor when empty). */
+  monitorCalls: { method: string; path: string; body?: any }[] = [];
+  monitorReplies: { status: number; data: unknown }[] = [];
   artifacts = new Map<
     string,
     {
@@ -450,6 +453,15 @@ export class FakeCore {
         status: this.approvals.get(parts[2]!) ?? "pending",
         approver: "ana",
       });
+    }
+    if (parts[1] === "tasks" && parts[3] === "monitors") {
+      const b = req.method === "POST" ? await body(req) : undefined;
+      this.monitorCalls.push({ method: req.method!, path: url.pathname, body: b });
+      const reply = this.monitorReplies.shift() ?? {
+        status: 201,
+        data: { monitor_id: "mon_1", name: b?.name ?? "", state: "watching", link: "/monitors/mon_1", needs_confirmation: false },
+      };
+      return send(res, reply.status, reply.data);
     }
     if (req.method === "GET" && parts[1] === "tasks" && parts.length === 3) {
       const t = this.tasks.get(parts[2]!);
