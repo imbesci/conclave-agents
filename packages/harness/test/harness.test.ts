@@ -1171,6 +1171,40 @@ describe("runHarness", () => {
     }
   });
 
+  it("marks room messages addressed to people as background context in <conversation_history>", async () => {
+    core.historyTurns = [
+      {
+        message_id: "msg_p1",
+        role: "user",
+        author: "ana",
+        author_name: "Ana Reyes",
+        text: "Ben, let's review Q4 numbers before committee.",
+        created_at: "2026-12-23T18:01:00Z",
+        to_people: true,
+      },
+    ];
+    try {
+      const d = deps();
+      let capturedSystem = "";
+      d.models.faux!.setResponses([
+        (ctx) => {
+          capturedSystem = JSON.stringify(ctx);
+          return fauxAssistantMessage([fauxText("Sure, here is the Q4 summary.")]);
+        },
+      ]);
+      const t = core.root("lead");
+      const out = await runHarness(
+        { rootTaskId: t.task_id, prompt: "Summarize Q4 for us", workflowId: "wf-to-people-1" },
+        d,
+      );
+      expect(out).toMatchObject({ kind: "done", text: "Sure, here is the Q4 summary." });
+      expect(capturedSystem).toContain("the people in the room");
+      expect(capturedSystem).toContain("Know them as background; don't answer them.");
+    } finally {
+      core.historyTurns = [];
+    }
+  });
+
   it("HIGH-3: fences malicious XML breakouts, zero-width chars, and newline speaker forgeries inside <conversation_history>", async () => {
     core.historyTurns = [
       {

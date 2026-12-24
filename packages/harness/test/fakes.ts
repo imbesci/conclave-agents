@@ -133,6 +133,7 @@ export class FakeCore {
     author_name: string;
     text: string;
     created_at: string;
+    to_people?: boolean;
   }[] = [];
   playbooks = new Map<
     string,
