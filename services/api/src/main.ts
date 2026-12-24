@@ -34,7 +34,6 @@ import {
 } from "@conclave/harness";
 import {
   cancel,
-  decide,
   listPlaybookSchedules,
   reconcilePlaybookSchedules,
   startTask,
@@ -45,7 +44,7 @@ import {
   triggerPlaybookSchedule,
 } from "@conclave/worker";
 
-import { runLauncher } from "./launcher.ts";
+import { routeDecision, runLauncher } from "./launcher.ts";
 
 type Deps = {
   core: CoreClient;
@@ -327,25 +326,14 @@ export function createApi(deps: Deps) {
         parts[3] === "decided"
       ) {
         const approvalId = parts[2]!;
-        const approval = await deps.core.getApproval(approvalId);
-        if (approval.status === "pending")
+        const told = await routeDecision(deps.core, deps.temporal, deps.parks, approvalId);
+        if (told === "pending")
           return send(res, 409, { detail: "not decided yet" });
-        const parked = await deps.parks.lookupAll(approvalId);
-        if (!parked.length)
+        if (!told.length)
           return send(res, 404, {
             detail: "nothing is waiting on this approval",
           });
-        for (const park of parked) {
-          await decide(deps.temporal, park.workflowId, {
-            approvalId,
-            piTaskId: park.piTaskId,
-            status: approval.status,
-          });
-        }
-        return send(res, 202, {
-          routed: true,
-          workflow_id: parked[0]!.workflowId,
-        });
+        return send(res, 202, { routed: true, workflow_id: told[0] });
       }
       if (req.method === "GET" && url.pathname === "/v1/schedules") {
         const idsParam = url.searchParams.get("ids");
@@ -444,7 +432,7 @@ if (import.meta.main) {
   await state_.migrate();
   const core = new CoreClient();
   const temporal = await temporalClient();
-  runLauncher(core, temporal);
+  runLauncher(core, temporal, state_);
   const server = createApi({
     core,
     temporal,

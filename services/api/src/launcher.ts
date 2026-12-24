@@ -1,12 +1,13 @@
 /**
- * Starts the background runs core has queued for features (review grids, monitors, checks). Core creates each task and
- * enforces the limits; this only turns claimed launches into workflows. Every API replica may run it: claims are locked
- * in core, and Temporal refuses a second workflow for the same task.
+ * Starts the runs core has queued for features (review grids, monitors, checks) and for questions asked in Slack or
+ * Teams, and wakes runs whose approval was decided there. Core creates each task and enforces the limits; this only turns
+ * claimed launches into workflows. Every API replica may run it: claims are locked in core, and Temporal refuses a second
+ * workflow for the same task.
  */
 import { WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
-import { type CoreClient, isValidThinkingLevel, type LaunchSpec } from "@conclave/harness";
+import { type CoreClient, isValidThinkingLevel, type LaunchSpec, type ParkStore } from "@conclave/harness";
 
-import { startTask } from "@conclave/worker";
+import { decide, startTask } from "@conclave/worker";
 
 const IDLE_MS = 1_500;
 const BATCH = 4;
@@ -34,8 +35,40 @@ async function start(core: CoreClient, temporal: Client, run: LaunchSpec): Promi
   await core.launchStarted(run.launch_id).catch(() => undefined);
 }
 
+/** Tell every call waiting on this approval how core says it was decided. Returns the workflows told. */
+export async function routeDecision(
+  core: CoreClient,
+  temporal: Client,
+  parks: ParkStore,
+  approvalId: string,
+): Promise<string[] | "pending"> {
+  const approval = await core.getApproval(approvalId);
+  if (approval.status === "pending") return "pending";
+  const parked = await parks.lookupAll(approvalId);
+  for (const park of parked) {
+    await decide(temporal, park.workflowId, { approvalId, piTaskId: park.piTaskId, status: approval.status });
+  }
+  return parked.map((p) => p.workflowId);
+}
+
+/** A wake that finds nobody waiting yet stays with core, which hands it out again for a few minutes. */
+export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkStore): Promise<number> {
+  let woken = 0;
+  for (const id of await core.claimApprovalWakes()) {
+    try {
+      const told = await routeDecision(core, temporal, parks, id);
+      if (told === "pending" || !told.length) continue;
+      await core.approvalWakeDone(id);
+      woken += 1;
+    } catch (err) {
+      console.warn(`launcher: could not wake the run waiting on ${id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return woken;
+}
+
 /** Keep claiming until stopped. Errors (core restarting, Temporal away) wait and try again. */
-export function runLauncher(core: CoreClient, temporal: Client): () => void {
+export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore): () => void {
   let stopped = false;
   void (async () => {
     while (!stopped) {
@@ -44,6 +77,11 @@ export function runLauncher(core: CoreClient, temporal: Client): () => void {
         started = await launchOnce(core, temporal);
       } catch (err) {
         console.warn("launcher: could not claim background runs:", err instanceof Error ? err.message : err);
+      }
+      try {
+        await wakeOnce(core, temporal, parks);
+      } catch (err) {
+        console.warn("launcher: could not claim decided approvals:", err instanceof Error ? err.message : err);
       }
       if (started < BATCH) await new Promise((r) => setTimeout(r, IDLE_MS));
     }
