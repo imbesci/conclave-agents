@@ -33,4 +33,6 @@ export type FeatureTool = {
   }>;
 };
 
-export const FEATURE_TOOLS: FeatureTool[] = [];
+import { GRIDS_TOOLS } from "./grids.ts";
+
+export const FEATURE_TOOLS: FeatureTool[] = [...GRIDS_TOOLS];
