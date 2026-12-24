@@ -114,7 +114,7 @@ const list: FeatureTool = {
 
 const pause: FeatureTool = {
   name: "monitors.pause",
-  description: "Pause one monitor by id, when the person asks. Find the id with monitors.list. They can resume it on its page.",
+  description: "Pause one monitor by id, when the person asks. Find the id with monitors__list. They can resume it on its page.",
   parameters: obj({ monitor_id: str({ maxLength: 80 }) }),
   replay: "safe",
   label: () => "Pause monitor",

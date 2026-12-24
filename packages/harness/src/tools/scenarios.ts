@@ -24,6 +24,13 @@ type ScenarioToolResponse = {
   document?: JsonValue;
 };
 
+/** The calculator a call names. Without one the address would be the list of calculators, not a calculator. */
+function scenarioId(args: Record<string, unknown>): string {
+  const id = String(args.scenario_id ?? "").trim();
+  if (!id) throw new Error("scenario_id is empty. Give the id that scenarios__create returned, such as art_...");
+  return id;
+}
+
 function rethrowActionable(err: unknown): never {
   if (err instanceof CoreHttpError && (err.status === 422 || err.status === 400)) {
     const detail = err.detail as { problems?: string[]; message?: string } | string | undefined;
@@ -96,7 +103,7 @@ const scenarioRead: FeatureTool = {
   replay: "safe",
   label: (args) => `Read calculator ${String(args.scenario_id ?? "")}`,
   run: async ({ core, task }, args) => {
-    const id = String(args.scenario_id ?? "").trim();
+    const id = scenarioId(args);
     const res = await core.taskCall<ScenarioToolResponse>(
       task.taskId,
       "GET",
@@ -133,7 +140,7 @@ const scenarioUpdate: FeatureTool = {
   replay: "unsafe",
   label: (args) => `Update calculator ${String(args.scenario_id ?? "")}`,
   run: async ({ core, task }, args) => {
-    const id = String(args.scenario_id ?? "").trim();
+    const id = scenarioId(args);
     const payload: Record<string, unknown> = {};
     for (const key of [
       "document",

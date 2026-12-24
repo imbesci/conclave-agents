@@ -16,6 +16,7 @@ import {
   MemoryState,
   runHarness,
 } from "../src/index.ts";
+import { FEATURE_TOOLS } from "../src/tools/index.ts";
 import { FakeCore } from "./fakes.ts";
 
 let core: FakeCore;
@@ -39,6 +40,22 @@ function deps() {
 }
 
 describe("scenario agent tools", () => {
+  it("names other tools as the model sees them, in every feature tool", () => {
+    const text = JSON.stringify(FEATURE_TOOLS.map((t) => [t.description, t.parameters]));
+    for (const t of FEATURE_TOOLS) expect(text).not.toContain(t.name);
+  });
+
+  it("refuses an empty calculator id instead of asking for the list of calculators", async () => {
+    const asked: string[] = [];
+    const stub = { taskCall: async (_t: string, _m: string, path: string) => (asked.push(path), {}) } as unknown as CoreClient;
+    const task = { taskId: "t1", rootTaskId: "t1", role: "lead", spaceId: "sp1", requestedBy: "ana" };
+    for (const name of ["scenarios.read", "scenarios.update"]) {
+      const tool = FEATURE_TOOLS.find((t) => t.name === name)!;
+      await expect(tool.run({ core: stub, task, callId: "c1" }, { scenario_id: "  " })).rejects.toThrow("scenario_id is empty");
+    }
+    expect(asked).toEqual([]);
+  });
+
   it("exposes scenarios.* only to lead and analyst, and marks replay safety correctly", () => {
     const d = deps();
     const ext = conclaveExtension([], {
