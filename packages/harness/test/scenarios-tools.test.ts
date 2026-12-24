@@ -1,0 +1,127 @@
+/** Agent scenario calculator tools: role access, self-correction on validation errors, read/update, and taint propagation. */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { agent } from "@conclave/agent-defs";
+
+import {
+  conclaveExtension,
+  CoreClient,
+  createConclaveModels,
+  isReplaySafe,
+  McpBridge,
+  MemoryState,
+  runHarness,
+} from "../src/index.ts";
+import { FakeCore } from "./fakes.ts";
+
+let core: FakeCore;
+beforeAll(async () => {
+  core = await new FakeCore().start();
+});
+afterAll(() => core.stop());
+
+function deps() {
+  const state = new MemoryState();
+  return {
+    core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+    bridge: new McpBridge({}),
+    models: createConclaveModels("faux"),
+    leases: state,
+    parks: state,
+    steps: state,
+    steers: state,
+    harnessDir: mkdtempSync(join(tmpdir(), "conclave-sc-")),
+  };
+}
+
+describe("scenario agent tools", () => {
+  it("exposes scenarios.* only to lead and analyst, and marks replay safety correctly", () => {
+    const d = deps();
+    const ext = conclaveExtension([], {
+      core: d.core,
+      bridge: d.bridge,
+      parks: d.parks,
+      steps: d.steps,
+      workflowId: "wf-check",
+    });
+    const names = (role: string) => new Set(ext.toolsFor(role).map((t) => t.name));
+    expect(names("lead").has("scenarios__create")).toBe(true);
+    expect(names("lead").has("scenarios__read")).toBe(true);
+    expect(names("lead").has("scenarios__update")).toBe(true);
+    expect(names("analyst").has("scenarios__create")).toBe(true);
+    expect(names("analyst").has("scenarios__read")).toBe(true);
+    expect(names("analyst").has("scenarios__update")).toBe(true);
+    expect(names("researcher").has("scenarios__create")).toBe(false);
+    expect(names("reviewer").has("scenarios__create")).toBe(false);
+
+    expect(isReplaySafe("store1.query")).toBe(true);
+    expect(isReplaySafe("scenarios.create")).toBe(false);
+    expect(isReplaySafe("scenarios.update")).toBe(false);
+    expect(agent("lead").tools).toContain("store1.query");
+    expect(agent("researcher").tools).toContain("store1.query");
+    expect(agent("reviewer").tools).toContain("store1.query");
+    expect(agent("checker").tools).toContain("store1.query");
+  });
+
+  it("lets lead self-correct a 422 formula error, then read and update to v2 with artifacts propagated", async () => {
+    const d = deps();
+    core.scenarioErrorOnce = {
+      status: 422,
+      detail: {
+        message: "formulas.cover: unknown name `ebitdaa`; did you mean `ebitda`?",
+        problems: ["formulas.cover: unknown name `ebitdaa`; did you mean `ebitda`?"],
+      },
+    };
+    const doc = {
+      title: "Northwind Rate Shock",
+      inputs: [{ name: "ebitda", type: "currency", unit: "$m", default: 80 }],
+      formulas: [{ name: "cover", formula: "ebitda / 22.5", format: "multiple" }],
+      outputs: ["cover"],
+    };
+    d.models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("scenarios__create", { document: doc })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("scenarios__create", { document: doc, note: "Fixed typo" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Built the Northwind Rate Shock calculator.")]),
+    ]);
+    const task = core.root("lead");
+    const out = await runHarness({ rootTaskId: task.task_id, prompt: "Build a rate shock model", workflowId: "wf-sc-1" }, d);
+    expect(out.kind).toBe("done");
+    if (out.kind === "done") {
+      expect(out.artifacts.length).toBe(1);
+      const scId = out.artifacts[0]!;
+      expect(scId).toMatch(/^art_sc_/);
+
+      // Now read and update in a follow-up task
+      const d2 = deps();
+      d2.models.faux!.setResponses([
+        fauxAssistantMessage([fauxToolCall("scenarios__read", { scenario_id: scId })], { stopReason: "toolUse" }),
+        fauxAssistantMessage(
+          [fauxToolCall("scenarios__update", { scenario_id: scId, title: "Northwind Rate Shock v2", note: "Renamed" })],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Updated to v2.")]),
+      ]);
+      const task2 = core.root("analyst");
+      const out2 = await runHarness(
+        { rootTaskId: task2.task_id, prompt: "Update the calculator title", workflowId: "wf-sc-2" },
+        d2,
+      );
+      expect(out2.kind).toBe("done");
+      if (out2.kind === "done") {
+        expect(out2.artifacts.length).toBe(1);
+        const v2 = core.scenarios.get(out2.artifacts[0]!);
+        expect(v2?.version).toBe(2);
+        expect(v2?.title).toBe("Northwind Rate Shock v2");
+      }
+    }
+    const steps = await d.steps.listSteps(task.task_id);
+    expect(steps.some((s) => s.status === "failed" && s.error?.includes("did you mean `ebitda`"))).toBe(true);
+    expect(steps.some((s) => s.status === "done" && s.tool === "scenarios.create")).toBe(true);
+  });
+});

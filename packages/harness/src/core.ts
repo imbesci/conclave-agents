@@ -492,7 +492,7 @@ export class CoreClient {
 
   /** Call a feature's own core endpoint, e.g. `taskCall("t_1", "POST", "/monitors", {...})`. */
   taskCall<T = unknown>(taskId: string, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-    return this.ok<T>(method, `${this.sessionUrl}/v1/tasks/${encodeURIComponent(taskId)}${path}`, body);
+    return this.ok<T>(method, `/v1/tasks/${encodeURIComponent(taskId)}${path}`, body);
   }
 
   readTaskArtifact(

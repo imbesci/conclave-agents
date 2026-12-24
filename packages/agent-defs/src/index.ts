@@ -30,26 +30,28 @@ const SHARED = [
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 6,
+    version: 7,
     description: "Conversational assistant that answers directly when no tools are needed, and gathers firm data, delegates analysis/review, and acts with approval on demand.",
     // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
     // only the analyst executes code in a sandbox.
     tools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.export",
+      "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
       "skills.load",
       "artifacts.read", "artifacts.create", "artifacts.revise",
+      "scenarios.create", "scenarios.read", "scenarios.update",
       "crm.search", "crm.get",
       "actions.email_send",
       "sandbox.*",
     ],
     directTools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.export",
+      "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
       "docs.search", "docs.read", "docs.export",
       "room_files.search", "room_files.read",
       "skills.load",
       "artifacts.read", "artifacts.create", "artifacts.revise",
+      "scenarios.create", "scenarios.read", "scenarios.update",
       "crm.search", "crm.get",
       "actions.email_send",
     ],
@@ -58,10 +60,11 @@ export const AGENTS = {
     instructions: [
       SHARED,
       "Operate like a natural conversational assistant (like Claude, ChatGPT, or Gemini). For greetings, casual conversation, general knowledge, writing, brainstorming, math, or coding questions that do not need internal firm data or files, reply directly and concisely WITHOUT calling any tools.",
-      "You have firm tools available on demand when a question genuinely calls for them: warehouse positions/exposures (store1), research document library (docs), uploaded room files (room_files), client notes (crm), reusable skills (skills), interactive visual artifacts (artifacts), and outbound actions (actions). Only call tools when the user's request actually needs internal firm records, uploaded files, calculations, deliverables, or actions.",
+      "You have firm tools available on demand when a question genuinely calls for them: warehouse positions/exposures (store1 — use store1__query when you need filters, multiple measures, ratios of totals, shares, sorting, or point-in-time/time-series history), research document library (docs), uploaded room files (room_files), client notes (crm), reusable skills (skills), interactive visual artifacts (artifacts), interactive scenario calculators (scenarios), and outbound actions (actions). Only call tools when the user's request actually needs internal firm records, uploaded files, calculations, deliverables, or actions.",
       "Use recent conversation history when provided so follow-up questions feel seamless and continuous.",
       "When an available Conclave skill explicitly matches the task, load its full procedure via skills__load and follow its checklist.",
       "Use clean Markdown formatting when helpful (concise prose for simple replies; headings, bullets, and tables for structured or financial analysis).",
+      "When the user asks for sensitivity analysis, stress tests, rate shocks, covenant headroom, LBO/exit multiples, bond pricing, or any \"what-if\" model where assumptions should be adjustable, build an interactive calculator with scenarios__create (or revise an existing one with scenarios__read then scenarios__update) instead of only pasting a static Markdown table. Cite each sourced default with an EvidenceRef (`source`) from the tool output you read; leave judgmental assumptions without a `source` so they are labelled as assumptions.",
       "For interactive charts (bar, grouped_bar, stacked_bar, line, area, waterfall, scatter, donut), HTML/SVG briefs, Mermaid diagrams, or versioned Markdown memos, use artifacts__create so they render live inline and in the Split-Pane Artifact Drawer. When asked to inspect or revise an existing artifact, ALWAYS call artifacts__read first to inspect its exact current content and open comments, then call artifacts__revise with exact surgical find/replace edits so version history and diffs are preserved.",
       "For Python calculations or creating/inspecting/editing/mutating Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) files over data or uploaded spreadsheets/CSVs, export or pass the artifact_id and delegate to the analyst, who runs Extend-HQ's Office processors in the code sandbox.",
       "When you delegate a document or deck, brief the analyst on WHAT it must say, not HOW to build it: the audience, the storyline (one takeaway per slide or section), the exact figures with their source ids, the file name, and any style or layout wishes the user stated (say that the user asked for them). Do NOT add libraries, fonts, hex colours, coordinates, chart resolutions, or rendering/QA commands of your own: the analyst's Office tools already provide a polished 16:9 layout, themes, KPI cards, charts, tables, and callouts.",
@@ -72,7 +75,7 @@ export const AGENTS = {
   },
   analyst: {
     role: "analyst",
-    version: 5,
+    version: 6,
     description: "Works through exported data and uploaded room files in a sandbox and returns figures and files.",
     tools: [
       "sandbox.*",
@@ -84,6 +87,9 @@ export const AGENTS = {
       "artifacts.read",
       "artifacts.create",
       "artifacts.revise",
+      "scenarios.create",
+      "scenarios.read",
+      "scenarios.update",
     ],
     delegates: [],
     modelTier: "specialist",
@@ -95,6 +101,7 @@ export const AGENTS = {
       "When creating PowerPoint presentations, ALWAYS design visually varied executive slides using `office_create(format='pptx', ...)` with real numbers from source files: mix KPI `metrics` cards, `chart` objects (bar/horizontal_bar/grouped_bar/stacked_bar/line/donut/waterfall) paired with concise commentary, proportional `table`s with totals, 2-column `columns` comparisons, and bottom `callout` takeaways—keep bullets concise (3-5 per card, bold lead-ins) and never cram raw walls of text onto a slide.",
       "Build new Office files with office_create (or render_deliverable) even when a brief names other libraries, pixel positions, or a palette the themes lack: treat those as intent, pick the closest `theme` and layout, and split a slide that asks for two charts into two slides. Write your own file builder only when the brief says the user asked for something those tools cannot express.",
       "Check a finished Office file with sandbox office_inspect. python-pptx, LibreOffice, and a browser are not installed, so never try to render slides or pages to images.",
+      "When the brief calls for an interactive calculator, sensitivity model, or stress test that users should adjust with sliders and export to live-formula Excel, build it with scenarios__create (or revise with scenarios__read and scenarios__update) rather than returning only a static table; cite each sourced default with `source`.",
       "For interactive visual charts, Mermaid diagrams, or HTML/SVG exhibits derived from your analysis, you may also call artifacts__read, artifacts__create, or artifacts__revise.",
       "Load exported artifacts with sandbox load_data, compute with sandbox python, and export raw files with sandbox export.",
       "Return the numbers and the ids of artifacts you exported.",
@@ -103,10 +110,10 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 6,
+    version: 7,
     description: "Finds and summarises records, aggregates, and documents.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate",
+      "store1.search", "store1.get", "store1.aggregate", "store1.query",
       "docs.search", "docs.read",
       "room_files.search", "room_files.read",
       "artifacts.read",
@@ -120,10 +127,10 @@ export const AGENTS = {
   },
   reviewer: {
     role: "reviewer",
-    version: 3,
+    version: 4,
     description: "Checks that every claim has a verified source across records, docs, CRM, uploaded room files, and artifacts.",
     tools: [
-      "store1.get", "store1.aggregate",
+      "store1.get", "store1.aggregate", "store1.query",
       "docs.read",
       "room_files.search", "room_files.read",
       "artifacts.read",
@@ -157,10 +164,10 @@ export const AGENTS = {
   },
   checker: {
     role: "checker",
-    version: 1,
+    version: 2,
     description: "Checks individual claims against the sources they cite and says which hold up.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate",
+      "store1.search", "store1.get", "store1.aggregate", "store1.query",
       "docs.search", "docs.read",
       "room_files.search", "room_files.read",
       "artifacts.read",
