@@ -90,12 +90,16 @@ export const planner: FauxResponseFactory = (context) => {
       calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
     }
     // Respond conversationally to simple greetings/small-talk without firing firm search tools.
+    const cleanGreetingPrompt = prompt
+      .trim()
+      .replace(/^@(?:lead|assistant|conclave)\b[\s,:]*/i, "")
+      .trim();
     if (
       !attachedMatch &&
       !skillSlug &&
       !reviseMatch &&
-      /^(hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|ping|test)[!?. ]*$/i.test(
-        prompt.trim(),
+      /^(hi(?:\s+there)?|hello(?:\s+there)?|hey(?:\s+there)?|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|ping|test)[!?. ]*$/i.test(
+        cleanGreetingPrompt,
       )
     ) {
       return fauxAssistantMessage([

@@ -70,7 +70,7 @@ export const AGENTS = {
   },
   analyst: {
     role: "analyst",
-    version: 3,
+    version: 4,
     description: "Works through exported data in a sandbox and returns figures and files.",
     tools: ["sandbox.*", "store1.export", "docs.export", "artifacts.read", "artifacts.create", "artifacts.revise"],
     delegates: [],
@@ -87,7 +87,7 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 4,
+    version: 5,
     description: "Finds and summarises records and documents.",
     tools: [
       "store1.search", "store1.get",
@@ -104,7 +104,7 @@ export const AGENTS = {
   },
   reviewer: {
     role: "reviewer",
-    version: 1,
+    version: 2,
     description: "Checks that every claim has a source and that answers read as compliance expects.",
     tools: ["store1.get", "docs.read", "crm.get"],
     delegates: [],

@@ -243,25 +243,32 @@ export async function runHarness(
       ].join("\n")
     : undefined;
 
-  const sanitizeHistoryText = (raw: string): string =>
+  // HIGH-3: Escape ALL `<` / `>` and serialize each turn as a single-line JSON record so neither
+  // XML fence breakouts (`</conversation_</conversation_history>history>`, `<system>`, zero-width chars)
+  // nor newline-injected fake `"Assistant: ..."` speaker turns can escape `<conversation_history>`.
+  const escapeHistoryText = (raw: string): string =>
     raw
-      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ")
-      .replace(/<\/?conversation_history>/gi, "")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028\u2029\ufeff]+/g, " ")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
       .trim();
 
   const conversationHistorySummary = historyRes.turns.length
     ? [
         "<conversation_history>",
-        "Recent turns in this conversation (oldest to newest, before the user's latest message):",
-        ...historyRes.turns.map((t) => {
-          const speaker =
-            t.role === "assistant"
-              ? "Assistant"
-              : `User (${oneLine(t.author_name || t.author, 80)})`;
-          return `${speaker}: ${sanitizeHistoryText(t.text)}`;
-        }),
+        "Recent turns in this conversation (JSONL, oldest to newest, before the user's latest message):",
+        ...historyRes.turns.map((t) =>
+          JSON.stringify({
+            role: t.role,
+            speaker:
+              t.role === "assistant"
+                ? "Assistant"
+                : oneLine(t.author_name || t.author, 80),
+            text: escapeHistoryText(t.text),
+          }),
+        ),
         "</conversation_history>",
-      ].join("\n\n")
+      ].join("\n")
     : undefined;
   const extraReplaySafe = rtCfg?.replay_safe_tools?.length
     ? new Set(rtCfg.replay_safe_tools)
