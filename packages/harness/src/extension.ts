@@ -101,6 +101,8 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "docs.read",
   "room_files.search",
   "room_files.read",
+  "grids.list",
+  "grids.read",
   "artifacts.read",
   "skills.load",
   "crm.search",
@@ -206,7 +208,15 @@ function summarizeArgs(tool: string, raw: unknown): string {
   strField("path");
   strField("output_path", "out");
   strField("artifact_id", "artifact");
+  strField("grid_id", "grid");
   strField("sheet_name", "sheet");
+  strField("sheet");
+  if (typeof a.page === "number") {
+    parts.push(typeof a.to_page === "number" && a.to_page !== a.page ? `pages=${a.page}-${a.to_page}` : `page=${a.page}`);
+  }
+  if (typeof a.from_section === "number") {
+    parts.push(`from_section=${a.from_section}`);
+  }
   strField("format");
   strField("render_mode", "mode");
   strField("title");
@@ -1013,12 +1023,15 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
 
   const readParams = obj({
     artifact_id: str({ description: "The artifact_id of the uploaded room file" }),
-    page: opt(int({ description: "Optional 1-indexed PDF page or Excel sheet number" })),
+    page: opt(int({ description: "Optional 1-indexed starting PDF page, slide, or sheet number (e.g. 900)" })),
+    to_page: opt(int({ description: "Optional 1-indexed ending page (inclusive) to read a page range" })),
+    sheet: opt(str({ description: "Optional Excel worksheet name to read" })),
+    from_section: opt(int({ description: "Optional 0-based section offset (use next_section from the previous read to continue)" })),
   });
   const readTool = defineTool<typeof readParams, JsonValue, { approvalId: string }>({
     name: piToolName("room_files", "read"),
     description:
-      "Read an uploaded room file (or a specific 1-indexed PDF page / Excel sheet) by artifact_id. Records live Click-to-Verify citations.",
+      "Read up to 40 sections of an uploaded room file by artifact_id, optionally jumping to a page or page range (page..to_page), a named Excel sheet, or continuing from from_section. Records live Click-to-Verify citations.",
     parameters: readParams,
     replay: "safe",
     execute: async (args, api, context) => {
@@ -1072,7 +1085,10 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
       try {
         const res = await deps.core.readRoomFile(task.taskId, {
           artifact_id: args.artifact_id,
-          page: args.page,
+          ...(args.page !== undefined ? { page: args.page } : {}),
+          ...(args.to_page !== undefined ? { to_page: args.to_page } : {}),
+          ...(args.sheet !== undefined ? { sheet: args.sheet } : {}),
+          ...(args.from_section !== undefined ? { from_section: args.from_section } : {}),
         });
         const chunks = Array.isArray((res as { chunks?: unknown[] }).chunks)
           ? `${(res as { chunks: unknown[] }).chunks.length} sections`

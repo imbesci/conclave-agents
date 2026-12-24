@@ -377,6 +377,8 @@ export class CoreClient {
       page_count: number | null;
       uploaded_by: string | null;
       meta?: Record<string, unknown>;
+      text_state?: string;
+      notice?: string;
     }[]
   > {
     return this.ok("GET", `/v1/tasks/${taskId}/room-files`);
@@ -385,13 +387,19 @@ export class CoreClient {
   searchRoomFiles(
     taskId: string,
     body: { query?: string; artifact_id?: string; k?: number },
-  ): Promise<{ items: Record<string, unknown>[] }> {
+  ): Promise<{ items: Record<string, unknown>[]; text_state?: string; notice?: string }> {
     return this.ok("POST", `/v1/tasks/${taskId}/room-files/search`, body);
   }
 
   readRoomFile(
     taskId: string,
-    body: { artifact_id: string; page?: number },
+    body: {
+      artifact_id: string;
+      page?: number;
+      to_page?: number;
+      sheet?: string;
+      from_section?: number;
+    },
   ): Promise<Record<string, unknown>> {
     return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
   }
