@@ -13,6 +13,20 @@ export type TaskRecord = {
   scope: string[];
   status: string;
   token_budget?: number | null;
+  /** "chat", or the feature that started this run in the background. */
+  purpose?: string;
+  purpose_ref?: string | null;
+  /** Set on background runs: the agent must end by calling submit_result with JSON that matches this schema. */
+  result_schema?: Record<string, unknown> | null;
+};
+
+/** A background run core has queued for a feature, with its task already created. */
+export type LaunchSpec = {
+  launch_id: string;
+  task_id: string;
+  prompt: string;
+  model_id?: string | null;
+  thinking_level?: string | null;
 };
 
 export type PlaybookRecord = {
@@ -262,6 +276,30 @@ export class CoreClient {
 
   getTask(taskId: string): Promise<TaskRecord> {
     return this.ok("GET", `/v1/tasks/${taskId}`);
+  }
+
+  /** End a background run: its structured result (or why there is none) goes to the feature that asked for it. */
+  submitResult(
+    taskId: string,
+    end: { result: unknown } | { error: string },
+    usage?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: string; error?: string | null }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/result`, {
+      ...end,
+      ...(usage ? { usage } : {}),
+    });
+  }
+
+  claimLaunches(limit: number): Promise<LaunchSpec[]> {
+    return this.ok("POST", "/v1/launches/claim", { limit });
+  }
+
+  launchStarted(launchId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/launches/${launchId}/started`, {});
+  }
+
+  launchFailed(launchId: string, error: string): Promise<unknown> {
+    return this.ok("POST", `/v1/launches/${launchId}/failed`, { error });
   }
 
   setStatus(

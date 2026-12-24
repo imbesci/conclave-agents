@@ -26,6 +26,7 @@ import {
 } from "@conclave/harness";
 
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
+import { launchOnce } from "../../api/src/launcher.ts";
 import { createApi } from "../../api/src/main.ts";
 import { configureActivities } from "../src/activities.ts";
 import * as activities from "../src/activities.ts";
@@ -150,6 +151,24 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     actions?.stop();
     server?.kill("SIGTERM");
   });
+
+  it("starts a queued background run once and gives its result to core, not to the room", async () => {
+    models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("submit_result", { value: 42 })], { stopReason: "toolUse" }),
+    ]);
+    const task = core.root("researcher");
+    task.purpose = "monitor";
+    task.result_schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };
+    const launch = { launch_id: "lnc_1", task_id: task.task_id, prompt: "Read the figure" };
+    core.launches.push(launch, launch); // core hands a launch out twice if a start was lost
+    const delivered = core.delivered.length;
+    const api = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
+    expect(await launchOnce(api, client)).toBe(2);
+    expect(core.launchEvents).toEqual(["lnc_1:started", "lnc_1:started"]);
+    for (let i = 0; i < 100 && !core.submitted.length; i++) await new Promise((r) => setTimeout(r, 200));
+    expect(core.submitted).toMatchObject([{ task: task.task_id, result: { value: 42 } }]);
+    expect(core.delivered.length).toBe(delivered);
+  }, 60_000);
 
   it("sleeps on an approval holding no worker, then finishes once it's decided", async () => {
     models.faux!.setResponses([

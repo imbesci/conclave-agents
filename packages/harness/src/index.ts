@@ -2,11 +2,12 @@ export {
   CoreClient,
   CoreHttpError,
   MintDenied,
+  type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
   type TaskRecord,
 } from "./core.ts";
-export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS } from "./extension.ts";
+export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
 export { McpBridge, parseServers, type McpTool } from "./mcp.ts";
 export {
   clampThinkingLevel,

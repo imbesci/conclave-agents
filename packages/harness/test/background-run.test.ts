@@ -1,0 +1,111 @@
+/** Background runs: a feature asks, the agent answers with JSON, and the room never hears about it. */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
+import { sampleFor } from "../src/models.ts";
+import { FakeCore } from "./fakes.ts";
+
+const SCHEMA = {
+  type: "object",
+  properties: { value: { type: "number" }, note: { type: "string" } },
+  required: ["value"],
+};
+
+let core: FakeCore;
+beforeAll(async () => {
+  core = await new FakeCore().start();
+});
+afterAll(() => core.stop());
+
+function deps() {
+  const state = new MemoryState();
+  return {
+    core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+    bridge: new McpBridge({}),
+    models: createConclaveModels("faux"),
+    leases: state,
+    parks: state,
+    steps: state,
+    steers: state,
+    harnessDir: mkdtempSync(join(tmpdir(), "conclave-bg-")),
+  };
+}
+
+function background() {
+  const task = core.root("researcher");
+  task.purpose = "grid";
+  task.purpose_ref = "cell-1";
+  task.result_schema = SCHEMA;
+  return task;
+}
+
+const run = (d: ReturnType<typeof deps>, id: string) =>
+  runHarness({ rootTaskId: id, prompt: "What is the headroom?", workflowId: `wf-${id}` }, d);
+
+describe("background runs", () => {
+  it("ends when the agent submits, and returns exactly what it submitted", async () => {
+    const d = deps();
+    d.models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("submit_result", { value: 9.5, note: "p. 4" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("this turn must never run")]),
+    ]);
+    const task = background();
+    const out = await run(d, task.task_id);
+    expect(out).toMatchObject({ kind: "done", result: { value: 9.5, note: "p. 4" } });
+    expect(JSON.stringify(out)).not.toContain("must never run");
+  });
+
+  it("accepts JSON written as text, and fails clearly when there is no result at all", async () => {
+    const d = deps();
+    d.models.faux!.setResponses([fauxAssistantMessage([fauxText('```json\n{"value": 3}\n```')])]);
+    expect(await run(d, background().task_id)).toMatchObject({ kind: "done", result: { value: 3 } });
+
+    const d2 = deps();
+    d2.models.faux!.setResponses([fauxAssistantMessage([fauxText("It is about nine percent.")])]);
+    expect(await run(d2, background().task_id)).toMatchObject({
+      kind: "failed",
+      reason: "the agent finished without submitting a result",
+    });
+  });
+
+  it("streams nothing to the room and doesn't read its history, unlike a chat run", async () => {
+    core.streamed.length = 0;
+    core.historyAsked.length = 0;
+    const d = deps();
+    d.models.faux!.setResponses([
+      fauxAssistantMessage([fauxText("thinking aloud"), fauxToolCall("submit_result", { value: 1 })], {
+        stopReason: "toolUse",
+      }),
+    ]);
+    const task = background();
+    await run(d, task.task_id);
+    expect(core.streamed).not.toContain(task.task_id);
+    expect(core.historyAsked).not.toContain(task.task_id);
+
+    const d2 = deps();
+    d2.models.faux!.setResponses([fauxAssistantMessage([fauxText("Hello")])]);
+    const chat = core.root("researcher");
+    expect(await run(d2, chat.task_id)).not.toHaveProperty("result");
+    expect(core.streamed).toContain(chat.task_id);
+    expect(core.historyAsked).toContain(chat.task_id);
+  });
+
+  it("the offline planner can fill any schema a feature asks for", () => {
+    expect(
+      sampleFor({
+        type: "object",
+        required: ["rating", "cells", "ok"],
+        properties: {
+          rating: { enum: ["low", "high"] },
+          ok: { type: "boolean" },
+          cells: { type: "array", minItems: 1, items: { type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 2 } } } },
+        },
+      }),
+    ).toEqual({ rating: "low", ok: false, cells: [{ n: 2 }] });
+  });
+});

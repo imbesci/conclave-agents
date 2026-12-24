@@ -104,13 +104,36 @@ export function keywords(prompt: string): string[] {
   return [...new Set(pool)].slice(0, 4);
 }
 
+/** The smallest value that fits a JSON schema, so offline demos and tests can finish a background run. */
+export function sampleFor(schema: any): any {
+  if (!schema || typeof schema !== "object") return "sample";
+  if (schema.const !== undefined) return schema.const;
+  if (Array.isArray(schema.enum)) return schema.enum[0];
+  const union = schema.anyOf ?? schema.oneOf;
+  if (Array.isArray(union)) return sampleFor(union[0]);
+  const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
+  if (type === "object") {
+    const props = schema.properties ?? {};
+    return Object.fromEntries(((schema.required ?? []) as string[]).map((k) => [k, sampleFor(props[k])]));
+  }
+  if (type === "array") return Array.from({ length: schema.minItems ?? 0 }, () => sampleFor(schema.items));
+  if (type === "number" || type === "integer") return Math.max(0, schema.minimum ?? 0);
+  if (type === "boolean") return false;
+  if (type === "null") return null;
+  return "sample";
+}
+
 /** The scripted planner: one decision per model request, from the transcript alone. */
 export const planner: FauxResponseFactory = (context) => {
   const messages = context.messages as unknown as Msg[];
   const tools = new Set<string>();
+  let resultSchema: unknown;
   for (const m of messages) {
     if (m.role !== "system") continue;
-    for (const t of m.toolsAdded ?? []) tools.add(t.name);
+    for (const t of m.toolsAdded ?? []) {
+      tools.add(t.name);
+      if (t.name === "submit_result") resultSchema = (t as { parameters?: unknown }).parameters;
+    }
     for (const t of m.toolsRemoved ?? []) tools.delete(t.name);
   }
   let lastUser = -1;
@@ -124,6 +147,14 @@ export const planner: FauxResponseFactory = (context) => {
   const results = messages.slice(lastUser + 1).filter((m) => m.role === "toolResult");
   const used = new Set(results.map((r) => r.toolName));
   const words = keywords(prompt);
+
+  if (resultSchema) {
+    const file = /art_[a-z0-9_-]+/i.exec(prompt)?.[0];
+    if (results.length === 0 && file && tools.has("room_files__read")) {
+      return fauxAssistantMessage([fauxToolCall("room_files__read", { artifact_id: file })], { stopReason: "toolUse" });
+    }
+    return fauxAssistantMessage([fauxToolCall("submit_result", sampleFor(resultSchema))], { stopReason: "toolUse" });
+  }
 
   const reviseMatch = /\b(?:revise|update|fix|edit)\s+(?:artifact\s+)?(art_[a-z0-9_-]+)\b/i.exec(prompt);
   if (results.length === 0) {

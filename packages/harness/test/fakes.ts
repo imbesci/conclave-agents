@@ -24,6 +24,9 @@ type Task = {
   scope: string[];
   status: string;
   token_budget?: number | null;
+  purpose?: string;
+  purpose_ref?: string | null;
+  result_schema?: Record<string, unknown> | null;
 };
 
 async function body(req: IncomingMessage): Promise<any> {
@@ -60,6 +63,11 @@ export class FakeCore {
   tasks = new Map<string, Task>();
   mints: { task: string; tool: string }[] = [];
   delivered: { task: string; body: unknown }[] = [];
+  submitted: { task: string; result?: unknown; error?: string; usage?: Record<string, unknown> }[] = [];
+  launches: { launch_id: string; task_id: string; prompt: string }[] = [];
+  launchEvents: string[] = [];
+  streamed: string[] = [];
+  historyAsked: string[] = [];
   deliveredMeta: { task: string; author?: string; usage?: Record<string, unknown> }[] = [];
   approvals = new Map<string, string>();
   roomFiles: {
@@ -237,6 +245,7 @@ export class FakeCore {
       parts[3] === "history" &&
       parts.length === 4
     ) {
+      this.historyAsked.push(parts[2]!);
       return send(res, 200, { turns: this.historyTurns, truncated: false });
     }
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
@@ -280,6 +289,23 @@ export class FakeCore {
       };
       this.tasks.set(id, t);
       return send(res, 200, t);
+    }
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "stream") {
+      this.streamed.push(parts[2]!);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/launches/claim") {
+      return send(res, 200, this.launches.splice(0, (await body(req)).limit));
+    }
+    if (req.method === "POST" && parts[1] === "launches" && parts.length === 4) {
+      this.launchEvents.push(`${parts[2]}:${parts[3]}`);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "result") {
+      this.submitted.push({ task: parts[2]!, ...(await body(req)) });
+      const t = this.tasks.get(parts[2]!);
+      if (t) t.status = "done";
+      return send(res, 200, { ok: true, status: "done" });
     }
     if (
       req.method === "POST" &&

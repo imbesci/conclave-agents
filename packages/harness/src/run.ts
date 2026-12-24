@@ -24,6 +24,7 @@ import { CoreHttpError, type CoreClient, type TaskRecord } from "./core.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
+  SUBMIT_RESULT,
   ConclaveTask,
   conclaveExtension,
 } from "./extension.ts";
@@ -89,7 +90,14 @@ export type RunInput = {
 };
 
 export type RunOutcome =
-  | { kind: "done"; text: string; artifacts: string[]; usage?: TaskUsageSummary }
+  | {
+      kind: "done";
+      text: string;
+      artifacts: string[];
+      usage?: TaskUsageSummary;
+      /** Background runs: the structured answer the agent submitted. */
+      result?: unknown;
+    }
   | { kind: "failed"; reason: string; usage?: TaskUsageSummary }
   | { kind: "cancelled"; usage?: TaskUsageSummary }
   | { kind: "asleep"; wakeAt?: number; pendingApprovals: number };
@@ -233,6 +241,17 @@ function answerText(message: unknown): string {
     .trim();
 }
 
+/** A model that wrote its JSON as text instead of calling submit_result: accept it, core still checks the schema. */
+function jsonFromText(answer: string): unknown {
+  const body = /```(?:json)?\s*([\s\S]*?)```/.exec(answer)?.[1] ?? answer;
+  try {
+    const parsed: unknown = JSON.parse(body.trim());
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function countedTokens(usage: UsageState): number {
   let total = 0;
   for (const modelUsage of Object.values(usage.models ?? {})) {
@@ -251,11 +270,16 @@ function tokenBudgetReason(budget: number): string {
 
 export async function runHarness(
   input: RunInput,
-  deps: RunDeps,
+  allDeps: RunDeps,
 ): Promise<RunOutcome> {
   const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
-  const task = await deps.core.getTask(input.rootTaskId);
+  const task = await allDeps.core.getTask(input.rootTaskId);
+  const resultSchema = task.purpose && task.purpose !== "chat" ? (task.result_schema ?? undefined) : undefined;
+  // A background run answers to the feature that asked, not to the room, so nothing it does is streamed there.
+  const deps: RunDeps = resultSchema
+    ? { ...allDeps, core: Object.create(allDeps.core, { pushStream: { value: undefined } }) as CoreClient }
+    : allDeps;
   if (input.cancel || task.status === "cancelled" || deps.signal?.aborted) {
     return { kind: "cancelled" };
   }
@@ -308,7 +332,8 @@ export async function runHarness(
     ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
     deps.core.listTaskSkills?.(task.task_id).catch(handleInitErr("skills", [])) ??
       Promise.resolve([]),
-    deps.core.listTaskHistory?.(task.task_id, 16).catch(
+    // Room history is context for a conversation; for a background run it would only add labels and cost.
+    (resultSchema ? undefined : deps.core.listTaskHistory?.(task.task_id, 16))?.catch(
       handleInitErr("history", { turns: [], truncated: false }),
     ) ?? Promise.resolve({ turns: [], truncated: false }),
   ]);
@@ -594,6 +619,7 @@ export async function runHarness(
     pinnedMemoriesSummary,
     skillsSummary,
     conversationHistorySummary,
+    resultSchema,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
@@ -698,7 +724,10 @@ export async function runHarness(
       agent: {
         model: rootModel,
         ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
-        tools: conclave.toolsFor(def.role, task.scope),
+        tools: [
+          ...conclave.toolsFor(def.role, task.scope),
+          ...(conclave.submitResult ? [conclave.submitResult] : []),
+        ],
         instructions: def.instructions,
         maxTurns: def.maxTurns,
       },
@@ -823,7 +852,9 @@ export async function runHarness(
     const submission = await root.submit(
       {
         type: "input",
-        content: input.prompt,
+        content: resultSchema
+          ? `${input.prompt}\n\nWhen you are finished, call ${SUBMIT_RESULT} exactly once with your answer.`
+          : input.prompt,
         requestId: `conclave:${task.task_id}`,
       },
       context,
@@ -1022,11 +1053,20 @@ export async function runHarness(
         });
       }
       await streamChain;
+      const result = resultSchema ? (seen?.result ?? jsonFromText(finalText)) : undefined;
+      if (resultSchema && result === undefined) {
+        return {
+          kind: "failed",
+          reason: "the agent finished without submitting a result",
+          usage: await captureUsage(false),
+        };
+      }
       return {
         kind: "done",
         text: finalText,
         artifacts: [...(seen?.artifacts ?? [])],
         usage: await captureUsage(false),
+        ...(resultSchema ? { result } : {}),
       };
     }
     if (abortedByTokenBudget && tokenBudget !== null) {

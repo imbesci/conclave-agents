@@ -29,7 +29,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
-import { agent, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
+import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
 import type { CoreClient } from "./core.ts";
 import { CoreHttpError, MintDenied } from "./core.ts";
@@ -62,7 +62,12 @@ export const ConclaveTask = defineDoc<ConclaveTaskDoc>({
 });
 
 /** What this conversation has seen: label ids (for display; core's read log is authoritative) and artifacts. */
-export const ConclaveSeen = defineDoc<{ labelIds: number[]; artifacts: string[] }>(
+export const ConclaveSeen = defineDoc<{
+  labelIds: number[];
+  artifacts: string[];
+  /** The structured answer of a background run, once the agent has submitted it. */
+  result?: JsonValue;
+}>(
   {
     kind: "conclave.seen",
     version: 1,
@@ -162,6 +167,8 @@ type Deps = {
   pinnedMemoriesSummary?: string;
   skillsSummary?: string;
   conversationHistorySummary?: string;
+  /** Background runs only: the JSON schema the agent's submit_result call must match. */
+  resultSchema?: Record<string, unknown>;
 };
 
 function text(s: string) {
@@ -756,6 +763,8 @@ function delegateTool(
 export type ConclaveExtension = {
   extension: Extension;
   toolsFor(role: string, scope?: readonly string[]): ToolRegistration[];
+  /** Offered only to the root conversation of a background run. */
+  submitResult?: ToolRegistration;
 };
 
 async function checkCoreToolGate(
@@ -1162,6 +1171,26 @@ function memoryTools(deps: Deps): ToolRegistration {
       } catch (err) {
         return await handleCore409(deps, task.taskId, err);
       }
+    },
+  });
+}
+
+export const SUBMIT_RESULT = "submit_result";
+
+/** Ends a background run. The schema comes from the feature that asked; core checks the result against it again. */
+function submitResultTool(schema: Record<string, unknown>): ToolRegistration {
+  return defineTool<object, JsonValue>({
+    name: SUBMIT_RESULT,
+    description:
+      "Submit your final answer in the required structure. Call this exactly once, when you are finished; nothing else you write is read.",
+    parameters: schema as McpTool["inputSchema"],
+    replay: "safe",
+    execute: async (args, api, context) => {
+      await api.commit(async (tx) => {
+        const seen = await tx.doc(ConclaveSeen, api.conversationId);
+        seen.result = args as JsonValue;
+      }, context);
+      return { output: text("Submitted."), control: { terminate: true } };
     },
   });
 }
@@ -1586,9 +1615,11 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
 
   // Register every possible tool with the extension up front; each conversation enables only its role's.
   const all = new Map<string, ToolRegistration>();
-  for (const role of ["lead", "analyst", "researcher", "reviewer"])
+  for (const role of Object.keys(AGENTS))
     for (const t of toolsFor(role)) all.set(t.name, t);
   all.set(memRead.name, memRead);
+  const submitResult = deps.resultSchema ? submitResultTool(deps.resultSchema) : undefined;
+  if (submitResult) all.set(submitResult.name, submitResult);
 
   const compactionHook = hook(CompactionTask, {
     async beforeCompact(compaction, api, context) {
@@ -1683,5 +1714,5 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
       }),
     ],
   });
-  return { extension, toolsFor };
+  return { extension, toolsFor, ...(submitResult ? { submitResult } : {}) };
 }

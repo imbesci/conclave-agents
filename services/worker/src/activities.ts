@@ -69,6 +69,19 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     // Task was cancelled or revoked while finishing; discard its output without delivering.
     return;
   }
+  if (current?.purpose && current.purpose !== "chat") {
+    // Background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
+    await core.submitResult(
+      rootTaskId,
+      outcome.kind === "done"
+        ? outcome.result === undefined
+          ? { error: "the agent finished without submitting a result" }
+          : { result: outcome.result }
+        : { error: outcome.kind === "failed" ? outcome.reason : "the run ended early" },
+      usage,
+    );
+    return;
+  }
   const author = `agent:${current?.agent_role || "lead"}`;
   if (outcome.kind === "done") {
     await core.deliver(

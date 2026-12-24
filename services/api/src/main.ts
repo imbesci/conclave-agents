@@ -45,6 +45,8 @@ import {
   triggerPlaybookSchedule,
 } from "@conclave/worker";
 
+import { runLauncher } from "./launcher.ts";
+
 type Deps = {
   core: CoreClient;
   temporal: Client;
@@ -439,9 +441,12 @@ export function createApi(deps: Deps) {
 if (import.meta.main) {
   const state_ = new PgState();
   await state_.migrate();
+  const core = new CoreClient();
+  const temporal = await temporalClient();
+  runLauncher(core, temporal);
   const server = createApi({
-    core: new CoreClient(),
-    temporal: await temporalClient(),
+    core,
+    temporal,
     parks: state_,
     steps: state_,
     steers: state_,
