@@ -58,7 +58,7 @@ function startHealthServer(port: number) {
     res.writeHead(404);
     res.end();
   });
-  server.listen(port);
+  server.listen(port, process.env.HOST ?? "127.0.0.1");
   return {
     markReady: () => {
       ready = true;

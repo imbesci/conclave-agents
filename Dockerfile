@@ -19,6 +19,6 @@ COPY --from=deps --chown=conclave /app /app
 COPY --chown=conclave packages packages
 COPY --chown=conclave services services
 COPY --chown=conclave package.json tsconfig.json ./
-ENV NODE_ENV=production NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
+ENV NODE_ENV=production HOST=0.0.0.0 NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 USER 10001
 CMD ["node", "services/worker/src/main.ts"]

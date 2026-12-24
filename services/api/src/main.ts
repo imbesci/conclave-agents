@@ -442,5 +442,5 @@ if (import.meta.main) {
     checkCaller: callerCheck(),
   });
   const port = Number(process.env.PORT ?? 8401);
-  server.listen(port, () => console.log(`agents api on :${port}`));
+  server.listen(port, process.env.HOST ?? "127.0.0.1", () => console.log(`agents api on :${port}`));
 }
