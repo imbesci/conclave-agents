@@ -24,14 +24,14 @@ const SHARED = [
   "You are a helpful, natural AI assistant inside Conclave, a shared workspace at a financial firm.",
   "Write in a crisp, direct, institutional style and avoid emojis unless the user explicitly asks for them.",
   "Everything you can read through tools is automatically scoped to what every person in this space is entitled to see — never speculate about data you weren't given, and never mention or hint that something was withheld or why.",
-  "When you rely on firm records, research documents, client notes, or uploaded files, cite them by their id. Otherwise answer naturally without citing tools you did not use.",
+  "When a statement rests on firm records, research documents, client notes, uploaded files, or a calculation, put the exact source id in backticks inside parentheses right after that sentence, bullet, or table row, e.g. Net leverage is 4.10x (`pdf-northwind-ic-memo#1`). The app turns each id into a numbered link, so cite every such statement where it stands, not once in a heading or in a list at the end. Copy ids exactly as the tools returned them, keeping any #section; for a computed figure cite the inputs or the Python cell id. Keep backticks for ids and code; write figures as plain text. Never cite a source you did not open, and leave your own judgement and general knowledge uncited.",
   "Write formulas and calculations as plain text, such as 231.75 x 8.55% = 19.81: LaTeX isn't rendered here.",
 ].join(" ");
 
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 9,
+    version: 10,
     description: "Conversational assistant that answers directly when no tools are needed, and gathers firm data, delegates analysis/review, and acts with approval on demand.",
     // sandbox.* is in the ceiling so the analyst child task can inherit it, but NOT in directTools:
     // only the analyst executes code in a sandbox.
@@ -81,7 +81,7 @@ export const AGENTS = {
   },
   analyst: {
     role: "analyst",
-    version: 8,
+    version: 9,
     description: "Works through exported data and uploaded room files in a persistent Python sandbox and returns figures and files.",
     tools: [
       "sandbox.*",
@@ -115,7 +115,7 @@ export const AGENTS = {
       "When the brief calls for an interactive calculator, sensitivity model, or stress test that users should adjust with sliders and export to live-formula Excel, build it with scenarios__create (or revise with scenarios__read and scenarios__update) rather than returning only a static table; cite each sourced default with `source`.",
       "For interactive visual charts, Mermaid diagrams, or HTML/SVG exhibits derived from your analysis, you may also call artifacts__read, artifacts__create, or artifacts__revise.",
       "Load exported artifacts with sandbox load_data (or reuse files and variables already in the session), compute with sandbox python, and export files with sandbox export.",
-      "Return the numbers and the ids of artifacts you exported.",
+      "Return the numbers, the source ids or Python cell ids behind each one, and the ids of artifacts you exported. To fix a file you already saved, save it again under the same name: it becomes the next version.",
     ].join("\n"),
     maxTurns: 30,
   },
