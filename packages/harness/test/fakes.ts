@@ -68,6 +68,9 @@ export class FakeCore {
   launchEvents: string[] = [];
   streamed: string[] = [];
   historyAsked: string[] = [];
+  memoriesAsked: string[] = [];
+  skillsAsked: string[] = [];
+  roomFilesAsked: string[] = [];
   deliveredMeta: { task: string; author?: string; usage?: Record<string, unknown> }[] = [];
   approvals = new Map<string, string>();
   roomFiles: {
@@ -355,6 +358,7 @@ export class FakeCore {
       (parts[3] === "files" || parts[3] === "room-files") &&
       parts.length === 4
     ) {
+      this.roomFilesAsked.push(parts[2]!);
       return send(res, 200, this.roomFiles);
     }
     if (
@@ -473,6 +477,7 @@ export class FakeCore {
       parts[3] === "memories" &&
       parts.length === 4
     ) {
+      this.memoriesAsked.push(parts[2]!);
       const lim = Number(url.searchParams.get("limit") || "10") || 10;
       const slice = this.memories.slice(0, lim);
       return send(res, 200, {
@@ -496,6 +501,7 @@ export class FakeCore {
       parts[3] === "skills" &&
       parts.length === 4
     ) {
+      this.skillsAsked.push(parts[2]!);
       return send(res, 200, this.skills);
     }
     if (

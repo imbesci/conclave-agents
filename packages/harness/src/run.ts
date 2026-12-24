@@ -275,9 +275,11 @@ export async function runHarness(
   const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
   const task = await allDeps.core.getTask(input.rootTaskId);
+  const isBackground =
+    Boolean(task.purpose && task.purpose !== "chat") || Boolean(task.result_schema);
   const resultSchema = task.purpose && task.purpose !== "chat" ? (task.result_schema ?? undefined) : undefined;
   // A background run answers to the feature that asked, not to the room, so nothing it does is streamed there.
-  const deps: RunDeps = resultSchema
+  const deps: RunDeps = isBackground
     ? { ...allDeps, core: Object.create(allDeps.core, { pushStream: { value: undefined } }) as CoreClient }
     : allDeps;
   if (input.cancel || task.status === "cancelled" || deps.signal?.aborted) {
@@ -325,15 +327,25 @@ export async function runHarness(
     return fallback;
   };
 
+  const inScope = (tool: string): boolean => (task.scope ?? []).some((p) => toolMatches(p, tool));
+  // Background runs receive only the room context their task scope explicitly permits (H4).
+  const wantRoomFiles = !isBackground || inScope("room_files.search") || inScope("room_files.read");
+  const wantMemories = !isBackground || inScope("memory.read");
+  const wantSkills = !isBackground || inScope("skills.load");
+  const wantHistory = !isBackground;
+
   const [roomFiles, pinnedMemRes, taskSkills, historyRes] = await Promise.all([
-    deps.core.listRoomFiles(task.task_id).catch(handleInitErr("room-files", [])),
-    deps.core.listTaskMemories?.(task.task_id, 10).catch(
+    (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
+      handleInitErr("room-files", []),
+    ) ?? Promise.resolve([]),
+    (wantMemories ? deps.core.listTaskMemories?.(task.task_id, 10) : undefined)?.catch(
       handleInitErr("memories", { memories: [], total_count: 0, truncated: false }),
     ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
-    deps.core.listTaskSkills?.(task.task_id).catch(handleInitErr("skills", [])) ??
-      Promise.resolve([]),
+    (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(
+      handleInitErr("skills", []),
+    ) ?? Promise.resolve([]),
     // Room history is context for a conversation; for a background run it would only add labels and cost.
-    (resultSchema ? undefined : deps.core.listTaskHistory?.(task.task_id, 16))?.catch(
+    (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
       handleInitErr("history", { turns: [], truncated: false }),
     ) ?? Promise.resolve({ turns: [], truncated: false }),
   ]);
@@ -625,6 +637,7 @@ export async function runHarness(
     skillsSummary,
     conversationHistorySummary,
     resultSchema,
+    isBackground,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
