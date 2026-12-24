@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
+import { obj, str } from "@earendil-works/pi-schema";
+
+import { CoreClient, createConclaveModels, FEATURE_TOOLS, McpBridge, MemoryState, runHarness } from "../src/index.ts";
 import { sampleFor } from "../src/models.ts";
 import { FakeCore } from "./fakes.ts";
 
@@ -107,5 +109,36 @@ describe("background runs", () => {
         },
       }),
     ).toEqual({ rating: "low", ok: false, cells: [{ n: 2 }] });
+  });
+});
+
+describe("feature tools", () => {
+  it("run with the conversation's task, record their labels, and reach only roles that list them", async () => {
+    const calls: unknown[] = [];
+    FEATURE_TOOLS.push({
+      name: "crm.get",
+      description: "Look up a client",
+      parameters: obj({ id: str({ description: "Client id" }) }),
+      replay: "safe",
+      label: (a) => `Look up ${String(a.id)}`,
+      run: async ({ task }, args) => {
+        calls.push([task.taskId, task.role, args]);
+        return { value: { name: "Northwind" }, detail: "1 client", labelIds: [7], artifactIds: ["art_1"] };
+      },
+    });
+    try {
+      const d = deps();
+      d.models.faux!.setResponses([
+        fauxAssistantMessage([fauxToolCall("crm__get", { id: "c1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxText("Northwind")]),
+      ]);
+      const task = core.root("researcher");
+      expect(await run(d, task.task_id)).toMatchObject({ kind: "done", artifacts: ["art_1"] });
+      expect(calls).toEqual([[task.task_id, "researcher", { id: "c1" }]]);
+      const steps = await d.steps.listSteps(task.task_id);
+      expect(steps).toMatchObject([{ tool: "crm.get", label: "Look up c1", status: "done", detail: "1 client" }]);
+    } finally {
+      FEATURE_TOOLS.pop();
+    }
   });
 });

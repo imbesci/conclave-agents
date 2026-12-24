@@ -36,6 +36,7 @@ import { CoreHttpError, MintDenied } from "./core.ts";
 import type { McpBridge, McpTool } from "./mcp.ts";
 import type { ThinkingLevel } from "./models.ts";
 import type { ParkStore, StepStore } from "./state.ts";
+import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
 
 export type ConclaveTaskDoc = {
   taskId: string;
@@ -158,6 +159,8 @@ type Deps = {
   steps?: StepStore;
   workflowId: string;
   modelForRole?: (role: string) => ModelRef;
+  /** Defaults to every feature's tools; tests pass their own. */
+  featureTools?: FeatureTool[];
   thinkingLevelForRole?: (
     role: string,
     model: ModelRef,
@@ -1547,6 +1550,80 @@ function serializeMessagesForCompaction(messages: readonly unknown[]): string {
   return parts.join("\n\n").slice(0, 48_000);
 }
 
+/** Runs one feature's tool the way every core-backed tool runs: task, gate, activity log, labels, stop handling. */
+function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
+  return defineTool<object, JsonValue, { approvalId: string }>({
+    name: piToolName(...(spec.name.split(".") as [string, string])),
+    description: spec.description,
+    parameters: spec.parameters as McpTool["inputSchema"],
+    replay: spec.replay,
+    execute: async (rawArgs, api, context) => {
+      const args = rawArgs as Record<string, unknown>;
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const rootId = task.rootTaskId || task.taskId;
+      const stepId = `${rootId}:${String(api.taskId)}`;
+      const label = clipLog(spec.label(args), 120);
+      const argsPreview = summarizeArgs(spec.name, args);
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
+        const ap = info.argsPreview ?? argsPreview;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: spec.name,
+            label,
+            role: task.role,
+            status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: task.taskId,
+            role: task.role,
+            tool: spec.name,
+            label,
+            replaySafe: spec.replay === "safe",
+            status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
+          })
+          .catch(() => undefined);
+      };
+      const gated = await checkCoreToolGate(deps, task, spec.name, args, api as never, context, push);
+      if (!gated.proceed) return gated.result;
+      await push("running");
+      try {
+        const res = await spec.run(
+          { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
+          args,
+        );
+        if (res.labelIds?.length || res.artifactIds?.length) {
+          await api.commit(async (tx) => {
+            const seen = await tx.doc(ConclaveSeen, api.conversationId);
+            for (const id of res.labelIds ?? []) if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
+            for (const id of res.artifactIds ?? []) if (!seen.artifacts.includes(id)) seen.artifacts.push(id);
+          }, context);
+        }
+        await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
+        return {
+          output: text(JSON.stringify(res.value)),
+          details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
+        };
+      } catch (err) {
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
+        return await handleCore409(deps, task.taskId, err);
+      }
+    },
+  });
+}
+
 /** Build the extension from the tools the MCP servers declared. */
 export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtension {
   const byName = new Map<string, ToolRegistration>();
@@ -1561,6 +1638,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   if (artRead) byName.set("artifacts.read", artRead);
   if (artCreate) byName.set("artifacts.create", artCreate);
   if (artRevise) byName.set("artifacts.revise", artRevise);
+  for (const spec of deps.featureTools ?? FEATURE_TOOLS) byName.set(spec.name, featureTool(spec, deps));
   const memRead = memoryTools(deps);
   const delegates = new Map<string, ToolRegistration>();
 
