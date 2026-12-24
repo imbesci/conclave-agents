@@ -621,6 +621,8 @@ export class CoreClient {
       to_people?: boolean;
     }[];
     truncated: boolean;
+    /** True when earlier messages exist in this thread that the task cannot read (never reveals who joined or topics). */
+    earlier_messages_hidden?: boolean;
   }> {
     return this.ok(
       "GET",

@@ -146,6 +146,7 @@ export class FakeCore {
     created_at: string;
     to_people?: boolean;
   }[] = [];
+  historyEarlierHidden = false;
   playbooks = new Map<
     string,
     {
@@ -273,7 +274,11 @@ export class FakeCore {
       parts.length === 4
     ) {
       this.historyAsked.push(parts[2]!);
-      return send(res, 200, { turns: this.historyTurns, truncated: false });
+      return send(res, 200, {
+        turns: this.historyTurns,
+        truncated: false,
+        ...(this.historyEarlierHidden ? { earlier_messages_hidden: true } : {}),
+      });
     }
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
       return send(res, 200, [...this.playbooks.values()]);

@@ -176,6 +176,7 @@ type Deps = {
   pinnedMemoriesSummary?: string;
   skillsSummary?: string;
   conversationHistorySummary?: string;
+  earlierThreadMessagesHidden?: boolean;
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
   isBackground?: boolean;
@@ -1792,6 +1793,11 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         const parts: string[] = [
           `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`,
         ];
+        if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
+          parts.push(
+            "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
+          );
+        }
         const enabledNames = new Set(input.agent.tools.map((t) => t.name));
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||

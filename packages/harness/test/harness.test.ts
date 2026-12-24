@@ -1517,6 +1517,47 @@ describe("runHarness", () => {
     const recordedSteers = await d2.state.listSteers(task2.task_id);
     expect(recordedSteers.some((s) => s.steerId === "st_fu_1" && s.applied)).toBe(true);
   });
+
+  it("tells the root model when earlier thread messages cannot be read, without naming anyone or any topic", async () => {
+    core.historyTurns = [];
+    core.historyEarlierHidden = true;
+    try {
+      const d = deps();
+      let capturedSystem = "";
+      d.models.faux!.setResponses([
+        (ctx) => {
+          capturedSystem = JSON.stringify(ctx.messages);
+          return fauxAssistantMessage([fauxText("Could you share the earlier details from this thread?")]);
+        },
+      ]);
+      const t = core.root("lead");
+      const out = await runHarness(
+        { rootTaskId: t.task_id, prompt: "Summarize this thread", workflowId: "wf-hist-hidden-1" },
+        d,
+      );
+      expect(out).toMatchObject({ kind: "done" });
+      expect(capturedSystem).toContain(
+        "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
+      );
+      expect(capturedSystem).not.toContain("<conversation_history>");
+      expect(capturedSystem.toLowerCase()).not.toContain("joined");
+    } finally {
+      core.historyEarlierHidden = false;
+    }
+
+    // Absent the flag, the note is omitted.
+    const d2 = deps();
+    let normalSystem = "";
+    d2.models.faux!.setResponses([
+      (ctx) => {
+        normalSystem = JSON.stringify(ctx.messages);
+        return fauxAssistantMessage([fauxText("Ok")]);
+      },
+    ]);
+    const t2 = core.root("lead");
+    await runHarness({ rootTaskId: t2.task_id, prompt: "Hello", workflowId: "wf-hist-hidden-2" }, d2);
+    expect(normalSystem).not.toContain("Earlier messages in this thread exist that you cannot read");
+  });
 });
 
 describe("leases", () => {
