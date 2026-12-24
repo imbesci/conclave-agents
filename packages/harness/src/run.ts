@@ -346,8 +346,8 @@ export async function runHarness(
     ) ?? Promise.resolve([]),
     // Room history is context for a conversation; for a background run it would only add labels and cost.
     (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
-      handleInitErr("history", { turns: [], truncated: false }),
-    ) ?? Promise.resolve({ turns: [], truncated: false }),
+      handleInitErr("history", { turns: [], truncated: false, earlier_messages_hidden: false }),
+    ) ?? Promise.resolve({ turns: [], truncated: false, earlier_messages_hidden: false }),
   ]);
   // Pass2-H2: A benign member join advances space.current_epoch (returning 409 on room-context routes)
   // while leaving the task `running` so it can finish & deliver privately to its requester. Only cancel if
@@ -636,6 +636,7 @@ export async function runHarness(
     pinnedMemoriesSummary,
     skillsSummary,
     conversationHistorySummary,
+    earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
     resultSchema,
     isBackground,
   });
