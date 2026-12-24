@@ -302,6 +302,15 @@ export class CoreClient {
     return this.ok("POST", `/v1/launches/${launchId}/failed`, { error });
   }
 
+  /** Approvals decided outside the web app (Slack, Teams) whose waiting run still has to hear about it. */
+  claimApprovalWakes(): Promise<string[]> {
+    return this.ok("POST", "/v1/approval-wakes/claim", {});
+  }
+
+  approvalWakeDone(approvalId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/approval-wakes/${approvalId}/done`, {});
+  }
+
   setStatus(
     taskId: string,
     status: "done" | "cancelled" | "failed",
