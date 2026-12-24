@@ -170,6 +170,7 @@ export class CoreClient {
     threadRootId?: string,
     allowedTools?: string[],
     sourceArtifactIds?: string[],
+    checkAnswer?: boolean,
   ): Promise<TaskRecord> {
     const body: Record<string, unknown> = {
       space_id: spaceId,
@@ -180,6 +181,7 @@ export class CoreClient {
     if (allowedTools && allowedTools.length) body.allowed_tools = allowedTools;
     if (sourceArtifactIds && sourceArtifactIds.length)
       body.source_artifact_ids = sourceArtifactIds;
+    if (checkAnswer) body.check_answer = true;
     return this.ok("POST", "/v1/tasks", body);
   }
 
