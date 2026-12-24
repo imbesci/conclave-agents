@@ -12,6 +12,7 @@ export type TaskRecord = {
   root_task_id: string;
   scope: string[];
   status: string;
+  token_budget?: number | null;
 };
 
 export type PlaybookRecord = {

@@ -13,6 +13,7 @@ import {
   type ModelRef,
   type Storage,
   type TaskId,
+  type UsageState,
   type Wake,
 } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
@@ -119,6 +120,22 @@ function answerText(message: unknown): string {
     .map((c) => c.text)
     .join("\n")
     .trim();
+}
+
+function countedTokens(usage: UsageState): number {
+  let total = 0;
+  for (const modelUsage of Object.values(usage.models ?? {})) {
+    if (!modelUsage) continue;
+    total +=
+      (modelUsage.input ?? 0) +
+      (modelUsage.output ?? 0) +
+      (modelUsage.cacheWrite ?? 0);
+  }
+  return total;
+}
+
+function tokenBudgetReason(budget: number): string {
+  return `it reached this division's limit of ${budget.toLocaleString("en-US")} tokens per task`;
 }
 
 export async function runHarness(
@@ -457,10 +474,18 @@ export async function runHarness(
     void lease.renew().catch(() => undefined);
     deps.heartbeat?.();
   }, 10_000);
+  const tokenBudget =
+    typeof task.token_budget === "number" &&
+    Number.isFinite(task.token_budget) &&
+    task.token_budget > 0
+      ? task.token_budget
+      : null;
+
   let quiet: () => void = () => {};
   let quietTimer: NodeJS.Timeout | undefined;
   let steerTimer: NodeJS.Timeout | undefined;
   let budgetTimer: NodeJS.Timeout | undefined;
+  let tokenBudgetTimer: NodeJS.Timeout | undefined;
   const onWake = (wake: Wake) => {
     if (!wake.active) quiet();
   };
@@ -486,10 +511,39 @@ export async function runHarness(
   );
   let abortedBySignal = false;
   let abortedByBudget = false;
+  let abortedByTokenBudget = false;
+  let runSettled = false;
   let onAbort: (() => void) | undefined;
   let streamFlushTimer: NodeJS.Timeout | undefined;
   let detachObserver: (() => void) | undefined;
+  let detachCommitObserver: (() => void) | undefined;
   try {
+    // Check durable cumulative usage on re-activation before delivering signals or starting model work.
+    if (tokenBudget !== null) {
+      let priorSpent = false;
+      try {
+        const priorUsage = await harness.usage(context);
+        if (countedTokens(priorUsage) >= tokenBudget) {
+          const existingRoot = await harness.root(context);
+          const existingSub = await existingRoot.commit(
+            (tx) =>
+              tx.submissionByRequest(
+                existingRoot.id,
+                `conclave:${task.task_id}`,
+              ),
+            context,
+          );
+          if (existingSub?.status !== "done") {
+            priorSpent = true;
+          }
+        }
+      } catch {
+        // A failed usage read must not crash the run or produce an unhandled rejection.
+      }
+      if (priorSpent) {
+        return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+      }
+    }
     for (const d of input.decisions ?? []) {
       await harness.signal(
         Number(d.piTaskId) as TaskId,
@@ -697,6 +751,75 @@ export async function runHarness(
       void root.abort(context, { background: true }).catch(() => undefined);
     }, budgetMs);
 
+    if (tokenBudget !== null) {
+      let checkingUsage = false;
+      let recheckUsage = false;
+      const checkTokenBudget = () => {
+        if (
+          runSettled ||
+          abortedByTokenBudget ||
+          abortedBySignal ||
+          abortedByBudget
+        ) {
+          return;
+        }
+        if (checkingUsage) {
+          recheckUsage = true;
+          return;
+        }
+        checkingUsage = true;
+        void harness
+          .usage(context)
+          .then((usage) => {
+            if (
+              runSettled ||
+              abortedByTokenBudget ||
+              abortedBySignal ||
+              abortedByBudget
+            ) {
+              return;
+            }
+            if (countedTokens(usage) >= tokenBudget) {
+              abortedByTokenBudget = true;
+              void root
+                .abort(context, { background: true })
+                .catch(() => undefined);
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            checkingUsage = false;
+            if (
+              recheckUsage &&
+              !runSettled &&
+              !abortedByTokenBudget &&
+              !abortedBySignal &&
+              !abortedByBudget
+            ) {
+              recheckUsage = false;
+              checkTokenBudget();
+            }
+          });
+      };
+      const commitObs = harness.observeCommits({
+        advance(pub) {
+          if (runSettled || abortedByTokenBudget) return;
+          const usageUpdated = pub.changes.some(
+            (c) =>
+              c.type === "document" &&
+              c.kind === "change" &&
+              c.record.kind === "pi.usage",
+          );
+          if (usageUpdated) {
+            queueMicrotask(checkTokenBudget);
+          }
+        },
+        end() {},
+      });
+      detachCommitObserver = () => commitObs.detach();
+      tokenBudgetTimer = setInterval(checkTokenBudget, 500);
+    }
+
     harness.resume();
 
     const settled = await new Promise<
@@ -712,13 +835,68 @@ export async function runHarness(
       if (!harness.wake().active) quiet();
     });
 
+    runSettled = true;
+    detachCommitObserver?.();
+    detachCommitObserver = undefined;
+    clearInterval(tokenBudgetTimer);
+    tokenBudgetTimer = undefined;
+
     if (abortedBySignal || deps.signal?.aborted) {
       return { kind: "cancelled" };
     }
     if (abortedByBudget) {
       return { kind: "failed", reason: "task exceeded its wall-clock budget" };
     }
+    if (settled?.status === "done" && settled.type === "input") {
+      // If the task was cancelled or revoked mid-turn (e.g. MintDenied terminate), never return "done".
+      const latest = await deps.core
+        .getTask(input.rootTaskId)
+        .catch(() => undefined);
+      if (latest && latest.status === "cancelled") {
+        return { kind: "cancelled" };
+      }
+      const entry = await root.commit(
+        (tx) => tx.entry(AssistantEntry, settled.answer),
+        context,
+      );
+      const seen = await harness.snapshot(ConclaveSeen, root.id, context);
+      const finalText = answerText(entry?.model?.[0]);
+      if (finalText && finalText !== lastSentText) {
+        const isAppend = finalText.startsWith(lastSentText);
+        const reset = lastSentText.length > 0 && !isAppend;
+        enqueueStream({
+          kind: "token",
+          seq: ++streamSeq,
+          role: def.role,
+          text: finalText,
+          delta: isAppend ? finalText.slice(lastSentText.length) : finalText,
+          ...(reset ? { reset: true } : {}),
+        });
+      }
+      await streamChain;
+      return {
+        kind: "done",
+        text: finalText,
+        artifacts: [...(seen?.artifacts ?? [])],
+      };
+    }
+    if (abortedByTokenBudget && tokenBudget !== null) {
+      return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+    }
     if (!settled) {
+      if (tokenBudget !== null) {
+        try {
+          const currentUsage = await harness.usage(context);
+          if (countedTokens(currentUsage) >= tokenBudget) {
+            await root
+              .abort(context, { background: true })
+              .catch(() => undefined);
+            return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+          }
+        } catch {
+          // A failed usage read must not crash the run or produce an unhandled rejection.
+        }
+      }
       const parks = (await harness.inspect(context)).tasks.filter(
         (t) => t.state.kind === "sleeping",
       ).length;
@@ -732,51 +910,21 @@ export async function runHarness(
         pendingApprovals: parks,
       };
     }
-    if (settled.status !== "done" || settled.type !== "input") {
-      return {
-        kind: "failed",
-        reason: (settled as { reason?: string }).reason ?? settled.status,
-      };
-    }
-    // If the task was cancelled or revoked mid-turn (e.g. MintDenied terminate), never return "done".
-    const latest = await deps.core
-      .getTask(input.rootTaskId)
-      .catch(() => undefined);
-    if (latest && latest.status === "cancelled") {
-      return { kind: "cancelled" };
-    }
-    const entry = await root.commit(
-      (tx) => tx.entry(AssistantEntry, settled.answer),
-      context,
-    );
-    const seen = await harness.snapshot(ConclaveSeen, root.id, context);
-    const finalText = answerText(entry?.model?.[0]);
-    if (finalText && finalText !== lastSentText) {
-      const isAppend = finalText.startsWith(lastSentText);
-      const reset = lastSentText.length > 0 && !isAppend;
-      enqueueStream({
-        kind: "token",
-        seq: ++streamSeq,
-        role: def.role,
-        text: finalText,
-        delta: isAppend ? finalText.slice(lastSentText.length) : finalText,
-        ...(reset ? { reset: true } : {}),
-      });
-    }
-    await streamChain;
     return {
-      kind: "done",
-      text: finalText,
-      artifacts: [...(seen?.artifacts ?? [])],
+      kind: "failed",
+      reason: (settled as { reason?: string }).reason ?? settled.status,
     };
   } finally {
+    runSettled = true;
     if (onAbort) deps.signal?.removeEventListener("abort", onAbort);
     quiet = () => {};
     clearTimeout(quietTimer);
     clearTimeout(budgetTimer);
     clearTimeout(streamFlushTimer);
+    clearInterval(tokenBudgetTimer);
     clearInterval(steerTimer);
     clearInterval(renew);
+    detachCommitObserver?.();
     detachObserver?.();
     await harness.close(context);
     await lease.release().catch(() => undefined);

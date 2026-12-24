@@ -23,6 +23,7 @@ type Task = {
   root_task_id: string;
   scope: string[];
   status: string;
+  token_budget?: number | null;
 };
 
 async function body(req: IncomingMessage): Promise<any> {
