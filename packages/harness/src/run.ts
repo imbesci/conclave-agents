@@ -243,30 +243,38 @@ export async function runHarness(
       ].join("\n")
     : undefined;
 
-  // HIGH-3: Escape ALL `<` / `>` and serialize each turn as a single-line JSON record so neither
-  // XML fence breakouts (`</conversation_</conversation_history>history>`, `<system>`, zero-width chars)
-  // nor newline-injected fake `"Assistant: ..."` speaker turns can escape `<conversation_history>`.
-  const escapeHistoryText = (raw: string): string =>
+  // HIGH-3 & Pass2-LOW-2: Strip control/zero-width/bidi/tag characters, serialize each turn as a
+  // single-line JSON record, and escape `<`/`>` as reversible JSON unicode escapes (`\u003c`/`\u003e`)
+  // so neither XML fence breakouts nor newline-forged speaker lines can escape `<conversation_history>`,
+  // while code snippets (`<div>`, `List<String>`, `->`) remain lossless in JSON.
+  const sanitizeHistoryText = (raw: string): string =>
     raw
-      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u2028\u2029\ufeff]+/g, " ")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
+      .replace(/[\u{E0000}-\u{E007F}]/gu, "")
       .trim();
+
+  const serializeHistoryTurn = (t: {
+    role: string;
+    author: string;
+    author_name: string;
+    text: string;
+  }): string =>
+    JSON.stringify({
+      role: t.role,
+      speaker:
+        t.role === "assistant"
+          ? "Assistant"
+          : oneLine(t.author_name || t.author, 80),
+      text: sanitizeHistoryText(t.text),
+    })
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e");
 
   const conversationHistorySummary = historyRes.turns.length
     ? [
         "<conversation_history>",
         "Recent turns in this conversation (JSONL, oldest to newest, before the user's latest message):",
-        ...historyRes.turns.map((t) =>
-          JSON.stringify({
-            role: t.role,
-            speaker:
-              t.role === "assistant"
-                ? "Assistant"
-                : oneLine(t.author_name || t.author, 80),
-            text: escapeHistoryText(t.text),
-          }),
-        ),
+        ...historyRes.turns.map(serializeHistoryTurn),
         "</conversation_history>",
       ].join("\n")
     : undefined;
