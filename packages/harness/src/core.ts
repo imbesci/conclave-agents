@@ -598,6 +598,8 @@ export class CoreClient {
       author_name: string;
       text: string;
       created_at: string;
+      /** Said to the people in the room rather than to the agent. */
+      to_people?: boolean;
     }[];
     truncated: boolean;
   }> {

@@ -418,6 +418,7 @@ export async function runHarness(
     author: string;
     author_name: string;
     text: string;
+    to_people?: boolean;
   }): string =>
     JSON.stringify({
       role: t.role,
@@ -425,6 +426,7 @@ export async function runHarness(
         t.role === "assistant"
           ? "Assistant"
           : oneLine(t.author_name || t.author, 80),
+      ...(t.to_people ? { to: "the people in the room" } : {}),
       text: sanitizeHistoryText(t.text),
     })
       .replace(/</g, "\\u003c")
@@ -434,6 +436,9 @@ export async function runHarness(
     ? [
         "<conversation_history>",
         "Recent turns in this conversation (JSONL, oldest to newest, before the user's latest message):",
+        ...(historyRes.turns.some((t) => t.to_people)
+          ? ['Turns with "to": "the people in the room" were said between people. Know them as background; don\'t answer them.']
+          : []),
         ...historyRes.turns.map(serializeHistoryTurn),
         "</conversation_history>",
       ].join("\n")
