@@ -51,6 +51,12 @@ needs must be within the lead's scope, which is why the lead's tools include `sa
 **Stopped tasks stop.** If the broker refuses a token because the task was cancelled or its epoch revoked, the tool
 result tells the model to finish and ends the round.
 
+**Restarts and outages.** A worker that shuts down closes its harnesses without aborting them, and Temporal gives each
+run to another worker, which carries on from the stored history. Only a cancel somebody asked for ends a run. A run
+doesn't start while a data server it may use is unreachable: it tries again for about ten minutes, then says so. If core
+refuses an answer for good, the task ends as failed; if core can't be reached for hours, core's own job for lost runs
+ends it.
+
 **Telemetry.** Pi Durable's spans (submit, task phases) and the bridge's spans (`execute_tool store1.search` with
 task, role, label count and status) go to OpenTelemetry in one trace per input, which is what the task "maze" view
 draws. Attributes carry ids and metadata only, never content.
@@ -59,8 +65,8 @@ draws. Attributes carry ids and metadata only, never content.
 
 `CONCLAVE_MODEL_PROVIDER=bedrock` uses Claude on Amazon Bedrock (`CONCLAVE_MODEL_ID`, default
 `us.anthropic.claude-sonnet-5-5`) with the pod's role. The default, `scripted`, is a planner that searches every data
-tool it has, emails when asked, and answers from what it found, so the stack runs end to end without a model. Tests
-script exact turns with pi-ai's faux provider.
+tool it has, emails when asked, and answers from what it found, so the stack runs end to end without a model. It says
+so in every answer, and the example charts and files it makes are titled "DEMO DATA, not real figures". Tests script exact turns with pi-ai's faux provider.
 
 ## Run
 
