@@ -615,6 +615,14 @@ export async function runHarness(
           context,
         );
         await deps.steers?.markSteerApplied(s.steerId);
+        enqueueStream({
+          kind: "steer",
+          role: def.role,
+          steer_id: s.steerId,
+          author: s.author,
+          text: s.text,
+          applied: true,
+        });
       } catch {
         // Already applied or conversation settled.
       }

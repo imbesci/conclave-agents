@@ -287,11 +287,11 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
   }
 
-  /** Push an ephemeral live token / thinking / tool-activity update (best-effort; never fails the task). */
+  /** Push an ephemeral live token / thinking / tool-activity / steer update (best-effort; never fails the task). */
   async pushStream(
     taskId: string,
     event: {
-      kind: "token" | "thinking" | "activity" | "clear";
+      kind: "token" | "thinking" | "activity" | "steer" | "clear";
       seq?: number;
       role?: string;
       text?: string;
@@ -302,6 +302,12 @@ export class CoreClient {
       tool?: string;
       label?: string;
       status?: string;
+      args_preview?: string;
+      detail?: string;
+      error?: string;
+      steer_id?: string;
+      author?: string;
+      applied?: boolean;
     },
   ): Promise<void> {
     try {

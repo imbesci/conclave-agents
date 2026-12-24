@@ -43,9 +43,15 @@ create table if not exists task_step (
   label        text not null,
   replay_safe  boolean not null default true,
   status       text not null default 'running',
+  args_preview text not null default '',
+  detail       text not null default '',
+  error        text not null default '',
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
+alter table task_step add column if not exists args_preview text not null default '';
+alter table task_step add column if not exists detail text not null default '';
+alter table task_step add column if not exists error text not null default '';
 create index if not exists task_step_root_idx on task_step (root_task_id, created_at);
 create table if not exists task_steer (
   steer_id     text primary key,
@@ -67,6 +73,9 @@ export type TaskStep = {
   label: string;
   replaySafe: boolean;
   status: "running" | "waiting" | "done" | "failed";
+  argsPreview?: string;
+  detail?: string;
+  error?: string;
   createdAt?: string;
 };
 
@@ -253,16 +262,34 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 
   async upsertStep(step: TaskStep): Promise<void> {
     await this.pool.query(
-      `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)
-       on conflict (step_id) do update set status = excluded.status, label = excluded.label, updated_at = now()`,
-      [step.stepId, step.rootTaskId, step.taskId, step.role, step.tool, step.label, step.replaySafe, step.status],
+      `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       on conflict (step_id) do update
+         set status = excluded.status,
+             label = excluded.label,
+             args_preview = case when excluded.args_preview <> '' then excluded.args_preview else task_step.args_preview end,
+             detail = case when excluded.detail <> '' then excluded.detail else task_step.detail end,
+             error = case when excluded.status = 'done' then '' when excluded.error <> '' then excluded.error else task_step.error end,
+             updated_at = now()`,
+      [
+        step.stepId,
+        step.rootTaskId,
+        step.taskId,
+        step.role,
+        step.tool,
+        step.label,
+        step.replaySafe,
+        step.status,
+        (step.argsPreview ?? "").slice(0, 400),
+        (step.detail ?? "").slice(0, 1200),
+        (step.error ?? "").slice(0, 1200),
+      ],
     );
   }
 
   async listSteps(rootTaskId: string): Promise<TaskStep[]> {
     const { rows } = await this.pool.query(
-      "select step_id, root_task_id, task_id, role, tool, label, replay_safe, status, created_at from task_step where root_task_id = $1 order by created_at",
+      "select step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, created_at from task_step where root_task_id = $1 order by created_at",
       [rootTaskId],
     );
     return rows.map((r) => ({
@@ -274,6 +301,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       label: r.label,
       replaySafe: Boolean(r.replay_safe),
       status: r.status,
+      ...(r.args_preview ? { argsPreview: String(r.args_preview) } : {}),
+      ...(r.detail ? { detail: String(r.detail) } : {}),
+      ...(r.error ? { error: String(r.error) } : {}),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     }));
   }
@@ -376,7 +406,13 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
 
   async upsertStep(step: TaskStep): Promise<void> {
     const prev = this.steps.get(step.stepId);
-    this.steps.set(step.stepId, { ...step, createdAt: prev?.createdAt ?? new Date().toISOString() });
+    this.steps.set(step.stepId, {
+      ...step,
+      argsPreview: step.argsPreview || prev?.argsPreview,
+      detail: step.detail || prev?.detail,
+      error: step.status === "done" ? undefined : step.error || prev?.error,
+      createdAt: prev?.createdAt ?? new Date().toISOString(),
+    });
   }
 
   async listSteps(rootTaskId: string): Promise<TaskStep[]> {

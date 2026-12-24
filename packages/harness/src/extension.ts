@@ -159,6 +159,117 @@ function text(s: string) {
   return [{ type: "text" as const, text: s }];
 }
 
+function clipLog(s: string, max = 800): string {
+  const clean = s.replace(/\u0000/g, "").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+type StepLogInfo = {
+  argsPreview?: string;
+  detail?: string;
+  error?: string;
+};
+
+function summarizeArgs(tool: string, raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  const a = raw as Record<string, unknown>;
+  const parts: string[] = [];
+  const strField = (k: string, label?: string, cap = 100) => {
+    const v = a[k];
+    if (typeof v === "string" && v.trim()) {
+      const cleaned = v.replace(/\s+/g, " ").trim();
+      parts.push(`${label ?? k}=${cleaned.length > cap ? cleaned.slice(0, cap - 1) + "…" : cleaned}`);
+    }
+  };
+  strField("path");
+  strField("output_path", "out");
+  strField("artifact_id", "artifact");
+  strField("sheet_name", "sheet");
+  strField("format");
+  strField("render_mode", "mode");
+  strField("title");
+  strField("slug");
+  strField("query");
+  strField("record_id", "record");
+  strField("doc_id", "doc");
+  strField("subject");
+  if (Array.isArray(a.to) && a.to.length) {
+    parts.push(`to=[${a.to.slice(0, 5).map(String).join(", ")}]`);
+  }
+  if (Array.isArray(a.operations) && a.operations.length) {
+    const ops = a.operations
+      .slice(0, 8)
+      .map((op) => (op && typeof op === "object" && "op" in op ? String((op as { op: unknown }).op) : "?"));
+    const more = a.operations.length > 8 ? `, +${a.operations.length - 8} more` : "";
+    parts.push(`ops=[${ops.join(", ")}${more}]`);
+  }
+  if (tool === "sandbox.exec") {
+    strField("command", "cmd", 140);
+  } else if (tool === "sandbox.python" && typeof a.code === "string") {
+    const firstLine = a.code
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0);
+    if (firstLine) parts.push(`code: ${firstLine.slice(0, 120)}`);
+  }
+  return clipLog(parts.join(" · "), 320);
+}
+
+function summarizeBridgeResult(
+  tool: string,
+  resultText: string,
+  isError: boolean,
+): { status: "done" | "failed"; detail?: string; error?: string } {
+  if (isError) {
+    return { status: "failed", error: clipLog(resultText, 900) };
+  }
+  try {
+    const parsed = JSON.parse(resultText) as { items?: Record<string, unknown>[] };
+    const first = Array.isArray(parsed?.items) ? parsed.items[0] : undefined;
+    if (first && typeof first === "object") {
+      if (tool === "sandbox.python" || tool === "sandbox.exec") {
+        const exitCode = Number(first.exit_code ?? 0);
+        const timedOut = Boolean(first.timed_out);
+        const stderr = typeof first.stderr === "string" ? first.stderr.trim() : "";
+        const stdout = typeof first.stdout === "string" ? first.stdout.trim() : "";
+        if (timedOut || exitCode !== 0) {
+          const msg = stderr || (timedOut ? "Timed out" : stdout) || `Exited with status ${exitCode}`;
+          return {
+            status: "failed",
+            detail: timedOut ? "timed out" : `exit ${exitCode}`,
+            error: clipLog(msg, 900),
+          };
+        }
+        return {
+          status: "done",
+          detail: stdout ? clipLog(`exit 0 · ${stdout}`, 320) : "exit 0",
+        };
+      }
+      if (tool.startsWith("sandbox.office_")) {
+        const bits: string[] = [];
+        if (Array.isArray(first.sheet_names)) bits.push(`${first.sheet_names.length} sheets`);
+        if (typeof first.slide_count === "number") bits.push(`${first.slide_count} slides`);
+        if (Array.isArray(first.operations_applied)) bits.push(`${first.operations_applied.length} ops applied`);
+        const calc = first.calculation as { formula_count?: number; errors?: number } | undefined;
+        if (calc && typeof calc.formula_count === "number") {
+          bits.push(`${calc.formula_count} formulas${calc.errors ? ` (${calc.errors} errors)` : ""}`);
+        }
+        if (typeof first.output_path === "string" && first.output_path) bits.push(`-> ${first.output_path}`);
+        if (bits.length) return { status: "done", detail: clipLog(bits.join(" · "), 320) };
+      }
+      if (Array.isArray(parsed.items)) {
+        return {
+          status: "done",
+          detail: `${parsed.items.length} ${parsed.items.length === 1 ? "result" : "results"}`,
+        };
+      }
+    }
+  } catch {
+    // Non-JSON tool result: fall through to short metadata check
+  }
+  return { status: "done" };
+}
+
 function stepLabel(full: string): string {
   const labels: Record<string, string> = {
     "store1.search": "Search warehouse records",
@@ -183,10 +294,10 @@ function stepLabel(full: string): string {
     "sandbox.read_file": "Read file from sandbox",
     "sandbox.list_files": "List sandbox files",
     "sandbox.snapshot": "Snapshot sandbox workspace",
-    "sandbox.office_inspect": "Inspect Office document (Extend-HQ)",
-    "sandbox.office_export_html": "Extract Office document content (Extend-HQ)",
-    "sandbox.office_create": "Create Office document (Extend-HQ)",
-    "sandbox.office_mutate": "Edit Office document (Extend-HQ)",
+    "sandbox.office_inspect": "Inspect Office document",
+    "sandbox.office_export_html": "Extract Office document content",
+    "sandbox.office_create": "Create Office document",
+    "sandbox.office_mutate": "Edit Office document",
     "sandbox.render_deliverable": "Generate styled Office deliverable",
     "sandbox.release": "Release sandbox",
     "artifacts.read": "Read interactive artifact",
@@ -212,9 +323,14 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           isError: true,
         };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const recordStep = (status: "running" | "waiting" | "done" | "failed") => {
+      const argsPreview = summarizeArgs(full, args);
+      const recordStep = (
+        status: "running" | "waiting" | "done" | "failed",
+        info: StepLogInfo = {},
+      ) => {
         const rootId = task.rootTaskId || task.taskId;
         const label = stepLabel(full);
+        const ap = info.argsPreview ?? argsPreview;
         void deps.core
           .pushStream?.(rootId, {
             kind: "activity",
@@ -223,6 +339,9 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             label,
             role: task.role,
             status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -235,6 +354,9 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             label,
             replaySafe,
             status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -246,7 +368,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           context,
         );
         if (decision?.kind === "expired") {
-          await recordStep("failed");
+          await recordStep("failed", { error: "Approval request expired before a decision was made." });
           return {
             output: text(
               "No decision on the approval in time; nothing was sent.",
@@ -255,7 +377,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           };
         }
         if (decision?.kind === "value" && decision.value.status !== "approved") {
-          await recordStep("failed");
+          await recordStep("failed", { error: "This action was declined by an approver." });
           return {
             output: text("This action was declined."),
             isError: true,
@@ -286,7 +408,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               );
             } catch (err) {
               if (err instanceof CoreHttpError && err.status === 409) {
-                await recordStep("failed");
+                await recordStep("failed", { error: "Task was stopped before tool execution." });
                 return {
                   output: text("This task was stopped; finish now."),
                   isError: true,
@@ -296,20 +418,18 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               throw err;
             }
             if (gate.status === "blocked") {
-              await recordStep("failed");
+              const reason = gate.reason ?? "blocked by platform policy";
+              await recordStep("failed", { error: `Blocked by policy: ${reason}` });
               return {
-                output: text(
-                  `Not available to you: ${gate.reason ?? "blocked by platform policy"}`,
-                ),
+                output: text(`Not available to you: ${reason}`),
                 isError: true,
               };
             }
             if (gate.status === "declined") {
-              await recordStep("failed");
+              const reason = gate.reason ?? "This action was declined by approval policy.";
+              await recordStep("failed", { error: reason });
               return {
-                output: text(
-                  gate.reason ?? "This action was declined by approval policy.",
-                ),
+                output: text(reason),
                 isError: true,
               };
             }
@@ -323,7 +443,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
                 { approval: { id: gate.approval_id, status: "pending" } },
                 context,
               );
-              await recordStep("waiting");
+              await recordStep("waiting", { detail: "Waiting for approval decision" });
               return {
                 kind: "sleep" as const,
                 signals: [ApprovalDecided.key(gate.approval_id)],
@@ -341,7 +461,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               "conclave.token": "denied",
               "conclave.reason": err.reason,
             });
-            await recordStep("failed");
+            await recordStep("failed", { error: clipLog(err.reason, 400) });
             return {
               output: text(
                 err.stopped
@@ -383,7 +503,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               { approval: { id: meta.approval_id, status: "pending" } },
               context,
             );
-            await recordStep("waiting");
+            await recordStep("waiting", { detail: "Waiting for approval decision" });
             return {
               kind: "sleep" as const,
               signals: [ApprovalDecided.key(meta.approval_id)],
@@ -391,7 +511,8 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               checkpoint: { approvalId: meta.approval_id },
             };
           }
-          await recordStep(result.isError ? "failed" : "done");
+          const summary = summarizeBridgeResult(full, result.text, result.isError);
+          await recordStep(summary.status, { detail: summary.detail, error: summary.error });
           return {
             output: text(result.text),
             isError: result.isError,
@@ -402,7 +523,9 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             },
           };
         } catch (err) {
-          await recordStep("failed");
+          await recordStep("failed", {
+            error: clipLog(err instanceof Error ? err.message : String(err), 900),
+          });
           span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
           throw err;
         } finally {
@@ -447,21 +570,40 @@ function delegateTool(
     execute: async (args, api, context) => {
       const parent = await api.snapshot(ConclaveTask, api.conversationId, context);
       const stepId = `${parent?.rootTaskId || parent?.taskId || "root"}:delegate:${String(api.taskId)}`;
-      const recordStep = (status: "running" | "waiting" | "done" | "failed") =>
-        parent?.taskId
-          ? deps.steps
-              ?.upsertStep({
-                stepId,
-                rootTaskId: parent.rootTaskId || parent.taskId,
-                taskId: parent.taskId,
-                role: parent.role,
-                tool: `delegate.${args.role}`,
-                label: `Delegate to ${args.role}`,
-                replaySafe: true,
-                status,
-              })
-              .catch(() => undefined)
-          : undefined;
+      const delegatePreview = clipLog(args.task, 200);
+      const recordStep = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
+        if (!parent?.taskId) return undefined;
+        const rootId = parent.rootTaskId || parent.taskId;
+        const label = `Delegate to ${args.role}`;
+        void deps.core
+          .pushStream?.(rootId, {
+            kind: "activity",
+            step_id: stepId,
+            tool: `delegate.${args.role}`,
+            label,
+            role: parent.role,
+            status,
+            args_preview: delegatePreview,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
+          })
+          ?.catch?.(() => undefined);
+        return deps.steps
+          ?.upsertStep({
+            stepId,
+            rootTaskId: rootId,
+            taskId: parent.taskId,
+            role: parent.role,
+            tool: `delegate.${args.role}`,
+            label,
+            replaySafe: true,
+            status,
+            argsPreview: delegatePreview,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
+          })
+          .catch(() => undefined);
+      };
 
       if (api.checkpoint) {
         const settled = await api.readSignal(
@@ -617,7 +759,10 @@ async function checkCoreToolGate(
     now: () => number;
   },
   context: unknown,
-  recordStep: (status: "running" | "waiting" | "done" | "failed") => Promise<unknown> | void,
+  recordStep: (
+    status: "running" | "waiting" | "done" | "failed",
+    info?: StepLogInfo,
+  ) => Promise<unknown> | void,
 ): Promise<
   | { proceed: true }
   | {
@@ -639,7 +784,7 @@ async function checkCoreToolGate(
       context,
     );
     if (decision?.kind === "expired") {
-      await recordStep("failed");
+      await recordStep("failed", { error: "Approval request expired before a decision was made." });
       return {
         proceed: false,
         result: {
@@ -649,7 +794,7 @@ async function checkCoreToolGate(
       };
     }
     if (decision?.kind === "value" && decision.value.status !== "approved") {
-      await recordStep("failed");
+      await recordStep("failed", { error: "This action was declined by an approver." });
       return {
         proceed: false,
         result: { output: text("This action was declined."), isError: true },
@@ -666,7 +811,7 @@ async function checkCoreToolGate(
     );
   } catch (err) {
     if (err instanceof CoreHttpError && err.status === 409) {
-      await recordStep("failed");
+      await recordStep("failed", { error: "Task was stopped before tool execution." });
       return {
         proceed: false,
         result: {
@@ -679,23 +824,23 @@ async function checkCoreToolGate(
     throw err;
   }
   if (gate.status === "blocked") {
-    await recordStep("failed");
+    const reason = gate.reason ?? "blocked by platform policy";
+    await recordStep("failed", { error: `Blocked by policy: ${reason}` });
     return {
       proceed: false,
       result: {
-        output: text(
-          `Not available to you: ${gate.reason ?? "blocked by platform policy"}`,
-        ),
+        output: text(`Not available to you: ${reason}`),
         isError: true,
       },
     };
   }
   if (gate.status === "declined") {
-    await recordStep("failed");
+    const reason = gate.reason ?? "This action was declined by approval policy.";
+    await recordStep("failed", { error: reason });
     return {
       proceed: false,
       result: {
-        output: text(gate.reason ?? "This action was declined by approval policy."),
+        output: text(reason),
         isError: true,
       },
     };
@@ -710,7 +855,7 @@ async function checkCoreToolGate(
       { approval: { id: gate.approval_id, status: "pending" } },
       context,
     );
-    await recordStep("waiting");
+    await recordStep("waiting", { detail: "Waiting for approval decision" });
     return {
       proceed: false,
       result: {
@@ -771,8 +916,10 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const argsPreview = summarizeArgs("room_files.search", args);
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
+        const ap = info.argsPreview ?? argsPreview;
         void deps.core
           .pushStream?.(rootId, {
             kind: "activity",
@@ -781,6 +928,9 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
             label: "Search uploaded room files",
             role: task.role,
             status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -793,6 +943,9 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
             label: "Search uploaded room files",
             replaySafe: true,
             status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -813,10 +966,10 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
           artifact_id: args.artifact_id,
           k: args.k ?? 8,
         });
-        await push("done");
+        await push("done", { detail: `${res.items?.length ?? 0} passages` });
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },
@@ -836,8 +989,10 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const argsPreview = summarizeArgs("room_files.read", args);
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
+        const ap = info.argsPreview ?? argsPreview;
         void deps.core
           .pushStream?.(rootId, {
             kind: "activity",
@@ -846,6 +1001,9 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
             label: "Read uploaded room file",
             role: task.role,
             status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -858,6 +1016,9 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
             label: "Read uploaded room file",
             replaySafe: true,
             status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -877,10 +1038,13 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
           artifact_id: args.artifact_id,
           page: args.page,
         });
-        await push("done");
+        const chunks = Array.isArray((res as { chunks?: unknown[] }).chunks)
+          ? `${(res as { chunks: unknown[] }).chunks.length} sections`
+          : undefined;
+        await push("done", { detail: chunks });
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },
@@ -904,7 +1068,7 @@ function skillTools(deps: Deps): ToolRegistration[] {
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const cleanSlug = args.slug.trim().toLowerCase().replace(/^\/+/, "");
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
         void deps.core
           .pushStream?.(rootId, {
@@ -914,6 +1078,9 @@ function skillTools(deps: Deps): ToolRegistration[] {
             label: `Load skill /${cleanSlug}`,
             role: task.role,
             status,
+            args_preview: `slug=${cleanSlug}`,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -926,6 +1093,9 @@ function skillTools(deps: Deps): ToolRegistration[] {
             label: `Load skill /${cleanSlug}`,
             replaySafe: true,
             status,
+            argsPreview: `slug=${cleanSlug}`,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -946,7 +1116,7 @@ function skillTools(deps: Deps): ToolRegistration[] {
         await push("done");
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },
@@ -991,7 +1161,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
       const label = `Read artifact ${args.artifact_id}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
         void deps.core
           .pushStream?.(rootId, {
@@ -1001,6 +1171,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             role: task.role,
             status,
+            args_preview: `artifact=${args.artifact_id}`,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -1013,6 +1186,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             replaySafe: true,
             status,
+            argsPreview: `artifact=${args.artifact_id}`,
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -1034,10 +1210,10 @@ function artifactTools(deps: Deps): ToolRegistration[] {
           for (const id of res.label_ids ?? [])
             if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
         }, context);
-        await push("done");
+        await push("done", { detail: res.name || undefined });
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },
@@ -1072,8 +1248,10 @@ function artifactTools(deps: Deps): ToolRegistration[] {
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
       const label = `Create ${args.render_mode} artifact: ${args.title.slice(0, 48)}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const argsPreview = summarizeArgs("artifacts.create", args);
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
+        const ap = info.argsPreview ?? argsPreview;
         void deps.core
           .pushStream?.(rootId, {
             kind: "activity",
@@ -1082,6 +1260,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             role: task.role,
             status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -1094,6 +1275,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             replaySafe: false,
             status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -1136,7 +1320,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
           if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
             seen.artifacts.push(res.artifact_id);
         }, context);
-        await push("done");
+        await push("done", { detail: `${res.name} (v${res.version})` });
         return {
           output: text(JSON.stringify(res)),
           details: {
@@ -1146,7 +1330,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
           },
         };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },
@@ -1177,8 +1361,10 @@ function artifactTools(deps: Deps): ToolRegistration[] {
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
       const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
       const label = `Revise artifact ${args.artifact_id}`;
-      const push = (status: "running" | "waiting" | "done" | "failed") => {
+      const argsPreview = summarizeArgs("artifacts.revise", args);
+      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const rootId = task.rootTaskId || task.taskId;
+        const ap = info.argsPreview ?? argsPreview;
         void deps.core
           .pushStream?.(rootId, {
             kind: "activity",
@@ -1187,6 +1373,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             role: task.role,
             status,
+            ...(ap ? { args_preview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           ?.catch?.(() => undefined);
         return deps.steps
@@ -1199,6 +1388,9 @@ function artifactTools(deps: Deps): ToolRegistration[] {
             label,
             replaySafe: false,
             status,
+            ...(ap ? { argsPreview: ap } : {}),
+            ...(info.detail ? { detail: info.detail } : {}),
+            ...(info.error ? { error: info.error } : {}),
           })
           .catch(() => undefined);
       };
@@ -1237,7 +1429,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
           if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
             seen.artifacts.push(res.artifact_id);
         }, context);
-        await push("done");
+        await push("done", { detail: `${res.name} (v${res.version})` });
         return {
           output: text(JSON.stringify(res)),
           details: {
@@ -1247,7 +1439,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
           },
         };
       } catch (err) {
-        await push("failed");
+        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
     },

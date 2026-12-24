@@ -252,6 +252,15 @@ export function createApi(deps: Deps) {
               text,
             })
           : { steerId, rootTaskId: taskId, author, text, applied: false };
+        void deps.core
+          .pushStream(taskId, {
+            kind: "steer",
+            steer_id: record.steerId,
+            author: record.author,
+            text: record.text,
+            applied: false,
+          })
+          .catch(() => undefined);
         await steer(deps.temporal, taskId, { steerId, author, text }).catch(
           () => undefined,
         );
