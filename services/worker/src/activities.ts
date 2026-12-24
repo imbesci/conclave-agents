@@ -1,11 +1,13 @@
 import { ApplicationFailure, Context, heartbeat } from "@temporalio/activity";
 import {
+  type CoreClient,
   CoreHttpError,
   type PlaybookTriggerResult,
   type RunDeps,
   type RunInput,
   type RunOutcome,
   runHarness,
+  ServerUnavailable,
 } from "@conclave/harness";
 
 let deps: RunDeps | undefined;
@@ -49,59 +51,150 @@ export async function triggerPlaybookRun(input: {
   }
 }
 
-/** One activation of the task's harness. Heartbeats keep the attempt alive; cancellation aborts promptly. */
+/** Starts tried while a data server is away (about ten minutes with the workflow's back-off) before saying so. */
+const SERVER_WAIT_ATTEMPTS = 10;
+
+/**
+ * One activation of the task's harness. Heartbeats keep the attempt alive; cancellation aborts promptly.
+ *
+ * Temporal fires the same signal when somebody cancels the task and when this worker is told to shut down. Only the
+ * first ends the run. After the second the attempt fails, and Temporal gives it to another worker, which carries on.
+ */
 export async function activate(input: RunInput): Promise<RunOutcome> {
   heartbeat();
-  const signal = Context.current().cancellationSignal;
-  return runHarness(input, { ...need(), heartbeat: () => heartbeat(), signal });
+  const ctx = Context.current();
+  const cancelled = new AbortController();
+  const interrupted = new AbortController();
+  const onSignal = () => {
+    const reason: unknown = ctx.cancellationSignal.reason;
+    const asked =
+      ctx.cancellationDetails?.cancelRequested || (reason instanceof Error && reason.message === "CANCELLED");
+    (asked ? cancelled : interrupted).abort(reason);
+  };
+  if (ctx.cancellationSignal.aborted) onSignal();
+  else ctx.cancellationSignal.addEventListener("abort", onSignal, { once: true });
+  try {
+    return await runHarness(input, {
+      ...need(),
+      heartbeat: () => heartbeat(),
+      signal: cancelled.signal,
+      interrupted: interrupted.signal,
+    });
+  } catch (err) {
+    if (err instanceof ServerUnavailable && ctx.info.attempt >= SERVER_WAIT_ATTEMPTS) {
+      console.error("giving up on a run:", err.message);
+      return {
+        kind: "failed",
+        reason: "one of the data services it needs can't be reached right now. Please ask again later",
+      };
+    }
+    throw err;
+  }
 }
 
-/** Post the result to the space (core runs the flow check), or record why there is none. Never delivers cancelled work. */
+/** An answer from core that stays the same however often we ask. A 401 passes once the service token is renewed. */
+function isFinal(err: unknown): err is CoreHttpError {
+  return (
+    err instanceof CoreHttpError &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    ![401, 408, 425, 429].includes(err.status)
+  );
+}
+
+/** Run one call to core. A final refusal fails the activity at once; anything else is retried by the workflow. */
+async function orStop<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (err) {
+    if (isFinal(err)) throw ApplicationFailure.nonRetryable(err.message, "CoreHttpError", [err.status, err.detail]);
+    throw err;
+  }
+}
+
+/** Core stores text in Postgres, which refuses NUL characters and half surrogate pairs. */
+function storable<T>(value: T): T {
+  if (typeof value === "string") {
+    return value.replace(/\0/g, "").replace(/\p{Surrogate}/gu, "\ufffd") as T;
+  }
+  if (Array.isArray(value)) return value.map(storable) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [storable(k), storable(v)])) as T;
+  }
+  return value;
+}
+
+/** End a task without an answer. A task that is gone or already over needs nothing more. */
+async function setStatus(
+  core: CoreClient,
+  taskId: string,
+  status: "cancelled" | "failed",
+  usage?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await core.setStatus(taskId, status, usage);
+  } catch (err) {
+    if (!isFinal(err)) throw err;
+  }
+}
+
+/**
+ * Post the result to the space (core runs the flow check), or record why there is none. Never delivers cancelled work,
+ * and never delivers before core has said what the run was for: a background run's answer must not land in a room.
+ * Safe to run again after any failure.
+ */
 export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<void> {
   const { core } = need();
   const usage = "usage" in outcome ? outcome.usage : undefined;
   if (outcome.kind === "cancelled") {
-    await core.setStatus(rootTaskId, "cancelled", usage).catch(() => undefined);
+    await setStatus(core, rootTaskId, "cancelled", usage);
     return;
   }
-  const current = await core.getTask(rootTaskId).catch(() => undefined);
-  if (current && current.status !== "running") {
+  const current = await orStop(core.getTask(rootTaskId));
+  if (current.status !== "running") {
     // Task was cancelled or revoked while finishing; discard its output without delivering.
     return;
   }
-  if (current?.purpose && current.purpose !== "chat") {
+  if (!current.purpose) throw new Error("core did not say what this run was for");
+  if (current.purpose !== "chat") {
     // Background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
-    await core.submitResult(
-      rootTaskId,
-      outcome.kind === "done"
-        ? outcome.result === undefined
-          ? { error: "the agent finished without submitting a result" }
-          : { result: outcome.result }
-        : { error: outcome.kind === "failed" ? outcome.reason : "the run ended early" },
-      usage,
+    await orStop(
+      core.submitResult(
+        rootTaskId,
+        outcome.kind === "done"
+          ? outcome.result === undefined
+            ? { error: "the agent finished without submitting a result" }
+            : { result: storable(outcome.result) }
+          : { error: storable(outcome.kind === "failed" ? outcome.reason : "the run ended early") },
+        usage,
+      ),
     );
     return;
   }
-  const author = `agent:${current?.agent_role || "lead"}`;
+  const author = `agent:${current.agent_role || "lead"}`;
   if (outcome.kind === "done") {
-    await core.deliver(
-      rootTaskId,
-      { text: outcome.text, artifacts: outcome.artifacts },
-      author,
-      false,
-      usage,
+    await orStop(
+      core.deliver(
+        rootTaskId,
+        { text: storable(outcome.text), artifacts: outcome.artifacts },
+        author,
+        false,
+        usage,
+      ),
     );
   } else if (outcome.kind === "failed") {
     // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
-    await core
-      .deliver(
+    try {
+      await core.deliver(
         rootTaskId,
-        { text: `I couldn't finish this: ${outcome.reason}.` },
+        { text: storable(`I couldn't finish this: ${outcome.reason}.`) },
         author,
         true,
         usage,
-      )
-      .catch(() => undefined);
-    await core.setStatus(rootTaskId, "failed", usage).catch(() => undefined);
+      );
+    } catch (err) {
+      if (!isFinal(err)) throw err;
+    }
+    await setStatus(core, rootTaskId, "failed", usage);
   }
 }

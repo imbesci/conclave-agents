@@ -59,6 +59,7 @@ export type PlaybookTriggerResult =
       allowed_tools: string[];
     };
 
+/** The broker looked at this request and said no. Asking again gives the same answer. */
 export class MintDenied extends Error {
   readonly reason: string;
   readonly stopped: boolean;
@@ -69,6 +70,9 @@ export class MintDenied extends Error {
     this.stopped = stopped;
   }
 }
+
+/** The broker could not answer (restarting, overloaded, our own sign-in expired). This says nothing about access. */
+export class BrokerUnavailable extends Error {}
 
 export class CoreHttpError extends Error {
   readonly status: number;
@@ -689,6 +693,10 @@ export class CoreClient {
       typeof detail === "string"
         ? detail
         : (detail?.reason ?? `refused (${status})`);
+    // Only these are the broker's own answer about this task and tool. Anything else is worth asking again.
+    if (![400, 403, 404, 409].includes(status)) {
+      throw new BrokerUnavailable(`the token service did not answer (${status})`);
+    }
     // A stopped task can't be helped by retrying: the run should end.
     const stopped = /task is (cancelled|done|failed)|entitlement change/.test(
       reason,

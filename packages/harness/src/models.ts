@@ -123,6 +123,12 @@ export function sampleFor(schema: any): any {
   return "sample";
 }
 
+/** On everything the offline demo makes up, where nobody can miss it. */
+export const DEMO_LABEL = "DEMO DATA, not real figures";
+/** First line of every answer the offline demo gives. */
+export const DEMO_NOTICE =
+  "Offline demo: no AI model is connected. This is a plain list of what the search returned, not an analysis.";
+
 /** The scripted planner: one decision per model request, from the transcript alone. */
 export const planner: FauxResponseFactory = (context) => {
   const messages = context.messages as unknown as Msg[];
@@ -217,24 +223,24 @@ export const planner: FauxResponseFactory = (context) => {
           fauxToolCall("sandbox__render_deliverable", {
             format: fmt,
             template: fmt === "xlsx" ? "financial_model" : "ic_memo",
-            title: "Northwind Credit Analysis",
-            subtitle: "Board-Ready Conclave Deliverable",
+            title: DEMO_LABEL,
+            subtitle: "Example file made by the offline demo",
             sections: [
               {
-                heading: "Executive Summary",
+                heading: "About this file",
                 bullets: [
-                  "Northwind exposure verified inside Conclave compliance envelope.",
-                  "All figures traced to live warehouse and research citations.",
+                  "No AI model is connected, so the offline demo made this example file.",
+                  "Every figure in it is invented. None of them comes from the firm's data.",
                 ],
               },
             ],
             tables: [
               {
-                name: "Exposure Summary ($M)",
+                name: "Demo data",
                 columns: ["Facility", "Current ($M)", "Stress +200bp ($M)", "Variance ($M)"],
                 rows: [
-                  ["Term Loan A", 10.0, 11.5, "=C7-B7"],
-                  ["Revolver", 5.0, 6.5, "=C8-B8"],
+                  ["Example facility A", 10.0, 11.5, "=C7-B7"],
+                  ["Example facility B", 5.0, 6.5, "=C8-B8"],
                 ],
                 total_row: true,
               },
@@ -252,7 +258,7 @@ export const planner: FauxResponseFactory = (context) => {
         calls.push(
           fauxToolCall("artifacts__create", {
             render_mode: "mermaid",
-            title: "Deal Approval & IFC Flow",
+            title: "DEMO: example diagram",
             content: [
               "flowchart LR",
               "  A[Room Query] --> B[Epoch & Barrier Check]",
@@ -260,17 +266,17 @@ export const planner: FauxResponseFactory = (context) => {
               "  C --> D[DLP & Taint Gate]",
               "  D --> E[Split-Pane Artifact Drawer]",
             ].join("\n"),
-            summary: "Generated Conclave deal architecture flow",
+            summary: "Example diagram made by the offline demo",
           }),
         );
       } else if (/\b(html\s+brief|dashboard)\b/i.test(prompt) && !/\b(chart|waterfall|bar|line|donut)\b/i.test(prompt)) {
         calls.push(
           fauxToolCall("artifacts__create", {
             render_mode: "html",
-            title: "Northwind Credit Snapshot",
+            title: DEMO_LABEL,
             content:
-              "<!doctype html><html><body style='font-family:system-ui;padding:20px;color:#18181b'><h2>Northwind Credit Snapshot</h2><p>Net Leverage: <strong>4.4x</strong> &middot; Liquidity: <strong>$185M</strong></p></body></html>",
-            summary: "Generated interactive HTML credit snapshot",
+              `<!doctype html><html><body style='font-family:system-ui;padding:20px;color:#18181b'><h2>${DEMO_LABEL}</h2><p>No AI model is connected. The offline demo made this example page.</p><p>Example ratio: <strong>4.4x</strong> &middot; Example amount: <strong>$185M</strong></p></body></html>`,
+            summary: "Example page made by the offline demo",
           }),
         );
       } else {
@@ -280,8 +286,8 @@ export const planner: FauxResponseFactory = (context) => {
         const spec = isWaterfall
           ? {
               type: "waterfall",
-              title: "Northwind Leverage Bridge",
-              subtitle: "Pro-forma Debt / EBITDA (x)",
+              title: DEMO_LABEL,
+              subtitle: "Example only: Pro-forma Debt / EBITDA (x)",
               xKey: "stage",
               valueSuffix: "x",
               series: [{ key: "val", label: "Leverage" }],
@@ -295,23 +301,23 @@ export const planner: FauxResponseFactory = (context) => {
           : isDonut
             ? {
                 type: "donut",
-                title: "Credit Exposure Mix",
-                subtitle: "Commitment Share ($M)",
+                title: DEMO_LABEL,
+                subtitle: "Example only: Commitment Share ($M)",
                 xKey: "bucket",
                 valuePrefix: "$",
                 valueSuffix: "M",
                 series: [{ key: "val", label: "Exposure" }],
                 data: [
-                  { bucket: "Term Loan A", val: 42.5 },
-                  { bucket: "Revolver", val: 21.0 },
-                  { bucket: "Senior Notes", val: 36.5 },
+                  { bucket: "Example A", val: 42.5 },
+                  { bucket: "Example B", val: 21.0 },
+                  { bucket: "Example C", val: 36.5 },
                 ],
               }
             : isLine
               ? {
                   type: "line",
-                  title: "Northwind EBITDA Trend",
-                  subtitle: "Quarterly Run-Rate ($M)",
+                  title: DEMO_LABEL,
+                  subtitle: "Example only: Quarterly Run-Rate ($M)",
                   xKey: "quarter",
                   valuePrefix: "$",
                   valueSuffix: "M",
@@ -328,8 +334,8 @@ export const planner: FauxResponseFactory = (context) => {
                 }
               : {
                   type: "grouped_bar",
-                  title: "Northwind Exposure vs Stress (+200bp)",
-                  subtitle: "Facility Utilization ($M)",
+                  title: DEMO_LABEL,
+                  subtitle: "Example only: Facility Utilization ($M)",
                   xKey: "facility",
                   valuePrefix: "$",
                   valueSuffix: "M",
@@ -338,9 +344,9 @@ export const planner: FauxResponseFactory = (context) => {
                     { key: "stress", label: "Stress +200bp" },
                   ],
                   data: [
-                    { facility: "Term Loan A", current: 42.5, stress: 46.8 },
-                    { facility: "Revolver", current: 18.0, stress: 24.5 },
-                    { facility: "Bridge", current: 12.0, stress: 15.2 },
+                    { facility: "Example A", current: 42.5, stress: 46.8 },
+                    { facility: "Example B", current: 18.0, stress: 24.5 },
+                    { facility: "Example C", current: 12.0, stress: 15.2 },
                   ],
                 };
         calls.push(
@@ -348,7 +354,7 @@ export const planner: FauxResponseFactory = (context) => {
             render_mode: "chart",
             title: spec.title,
             content: JSON.stringify(spec),
-            summary: "Generated interactive financial chart",
+            summary: "Example chart made by the offline demo",
           }),
         );
       }
@@ -381,10 +387,9 @@ export const planner: FauxResponseFactory = (context) => {
             const oldNum = numMatch[numMatch.length - 1]!;
             edit = { find: oldNum, replace: targetNum };
           } else if (parsed.render_mode === "chart") {
-            const firstNum = raw.match(/\d+(?:\.\d+)?/);
-            if (firstNum) {
-              edit = { find: firstNum[0], replace: String(Number((Number(firstNum[0]) + 0.5).toFixed(2))) };
-            }
+            // Nobody named a figure, so none is changed: only the title shows that the edit worked.
+            const title = /"title"\s*:\s*"(?:[^"\\]|\\.)*/.exec(raw)?.[0];
+            if (title) edit = { find: title, replace: `${title} (demo revision)` };
           } else {
             const firstLine = raw.split("\n").find((l) => l.trim().length > 0);
             if (firstLine) {
@@ -396,7 +401,7 @@ export const planner: FauxResponseFactory = (context) => {
               [
                 fauxToolCall("artifacts__revise", {
                   artifact_id: parsed.artifact_id,
-                  summary: "Applied revision after reading current artifact content",
+                  summary: "Revised by the offline demo",
                   edits: [edit],
                 }),
               ],
@@ -416,7 +421,7 @@ export const planner: FauxResponseFactory = (context) => {
       { stopReason: "toolUse" },
     );
   }
-  return fauxAssistantMessage([fauxText(summarise(results))]);
+  return fauxAssistantMessage([fauxText(`${DEMO_NOTICE}\n\n${summarise(results)}`)]);
 };
 
 function summarise(results: Msg[]): string {

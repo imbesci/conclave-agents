@@ -63,6 +63,8 @@ export class FakeCore {
   tasks = new Map<string, Task>();
   mints: { task: string; tool: string }[] = [];
   delivered: { task: string; body: unknown }[] = [];
+  /** Answer the next calls to this path ending (e.g. "deliver") with an error status instead. */
+  failNext = new Map<string, { status: number; times: number; detail?: unknown }>();
   submitted: { task: string; result?: unknown; error?: string; usage?: Record<string, unknown> }[] = [];
   launches: { launch_id: string; task_id: string; prompt: string }[] = [];
   launchEvents: string[] = [];
@@ -204,6 +206,7 @@ export class FakeCore {
       root_task_id: id,
       scope: [...(AGENTS as any)[role].tools],
       status: "running",
+      purpose: "chat",
     };
     this.tasks.set(id, t);
     return t;
@@ -212,6 +215,11 @@ export class FakeCore {
   private async handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url!, "http://x");
     const parts = url.pathname.split("/").filter(Boolean);
+    const broken = this.failNext.get(`${req.method} ${parts.at(-1)}`);
+    if (broken && broken.times-- > 0) {
+      await body(req);
+      return send(res, broken.status, { detail: broken.detail ?? "broken for a test" });
+    }
     if (req.method === "POST" && url.pathname === "/v1/task-tokens") {
       const { task_id, tool } = await body(req);
       const t = this.tasks.get(task_id);
@@ -690,10 +698,11 @@ export class FakeCore {
   }
 }
 
+type ToolReply = { text: string; meta?: Record<string, unknown>; isError?: boolean };
 type ToolImpl = (
   args: any,
   token: { task: string; tool: string },
-) => { text: string; meta?: Record<string, unknown>; isError?: boolean };
+) => ToolReply | Promise<ToolReply>;
 
 /** An MCP server that checks our fake tokens name the exact tool, and returns Conclave metadata. */
 export class FakeMcp {
@@ -763,7 +772,7 @@ export class FakeMcp {
             };
           }
           this.calls.push({ tool: name, task, args });
-          const out = def.impl(args, { task, tool });
+          const out = await def.impl(args, { task, tool });
           return {
             content: [{ type: "text" as const, text: out.text }],
             isError: out.isError ?? false,

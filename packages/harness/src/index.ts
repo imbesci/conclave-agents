@@ -1,6 +1,7 @@
 export {
   CoreClient,
   CoreHttpError,
+  BrokerUnavailable,
   MintDenied,
   type LaunchSpec,
   type PlaybookRecord,
@@ -27,6 +28,8 @@ export {
 } from "./models.ts";
 export {
   runHarness,
+  RunInterrupted,
+  ServerUnavailable,
   type RunDeps,
   type RunInput,
   type RunOutcome,

@@ -22,6 +22,8 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 
+import type { RunOutcome } from "@conclave/harness";
+
 import type * as activities from "./activities.ts";
 
 export type TaskThinkingLevel =
@@ -80,7 +82,7 @@ const { activate } = proxyActivities<typeof activities>({
 });
 
 const { finish, triggerPlaybookRun } = proxyActivities<typeof activities>({
-  startToCloseTimeout: "1 minute",
+  startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumAttempts: 20 },
 });
 
@@ -127,6 +129,26 @@ export async function scheduledPlaybookTask(
   });
 }
 
+/**
+ * Hand the outcome to core and return how the run really ended. If the answer can't be stored, the task is ended as
+ * failed instead, so it never stays "running" and holds a place in the room's limit. If core can't be reached for that
+ * either, core's own clean-up of lost runs ends the task later. Stopping the workflow doesn't cut this short.
+ */
+async function conclude(rootTaskId: string, outcome: RunOutcome): Promise<RunOutcome> {
+  return CancellationScope.nonCancellable(async () => {
+    try {
+      await finish(rootTaskId, outcome);
+      return outcome;
+    } catch {
+      if (outcome.kind === "cancelled") return outcome;
+      const failed: RunOutcome =
+        outcome.kind === "failed" ? outcome : { kind: "failed", reason: "the answer was ready but could not be saved" };
+      await finish(rootTaskId, failed).catch(() => undefined);
+      return failed;
+    }
+  });
+}
+
 async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   const decisions: Decision[] = [];
   const pendingSteers: Steer[] = [];
@@ -156,9 +178,7 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   for (;;) {
     if (cancel) {
       state.phase = "delivering";
-      await CancellationScope.nonCancellable(() =>
-        finish(input.rootTaskId, { kind: "cancelled" }),
-      );
+      await conclude(input.rootTaskId, { kind: "cancelled" });
       state.phase = "cancelled";
       return state;
     }
@@ -166,7 +186,7 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
     const remainingMs = MAX_ACTIVE_MS - activeMsUsed;
     if (enforceBudget && remainingMs <= 0) {
       state.phase = "delivering";
-      await finish(input.rootTaskId, {
+      await conclude(input.rootTaskId, {
         kind: "failed",
         reason: "task exceeded its cumulative runtime budget",
       });
@@ -199,19 +219,19 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
         outcome = { kind: "cancelled" };
       } else {
         // Ensure task & playbook_run are never left stuck in 'running' after activity retry exhaustion (M4).
-        const reason = err instanceof Error ? err.message : String(err);
-        outcome = { kind: "failed", reason };
+        // The error itself is in the workflow's history; "Activity task failed" helps nobody in the room.
+        outcome = { kind: "failed", reason: "it kept running into a technical problem" };
       }
     } finally {
       activeMsUsed += Math.max(0, Date.now() - startedAt);
       activeScope = undefined;
     }
 
+    // Cancelled from Temporal itself rather than by our signal: an answer that arrived in the same moment isn't sent.
+    if (CancellationScope.current().consideredCancelled) cancel = true;
     if (cancel) {
       state.phase = "delivering";
-      await CancellationScope.nonCancellable(() =>
-        finish(input.rootTaskId, { kind: "cancelled" }),
-      );
+      await conclude(input.rootTaskId, { kind: "cancelled" });
       state.phase = "cancelled";
       return state;
     }
@@ -237,9 +257,9 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
       continue;
     }
     state.phase = "delivering";
-    await finish(input.rootTaskId, outcome);
-    state.phase = outcome.kind;
-    state.outcome = outcome.kind === "failed" ? outcome.reason : undefined;
+    const ended = await conclude(input.rootTaskId, outcome);
+    state.phase = ended.kind === "asleep" ? "failed" : ended.kind;
+    state.outcome = ended.kind === "failed" ? ended.reason : undefined;
     return state;
   }
 }

@@ -12,6 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import type { JsonValue } from "@earendil-works/chord/json";
+import type { Usage } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   CompactionTask,
@@ -31,8 +32,9 @@ import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
+import { summarizeHistory } from "./compaction.ts";
 import type { CoreClient } from "./core.ts";
-import { CoreHttpError, MintDenied } from "./core.ts";
+import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
 import type { McpBridge, McpTool } from "./mcp.ts";
 import type { ThinkingLevel } from "./models.ts";
 import type { ParkStore, StepStore } from "./state.ts";
@@ -180,6 +182,10 @@ type Deps = {
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
   isBackground?: boolean;
+  /** Fires when the run is being stopped or handed over, so long model calls of our own don't hold it up. */
+  stopping?: AbortSignal;
+  /** Counts model use that Pi doesn't see towards the run's usage and its token limit. */
+  recordUsage?: (key: string, usage: Usage) => Promise<void>;
 };
 
 function text(s: string) {
@@ -492,6 +498,13 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           try {
             token = await deps.core.mint(task.taskId, full);
           } catch (err) {
+            if (err instanceof BrokerUnavailable) {
+              await recordStep("failed", { error: "Could not be reached" });
+              return {
+                output: text("This tool could not be reached just now. Nothing was done. Try it again, and say so in the answer if it stays away."),
+                isError: true,
+              };
+            }
             if (!(err instanceof MintDenied)) throw err;
             span.setAttributes({
               "conclave.token": "denied",
@@ -1523,56 +1536,6 @@ function artifactTools(deps: Deps): ToolRegistration[] {
   return [readTool, createTool, reviseTool];
 }
 
-const FINANCIAL_COMPACTION_SYSTEM_PROMPT = `You are a financial context compaction assistant inside Conclave. Summarize the prior conversation turns accurately into a compact checkpoint for the next model turn.
-Do NOT continue the conversation or answer user questions. ONLY output the structured checkpoint summary.`;
-
-const FINANCIAL_COMPACTION_INSTRUCTIONS = `Create a structured institutional context checkpoint summary. Fold any earlier summary into this updated checkpoint.
-
-Use this EXACT format:
-
-## Objective & Scope
-[User request, target entities/issuers, deliverable format, and constraints]
-
-## Verified Findings & Figures
-- [Every verified numerical metric, dollar amount, bps spread, multiple, covenant threshold, date, and calculation result WITH its exact primary source citation ID (e.g. store1:..., docs:..., crm:..., room_files:..., art_..., mem_..., cell-...)]
-
-## Artifacts, Files & Deliverables
-- [Exact artifact_ids, series/version numbers, sandbox file paths in /work, and open comments]
-
-## Approvals & Pending Actions
-- [Pending, approved, or declined actions, emails, or exports; or "(none)"]
-
-## Next Steps
-1. [Exact remaining analytical, review, or formatting steps]
-
-CRITICAL RULES:
-- Preserve EVERY primary citation ID, artifact_id, memory_id, numeric figure, unit, and date verbatim. Never round or invent numbers.
-- Respect Information Flow Control: never speculate about withheld or unavailable data.`;
-
-function serializeMessagesForCompaction(messages: readonly unknown[]): string {
-  const parts: string[] = [];
-  for (const m of messages) {
-    const rec = m as { role?: string; content?: unknown; toolName?: string };
-    const role = rec.role ?? "unknown";
-    let body = "";
-    if (typeof rec.content === "string") {
-      body = rec.content;
-    } else if (Array.isArray(rec.content)) {
-      body = rec.content
-        .map((b: any) => {
-          if (b?.type === "text" && typeof b.text === "string") return b.text;
-          if (b?.type === "toolCall") return `[toolCall ${b.name}(${JSON.stringify(b.arguments ?? {}).slice(0, 400)})]`;
-          return "";
-        })
-        .filter(Boolean)
-        .join("\n");
-    }
-    if (body.length > 2400) body = `${body.slice(0, 2400)}…`;
-    if (body) parts.push(`[${role}${rec.toolName ? `:${rec.toolName}` : ""}]\n${body}`);
-  }
-  return parts.join("\n\n").slice(0, 48_000);
-}
-
 /** Runs one feature's tool the way every core-backed tool runs: task, gate, activity log, labels, stop handling. */
 function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
   return defineTool<object, JsonValue, { approvalId: string }>({
@@ -1734,43 +1697,16 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
       }
       const model = api.models.getModel(ref.provider, ref.modelId);
       if (!model) return undefined;
-      const transcript = serializeMessagesForCompaction(compaction.messages);
-      if (!transcript) return undefined;
-      const now = api.now();
-      const extra = compaction.instructions
-        ? `\n\nAdditional compaction focus: ${compaction.instructions}`
-        : "";
       try {
-        const msg = await api.models.completeSimple(
+        const summary = await summarizeHistory(compaction.messages, {
+          models: api.models,
           model,
-          {
-            messages: [
-              { role: "system", content: FINANCIAL_COMPACTION_SYSTEM_PROMPT, timestamp: now },
-              {
-                role: "user",
-                content: [
-                  {
-                    type: "text",
-                    text: `${transcript}\n\n${FINANCIAL_COMPACTION_INSTRUCTIONS}${extra}`,
-                  },
-                ],
-                timestamp: now,
-              },
-            ],
-          },
-          { maxTokens: 4096 },
-        );
-        const content = (msg as { content?: unknown }).content;
-        const summary = Array.isArray(content)
-          ? content
-              .filter((c: any) => c?.type === "text" && typeof c.text === "string")
-              .map((c: any) => c.text)
-              .join("\n")
-              .trim()
-          : "";
-        if (summary) {
-          return { kind: "summary" as const, summary };
-        }
+          now: api.now(),
+          ...(compaction.instructions ? { focus: compaction.instructions } : {}),
+          ...(deps.stopping ? { signal: deps.stopping } : {}),
+          ...(deps.recordUsage ? { onUsage: deps.recordUsage } : {}),
+        });
+        if (summary) return { kind: "summary" as const, summary };
       } catch {
         // Fall back to Pi Durable's built-in summarizer on any transient error.
       }

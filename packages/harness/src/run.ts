@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Usage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   createRegistry,
@@ -14,13 +15,14 @@ import {
   type ModelRef,
   type Storage,
   type TaskId,
+  UsageDoc,
   type UsageState,
   type Wake,
 } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { agent, serversOf, toolMatches } from "@conclave/agent-defs";
 
-import { CoreHttpError, type CoreClient, type TaskRecord } from "./core.ts";
+import { CoreHttpError, MintDenied, type CoreClient, type TaskRecord } from "./core.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -115,10 +117,34 @@ export type RunDeps = {
   heartbeat?: () => void;
   /** Fires immediately when the supervisor cancels this activation. */
   signal?: AbortSignal;
+  /**
+   * Fires when this process has to let go of the run although nobody cancelled it (the worker is shutting down). The
+   * run stops where it is, its history stays as it was, and `runHarness` throws so another worker carries on from there.
+   */
+  interrupted?: AbortSignal;
   openStorage?: (dir: string) => Promise<Storage>;
 };
 
+/** This worker let go of a run that still has to be finished elsewhere. */
+export class RunInterrupted extends Error {
+  constructor() {
+    super("this worker is stopping; another one carries on with the run");
+  }
+}
+
+/** A data server the task may use did not answer, so the run must not start without it. */
+export class ServerUnavailable extends Error {
+  readonly server: string;
+
+  constructor(server: string, cause: unknown) {
+    super(`${server} could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.server = server;
+  }
+}
+
 const PROBE: Record<string, string> = { sandbox: "sandbox.list_files" };
+/** How long a stopping worker waits for work in flight to end. */
+const CLOSE_WAIT_MS = 5_000;
 const DEFAULT_TASK_MS = 30 * 60 * 1000;
 const MAX_TASK_MS = Number(process.env.CONCLAVE_TASK_MAX_MS ?? 4 * 60 * 60 * 1000);
 
@@ -221,8 +247,10 @@ async function discover(task: TaskRecord, deps: RunDeps): Promise<McpTool[]> {
           deps.core.mint(task.task_id, probe),
         )),
       );
-    } catch {
-      // A server the task can't reach just isn't offered.
+    } catch (err) {
+      // A server the task may not use just isn't offered. One that is down for a moment is not the same: without it the
+      // agent would answer "I found nothing", so the run waits and starts again.
+      if (!(err instanceof MintDenied)) throw new ServerUnavailable(server, err);
     }
   }
   return tools.filter((t) =>
@@ -285,6 +313,10 @@ export async function runHarness(
   if (input.cancel || task.status === "cancelled" || deps.signal?.aborted) {
     return { kind: "cancelled" };
   }
+  const stopIfInterrupted = () => {
+    if (deps.interrupted?.aborted) throw new RunInterrupted();
+  };
+  stopIfInterrupted();
   const def = agent(task.agent_role);
   const tools = await discover(task, deps);
   let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
@@ -623,6 +655,8 @@ export async function runHarness(
     return { kind: "failed", reason: invalidModelReason };
   }
 
+  const stopping = new AbortController();
+  let recordUsage: (key: string, usage: Usage) => Promise<void> = async () => {};
   const conclave = conclaveExtension(tools, {
     core: deps.core,
     bridge: deps.bridge,
@@ -639,9 +673,12 @@ export async function runHarness(
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
     resultSchema,
     isBackground,
+    stopping: stopping.signal,
+    recordUsage: (key, usage) => recordUsage(key, usage),
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
+  stopIfInterrupted();
 
   const lease = await deps.leases.acquire(
     input.rootTaskId,
@@ -666,30 +703,39 @@ export async function runHarness(
   const onWake = (wake: Wake) => {
     if (!wake.active) quiet();
   };
-  const storage = fenced(
-    await (
-      deps.openStorage ??
-      ((d) => openNodeJsonlStorage(d, context, { fsync: true }))
-    )(dir),
-    lease,
-  );
-  const harness = await Harness.open(
-    storage,
-    {
-      models: activeModels.models,
-      registry,
-      onWake,
-      identity: { attribution: null },
-      telemetry: otelTelemetry(),
-      settings: { toolExecution: "parallel", retry: { maxRetries: 3 } },
-    },
-    context,
-  );
+  let harness: Harness;
+  try {
+    const storage = fenced(
+      await (
+        deps.openStorage ??
+        ((d) => openNodeJsonlStorage(d, context, { fsync: true }))
+      )(dir),
+      lease,
+    );
+    harness = await Harness.open(
+      storage,
+      {
+        models: activeModels.models,
+        registry,
+        onWake,
+        identity: { attribution: null },
+        telemetry: otelTelemetry(),
+        settings: { toolExecution: "parallel", retry: { maxRetries: 3 } },
+      },
+      context,
+    );
+  } catch (err) {
+    // Without this the timer would keep the lease alive for as long as this process runs, and no retry could get in.
+    clearInterval(renew);
+    await lease.release().catch(() => undefined);
+    throw err;
+  }
   let abortedBySignal = false;
   let abortedByBudget = false;
   let abortedByTokenBudget = false;
   let runSettled = false;
   let onAbort: (() => void) | undefined;
+  let onInterrupt: (() => void) | undefined;
   let streamFlushTimer: NodeJS.Timeout | undefined;
   let detachObserver: (() => void) | undefined;
   let detachCommitObserver: (() => void) | undefined;
@@ -760,6 +806,19 @@ export async function runHarness(
         });
       },
     });
+
+    recordUsage = async (key, usage) => {
+      await root.commit(async (tx) => {
+        const { models } = await tx.doc(UsageDoc, root.id);
+        const sum = models[key];
+        if (!sum) {
+          models[key] = JSON.parse(JSON.stringify(usage)) as (typeof models)[string];
+          return;
+        }
+        for (const k of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) sum[k] += usage[k];
+        for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) sum.cost[k] += usage.cost[k];
+      }, context);
+    };
 
     // Live token & thinking observer over Pi Durable's `pi.live` document, coalesced at ~45ms (~22fps).
     // Seed seq monotonically with wall-clock ms so resumes after sleep/approval always advance seq (M1).
@@ -927,6 +986,7 @@ export async function runHarness(
 
     onAbort = () => {
       abortedBySignal = true;
+      stopping.abort();
       void root.abort(context, { background: true }).catch(() => undefined);
     };
     deps.signal?.addEventListener("abort", onAbort, { once: true });
@@ -942,6 +1002,7 @@ export async function runHarness(
     );
     budgetTimer = setTimeout(() => {
       abortedByBudget = true;
+      stopping.abort();
       void root.abort(context, { background: true }).catch(() => undefined);
     }, budgetMs);
 
@@ -975,6 +1036,7 @@ export async function runHarness(
             }
             if (countedTokens(usage) >= tokenBudget) {
               abortedByTokenBudget = true;
+              stopping.abort();
               void root
                 .abort(context, { background: true })
                 .catch(() => undefined);
@@ -1019,6 +1081,14 @@ export async function runHarness(
     const settled = await new Promise<
       Awaited<ReturnType<typeof submission.wait>> | undefined
     >((resolve, reject) => {
+      // Never abort the conversation here: an abort is written to its history and would end the run for good.
+      // Closing the harness leaves unfinished work pending for the next worker.
+      onInterrupt = () => {
+        stopping.abort();
+        reject(new RunInterrupted());
+      };
+      deps.interrupted?.addEventListener("abort", onInterrupt, { once: true });
+      if (deps.interrupted?.aborted) onInterrupt();
       submission.wait(context).then(resolve, reject);
       quiet = () => {
         clearTimeout(quietTimer);
@@ -1140,6 +1210,7 @@ export async function runHarness(
   } finally {
     runSettled = true;
     if (onAbort) deps.signal?.removeEventListener("abort", onAbort);
+    if (onInterrupt) deps.interrupted?.removeEventListener("abort", onInterrupt);
     quiet = () => {};
     clearTimeout(quietTimer);
     clearTimeout(budgetTimer);
@@ -1149,7 +1220,18 @@ export async function runHarness(
     clearInterval(renew);
     detachCommitObserver?.();
     detachObserver?.();
-    await harness.close(context);
-    await lease.release().catch(() => undefined);
+    try {
+      const closed = harness.close(context);
+      if (deps.interrupted?.aborted) {
+        // A call that ignores its stop signal must not keep a stopping worker here until it is killed. Once the lease
+        // is released below, nothing this process still holds can be written any more.
+        closed.catch(() => undefined);
+        await Promise.race([closed, new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))]);
+      } else {
+        await closed;
+      }
+    } finally {
+      await lease.release().catch(() => undefined);
+    }
   }
 }
