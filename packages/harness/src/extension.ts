@@ -178,6 +178,7 @@ type Deps = {
   conversationHistorySummary?: string;
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
+  isBackground?: boolean;
 };
 
 function text(s: string) {
@@ -1695,7 +1696,10 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
           (!scope || patternMatchesAny(scope, full)),
       )
       .map(([, tool]) => tool);
-    if (deps.pinnedMemoriesSummary) {
+    if (
+      deps.pinnedMemoriesSummary &&
+      (!(deps.resultSchema || deps.isBackground) || !scope || patternMatchesAny(scope, "memory.read"))
+    ) {
       out.push(memRead);
     }
     if (def.delegates.length) {

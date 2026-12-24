@@ -97,6 +97,75 @@ describe("background runs", () => {
     expect(core.historyAsked).toContain(chat.task_id);
   });
 
+  it("fetches only scoped room context (no memories, skills, or unscoped files) for background runs", async () => {
+    core.memoriesAsked.length = 0;
+    core.skillsAsked.length = 0;
+    core.roomFilesAsked.length = 0;
+    core.memories = [
+      {
+        memory_id: "mem_secret_1",
+        title: "Confidential Deal Note",
+        body: "TOP_SECRET_PINNED_MEM_CONTENT",
+        created_by: "ana",
+      },
+    ];
+    core.skills = [
+      {
+        skill_id: "skl_1",
+        slug: "credit-check",
+        scope: "global",
+        kind: "skill",
+        name: "Credit Check",
+        description: "Checklist",
+        instructions: "Check covenants",
+        preferred_role: "lead",
+        tags: [],
+      },
+    ];
+    core.roomFiles = [{ artifact_id: "art_1", name: "deal.pdf", kind: "pdf" }];
+
+    try {
+      // Extractor-style background task scoped only to room_files.*
+      const bg = background();
+      bg.purpose = "grid.row";
+      bg.scope = ["room_files.search", "room_files.read"];
+      const d1 = deps();
+      d1.models.faux!.setResponses([
+        fauxAssistantMessage([fauxToolCall("submit_result", { value: 4.5 })], { stopReason: "toolUse" }),
+      ]);
+      expect(await run(d1, bg.task_id)).toMatchObject({ kind: "done", result: { value: 4.5 } });
+      expect(core.memoriesAsked).not.toContain(bg.task_id);
+      expect(core.skillsAsked).not.toContain(bg.task_id);
+      expect(core.roomFilesAsked).toContain(bg.task_id);
+
+      // Verifier-style background task with empty scope fetches none of memories/skills/room-files
+      const bgEmpty = background();
+      bgEmpty.purpose = "verification";
+      bgEmpty.scope = [];
+      const d2 = deps();
+      d2.models.faux!.setResponses([
+        fauxAssistantMessage([fauxToolCall("submit_result", { value: 1 })], { stopReason: "toolUse" }),
+      ]);
+      expect(await run(d2, bgEmpty.task_id)).toMatchObject({ kind: "done", result: { value: 1 } });
+      expect(core.memoriesAsked).not.toContain(bgEmpty.task_id);
+      expect(core.skillsAsked).not.toContain(bgEmpty.task_id);
+      expect(core.roomFilesAsked).not.toContain(bgEmpty.task_id);
+
+      // Chat run still fetches memories, skills, and room files
+      const chat = core.root("researcher");
+      const d3 = deps();
+      d3.models.faux!.setResponses([fauxAssistantMessage([fauxText("Done")])]);
+      expect(await run(d3, chat.task_id)).toMatchObject({ kind: "done" });
+      expect(core.memoriesAsked).toContain(chat.task_id);
+      expect(core.skillsAsked).toContain(chat.task_id);
+      expect(core.roomFilesAsked).toContain(chat.task_id);
+    } finally {
+      core.memories = [];
+      core.skills = [];
+      core.roomFiles = [];
+    }
+  });
+
   it("the offline planner can fill any schema a feature asks for", () => {
     expect(
       sampleFor({
