@@ -2,6 +2,7 @@
  * One activation of a task's harness: open its storage under a lease, deliver any approval decisions and steers,
  * run until the answer settles or every live task is asleep (or cancelled), then close.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -45,6 +46,31 @@ import {
 } from "./state.ts";
 import { otelTelemetry } from "./telemetry.ts";
 
+export type TaskUsageSummary = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  /** Tokens that count towards the division's limit: input, output and cache writes, not cached re-reads. */
+  counted_tokens: number;
+  cost_usd: number;
+  latency_ms: number;
+  models: Record<
+    string,
+    {
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens: number;
+      cache_write_tokens: number;
+      total_tokens: number;
+      cost_usd: number;
+    }
+  >;
+  token_budget?: number;
+  budget_exceeded?: boolean;
+};
+
 export type RunInput = {
   rootTaskId: string;
   prompt: string;
@@ -52,15 +78,20 @@ export type RunInput = {
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
   decisions?: { approvalId: string; piTaskId: string; status: string }[];
-  steers?: { steerId: string; author: string; text: string }[];
+  steers?: {
+    steerId: string;
+    author: string;
+    text: string;
+    mode?: "steer" | "follow_up";
+  }[];
   cancel?: boolean;
   budgetMs?: number;
 };
 
 export type RunOutcome =
-  | { kind: "done"; text: string; artifacts: string[] }
-  | { kind: "failed"; reason: string }
-  | { kind: "cancelled" }
+  | { kind: "done"; text: string; artifacts: string[]; usage?: TaskUsageSummary }
+  | { kind: "failed"; reason: string; usage?: TaskUsageSummary }
+  | { kind: "cancelled"; usage?: TaskUsageSummary }
   | { kind: "asleep"; wakeAt?: number; pendingApprovals: number };
 
 export type RunDeps = {
@@ -80,7 +111,87 @@ export type RunDeps = {
 };
 
 const PROBE: Record<string, string> = { sandbox: "sandbox.list_files" };
-const MAX_TASK_MS = Number(process.env.CONCLAVE_TASK_MAX_MS ?? 30 * 60 * 1000);
+const DEFAULT_TASK_MS = 30 * 60 * 1000;
+const MAX_TASK_MS = Number(process.env.CONCLAVE_TASK_MAX_MS ?? 4 * 60 * 60 * 1000);
+
+function summarizeUsage(
+  usage: UsageState | undefined,
+  startedAtMs: number,
+  tokenBudget?: number | null,
+  budgetExceeded?: boolean,
+): TaskUsageSummary {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+  const models: TaskUsageSummary["models"] = {};
+  for (const [k, u] of Object.entries(usage?.models ?? {})) {
+    const rec = u as {
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      totalTokens?: number;
+      cost?: { total?: number };
+    };
+    const inp = Number(rec.input ?? 0) || 0;
+    const out = Number(rec.output ?? 0) || 0;
+    const cr = Number(rec.cacheRead ?? 0) || 0;
+    const cw = Number(rec.cacheWrite ?? 0) || 0;
+    const tot = Number(rec.totalTokens ?? inp + out + cr + cw) || 0;
+    const c = Number(rec.cost?.total ?? 0) || 0;
+    inputTokens += inp;
+    outputTokens += out;
+    cacheReadTokens += cr;
+    cacheWriteTokens += cw;
+    totalTokens += tot;
+    costUsd += c;
+    models[k] = {
+      input_tokens: inp,
+      output_tokens: out,
+      cache_read_tokens: cr,
+      cache_write_tokens: cw,
+      total_tokens: tot,
+      cost_usd: Number(c.toFixed(6)),
+    };
+  }
+  return {
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cache_read_tokens: cacheReadTokens,
+    cache_write_tokens: cacheWriteTokens,
+    total_tokens: totalTokens,
+    counted_tokens: usage ? countedTokens(usage) : 0,
+    cost_usd: Number(costUsd.toFixed(6)),
+    latency_ms: Math.max(0, Date.now() - startedAtMs),
+    models,
+    ...(tokenBudget ? { token_budget: tokenBudget } : {}),
+    ...(budgetExceeded ? { budget_exceeded: true } : {}),
+  };
+}
+
+/** Extract any persisted OpenRouter model IDs from an existing Pi Durable JSONL journal so approval resumes never fail after config changes. */
+function persistedOpenRouterModels(dir: string): string[] {
+  const mainFile = join(dir, "main.jsonl");
+  if (!existsSync(mainFile)) return [];
+  try {
+    const raw = readFileSync(mainFile, "utf8");
+    const found = new Set<string>();
+    const rx = /"provider"\s*:\s*"openrouter"\s*,\s*"modelId"\s*:\s*"([^"]+)"/g;
+    for (const m of raw.matchAll(rx)) {
+      if (m[1]) found.add(m[1]);
+    }
+    const rxRev = /"modelId"\s*:\s*"([^"]+)"\s*,\s*"provider"\s*:\s*"openrouter"/g;
+    for (const m of raw.matchAll(rxRev)) {
+      if (m[1]) found.add(m[1]);
+    }
+    return [...found];
+  } catch {
+    return [];
+  }
+}
 
 /** Tool declarations for every server the root role or its delegates may use, within the root task's scope. */
 async function discover(task: TaskRecord, deps: RunDeps): Promise<McpTool[]> {
@@ -142,6 +253,7 @@ export async function runHarness(
   input: RunInput,
   deps: RunDeps,
 ): Promise<RunOutcome> {
+  const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
   const task = await deps.core.getTask(input.rootTaskId);
   if (input.cancel || task.status === "cancelled" || deps.signal?.aborted) {
@@ -345,7 +457,24 @@ export async function runHarness(
     await activeModels.setOpenRouterKey?.(undefined);
   }
 
-  if (effectiveProvider === "openrouter") {
+  const dir = join(deps.harnessDir, input.rootTaskId);
+  const persistedOR = persistedOpenRouterModels(dir);
+  const isResume =
+    Boolean(input.decisions?.length) ||
+    existsSync(join(dir, "main.jsonl"));
+
+  // Re-register any custom OpenRouter model IDs persisted in the journal before opening the Harness so
+  // approval resumes NEVER fail with `no_model` even if platform_config changed mid-sleep!
+  for (const mid of persistedOR) {
+    activeModels.ensureOpenRouterModel?.(mid, true);
+  }
+  if (isResume && input.modelId?.trim() && isOpenRouterModelId(input.modelId.trim())) {
+    activeModels.ensureOpenRouterModel?.(input.modelId.trim(), true);
+  }
+
+  // Only fail on missing OpenRouter API key if this is a fresh OpenRouter run OR a resume whose journal uses OpenRouter.
+  const resumeUsesOpenRouter = !isResume || persistedOR.length > 0;
+  if (effectiveProvider === "openrouter" && resumeUsesOpenRouter) {
     const envKey = process.env.OPENROUTER_API_KEY?.trim() || "";
     if (!resolvedOpenRouterKey && !envKey) {
       return {
@@ -446,9 +575,12 @@ export async function runHarness(
     return clampThinkingLevel(modelObj, requestedThinking) as ThinkingLevel;
   };
   const precheckedRootModel = resolveModelForRole(def.role);
-  if (invalidModelReason) {
+  // On approval resume, the conversation keeps its persisted model from activation #1; only fail
+  // invalidModelReason when starting a brand-new run (not when an admin switched providers mid-wait).
+  if (invalidModelReason && !isResume) {
     return { kind: "failed", reason: invalidModelReason };
   }
+
   const conclave = conclaveExtension(tools, {
     core: deps.core,
     bridge: deps.bridge,
@@ -489,7 +621,6 @@ export async function runHarness(
   const onWake = (wake: Wake) => {
     if (!wake.active) quiet();
   };
-  const dir = join(deps.harnessDir, input.rootTaskId);
   const storage = fenced(
     await (
       deps.openStorage ??
@@ -517,6 +648,10 @@ export async function runHarness(
   let streamFlushTimer: NodeJS.Timeout | undefined;
   let detachObserver: (() => void) | undefined;
   let detachCommitObserver: (() => void) | undefined;
+  const captureUsage = async (exceeded = false): Promise<TaskUsageSummary> => {
+    const raw = await harness.usage(context).catch(() => undefined);
+    return summarizeUsage(raw, activationStartedAt, tokenBudget, exceeded);
+  };
   try {
     // Check durable cumulative usage on re-activation before delivering signals or starting model work.
     if (tokenBudget !== null) {
@@ -541,7 +676,11 @@ export async function runHarness(
         // A failed usage read must not crash the run or produce an unhandled rejection.
       }
       if (priorSpent) {
-        return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+        return {
+          kind: "failed",
+          reason: tokenBudgetReason(tokenBudget),
+          usage: await captureUsage(true),
+        };
       }
     }
     for (const d of input.decisions ?? []) {
@@ -559,7 +698,7 @@ export async function runHarness(
       agent: {
         model: rootModel,
         ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
-        tools: conclave.toolsFor(def.role),
+        tools: conclave.toolsFor(def.role, task.scope),
         instructions: def.instructions,
         maxTurns: def.maxTurns,
       },
@@ -690,18 +829,22 @@ export async function runHarness(
       context,
     );
 
-    // Apply steers passed in on activation plus any newly queued steers persisted while running.
+    // Apply steers / follow-ups passed in on activation plus any newly queued messages persisted while running.
     const applySteer = async (s: {
       steerId: string;
       author: string;
       text: string;
+      mode?: "steer" | "follow_up";
     }) => {
+      const mode: "steer" | "follow_up" =
+        s.mode === "follow_up" ? "follow_up" : "steer";
+      const prefix = mode === "follow_up" ? "Follow-up" : "Steer";
       try {
         await root.submit(
           {
             type: "input",
-            content: `[Steer from ${s.author}]: ${s.text}`,
-            whenBusy: "steer",
+            content: `[${prefix} from ${s.author}]: ${s.text}`,
+            whenBusy: mode === "follow_up" ? "followUp" : "steer",
             requestId: `steer:${s.steerId}`,
           },
           context,
@@ -713,6 +856,7 @@ export async function runHarness(
           steer_id: s.steerId,
           author: s.author,
           text: s.text,
+          mode,
           applied: true,
         });
       } catch {
@@ -740,7 +884,7 @@ export async function runHarness(
     const cfgMaxMs =
       rtCfg?.max_task_runtime_seconds && rtCfg.max_task_runtime_seconds >= 30
         ? rtCfg.max_task_runtime_seconds * 1000
-        : MAX_TASK_MS;
+        : DEFAULT_TASK_MS;
     const effectiveMaxMs = Math.min(MAX_TASK_MS, cfgMaxMs);
     const budgetMs = Math.max(
       1_000,
@@ -842,10 +986,14 @@ export async function runHarness(
     tokenBudgetTimer = undefined;
 
     if (abortedBySignal || deps.signal?.aborted) {
-      return { kind: "cancelled" };
+      return { kind: "cancelled", usage: await captureUsage(false) };
     }
     if (abortedByBudget) {
-      return { kind: "failed", reason: "task exceeded its wall-clock budget" };
+      return {
+        kind: "failed",
+        reason: "task exceeded its wall-clock budget",
+        usage: await captureUsage(false),
+      };
     }
     if (settled?.status === "done" && settled.type === "input") {
       // If the task was cancelled or revoked mid-turn (e.g. MintDenied terminate), never return "done".
@@ -853,7 +1001,7 @@ export async function runHarness(
         .getTask(input.rootTaskId)
         .catch(() => undefined);
       if (latest && latest.status === "cancelled") {
-        return { kind: "cancelled" };
+        return { kind: "cancelled", usage: await captureUsage(false) };
       }
       const entry = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
@@ -878,10 +1026,15 @@ export async function runHarness(
         kind: "done",
         text: finalText,
         artifacts: [...(seen?.artifacts ?? [])],
+        usage: await captureUsage(false),
       };
     }
     if (abortedByTokenBudget && tokenBudget !== null) {
-      return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+      return {
+        kind: "failed",
+        reason: tokenBudgetReason(tokenBudget),
+        usage: await captureUsage(true),
+      };
     }
     if (!settled) {
       if (tokenBudget !== null) {
@@ -891,15 +1044,25 @@ export async function runHarness(
             await root
               .abort(context, { background: true })
               .catch(() => undefined);
-            return { kind: "failed", reason: tokenBudgetReason(tokenBudget) };
+            return {
+              kind: "failed",
+              reason: tokenBudgetReason(tokenBudget),
+              usage: await captureUsage(true),
+            };
           }
         } catch {
           // A failed usage read must not crash the run or produce an unhandled rejection.
         }
       }
-      const parks = (await harness.inspect(context)).tasks.filter(
-        (t) => t.state.kind === "sleeping",
-      ).length;
+      const inspected = await harness.inspect(context);
+      const parks = inspected.tasks.filter((t) => {
+        if (t.state.kind !== "sleeping") return false;
+        const sigs = (t.state as { signals?: readonly { name?: string }[] }).signals;
+        if (Array.isArray(sigs) && sigs.length > 0) {
+          return sigs.some((s) => s?.name === ApprovalDecided.name);
+        }
+        return true;
+      }).length;
       // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
       clearTimeout(streamFlushTimer);
       enqueueStream({ kind: "clear" });
@@ -913,6 +1076,7 @@ export async function runHarness(
     return {
       kind: "failed",
       reason: (settled as { reason?: string }).reason ?? settled.status,
+      usage: await captureUsage(false),
     };
   } finally {
     runSettled = true;

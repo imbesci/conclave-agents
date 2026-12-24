@@ -267,8 +267,12 @@ export class CoreClient {
   setStatus(
     taskId: string,
     status: "done" | "cancelled" | "failed",
+    usage?: Record<string, unknown>,
   ): Promise<unknown> {
-    return this.ok("POST", `/v1/tasks/${taskId}/status`, { status });
+    return this.ok("POST", `/v1/tasks/${taskId}/status`, {
+      status,
+      ...(usage ? { usage } : {}),
+    });
   }
 
   deliver(
@@ -276,11 +280,13 @@ export class CoreClient {
     body: Record<string, unknown>,
     author: string,
     failed = false,
+    usage?: Record<string, unknown>,
   ): Promise<{ delivered_to: string; space_id: string; message_id: string }> {
     return this.ok("POST", `/v1/tasks/${taskId}/deliver`, {
       body,
       author,
       ...(failed ? { failed: true } : {}),
+      ...(usage ? { usage } : {}),
     });
   }
 
@@ -309,6 +315,7 @@ export class CoreClient {
       steer_id?: string;
       author?: string;
       applied?: boolean;
+      mode?: "steer" | "follow_up";
     },
   ): Promise<void> {
     try {

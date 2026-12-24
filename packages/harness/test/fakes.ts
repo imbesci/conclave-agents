@@ -60,7 +60,15 @@ export class FakeCore {
   tasks = new Map<string, Task>();
   mints: { task: string; tool: string }[] = [];
   delivered: { task: string; body: unknown }[] = [];
+  deliveredMeta: { task: string; author?: string; usage?: Record<string, unknown> }[] = [];
   approvals = new Map<string, string>();
+  roomFiles: {
+    artifact_id: string;
+    name: string;
+    kind: string;
+    page_count?: number;
+    size_bytes?: number;
+  }[] = [];
   toolGates = new Map<
     string,
     {
@@ -280,11 +288,24 @@ export class FakeCore {
     ) {
       const b = await body(req);
       this.delivered.push({ task: parts[2]!, body: b.body });
+      this.deliveredMeta.push({
+        task: parts[2]!,
+        author: b.author,
+        usage: b.usage,
+      });
       return send(res, 200, {
         delivered_to: "space",
         space_id: "room",
         message_id: `msg_${this.delivered.length}`,
       });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "files" &&
+      parts.length === 4
+    ) {
+      return send(res, 200, this.roomFiles);
     }
     if (
       req.method === "GET" &&

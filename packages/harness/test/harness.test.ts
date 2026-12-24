@@ -134,11 +134,14 @@ describe("runHarness", () => {
       { rootTaskId: task.task_id, prompt: "Northwind?", workflowId: "wf-1" },
       d,
     );
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       kind: "done",
       text: "Northwind exposure (exp-northwind)",
       artifacts: [],
     });
+    expect(out.kind === "done" && out.usage && out.usage.latency_ms >= 0).toBe(
+      true,
+    );
     expect(core.mints).toContainEqual({
       task: task.task_id,
       tool: "store1.search",
@@ -1353,6 +1356,121 @@ describe("runHarness", () => {
       else process.env.OPENROUTER_BASE_URL = prevBase;
       mockOr.close();
     }
+  });
+
+  it("upgrades reviewer/analyst/researcher tool definitions and filters built-in tools by task.scope", async () => {
+    const { AGENTS } = await import("@conclave/agent-defs");
+    expect(AGENTS.reviewer.tools).toEqual(
+      expect.arrayContaining([
+        "room_files.search",
+        "room_files.read",
+        "artifacts.read",
+        "store1.aggregate",
+        "skills.load",
+      ]),
+    );
+    expect(AGENTS.analyst.tools).toEqual(
+      expect.arrayContaining(["room_files.search", "room_files.read", "skills.load"]),
+    );
+    expect(AGENTS.researcher.tools).toContain("store1.aggregate");
+
+    // Scope filtering: if a task's scope strips artifacts.* and skills.load, the agent cannot invoke artifacts__create.
+    const d = deps();
+    const task = core.root("analyst");
+    task.scope = ["store1.search"]; // explicitly narrowed scope excluding artifacts.* and skills.*
+    d.models.faux!.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("artifacts__create", {
+            title: "Forbidden Chart",
+            render_mode: "chart",
+            content: "{}",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Tool unavailable as expected.")]),
+    ]);
+    const beforeArtifacts = core.artifacts.size;
+    const out = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Make chart", workflowId: "wf-scope-filter" },
+      d,
+    );
+    expect(out).toMatchObject({ kind: "done", text: "Tool unavailable as expected." });
+    expect(core.artifacts.size).toBe(beforeArtifacts);
+  });
+
+  it("enforces division token_budget_per_task and supports follow_up steer mode", async () => {
+    {
+      const d = deps();
+      const bigUsageMsg = fauxAssistantMessage(
+        [fauxToolCall("store1__search", { query: "Northwind" })],
+        { stopReason: "toolUse" },
+      );
+      bigUsageMsg.usage = {
+        input: 40,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 60,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+      };
+      d.models.faux!.setResponses([
+        bigUsageMsg,
+        fauxAssistantMessage([fauxText("Should be aborted by budget.")]),
+      ]);
+      const task = core.root("researcher", "div-budget-test");
+      task.token_budget = 5;
+      const out = await runHarness(
+        { rootTaskId: task.task_id, prompt: "Heavy run", workflowId: "wf-budget" },
+        d,
+      );
+      expect(out.kind).toBe("failed");
+      if (out.kind === "failed") {
+        expect(out.reason.toLowerCase()).toContain("limit of 5 tokens per task");
+        expect(out.usage?.counted_tokens).toBeGreaterThanOrEqual(5);
+        expect(out.usage?.budget_exceeded).toBe(true);
+        expect(out.usage?.token_budget).toBe(5);
+      }
+    }
+
+    // Verify follow_up steer mode queues cleanly and applies after turn completes.
+    const d2 = deps();
+    d2.models.faux!.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("store1__search", { query: "Northwind" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Initial answer.")]),
+      fauxAssistantMessage([fauxText("Followed up as requested.")]),
+    ]);
+    const task2 = core.root("researcher");
+    await d2.state.addSteer({
+      steerId: "st_fu_1",
+      rootTaskId: task2.task_id,
+      author: "ana",
+      text: "Now add a 1-line summary",
+      mode: "follow_up",
+    });
+    const out2 = await runHarness(
+      {
+        rootTaskId: task2.task_id,
+        prompt: "Check Northwind",
+        workflowId: "wf-followup",
+        steers: [
+          {
+            steerId: "st_fu_1",
+            author: "ana",
+            text: "Now add a 1-line summary",
+            mode: "follow_up",
+          },
+        ],
+      },
+      d2,
+    );
+    expect(out2.kind).toBe("done");
+    const recordedSteers = await d2.state.listSteers(task2.task_id);
+    expect(recordedSteers.some((s) => s.steerId === "st_fu_1" && s.applied)).toBe(true);
   });
 });
 

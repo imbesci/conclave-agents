@@ -24,7 +24,13 @@ export {
   type ModelsCatalog,
   type ThinkingLevel,
 } from "./models.ts";
-export { runHarness, type RunDeps, type RunInput, type RunOutcome } from "./run.ts";
+export {
+  runHarness,
+  type RunDeps,
+  type RunInput,
+  type RunOutcome,
+  type TaskUsageSummary,
+} from "./run.ts";
 export {
   fenced,
   LeaseHeld,

@@ -135,7 +135,7 @@ describe("division token budget enforcement", () => {
       },
       d,
     );
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       kind: "failed",
       reason: "it reached this division's limit of 1,000 tokens per task",
     });
@@ -185,7 +185,7 @@ describe("division token budget enforcement", () => {
       },
       d,
     );
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       kind: "failed",
       reason: "it reached this division's limit of 1,500 tokens per task",
     });
@@ -221,7 +221,7 @@ describe("division token budget enforcement", () => {
       },
       d,
     );
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       kind: "done",
       text: "Done within non-cacheRead budget.",
       artifacts: [],
@@ -277,7 +277,7 @@ describe("division token budget enforcement", () => {
         },
         d,
       );
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         kind: "done",
         text: "Completed without limit.",
         artifacts: [],
@@ -373,7 +373,7 @@ describe("division token budget enforcement", () => {
       },
       d2,
     );
-    expect(second).toEqual({
+    expect(second).toMatchObject({
       kind: "failed",
       reason: "it reached this division's limit of 500 tokens per task",
     });
@@ -412,7 +412,7 @@ describe("division token budget enforcement", () => {
         },
         d,
       );
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         kind: "done",
         text: "Still finished cleanly.",
         artifacts: [],

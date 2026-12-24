@@ -284,6 +284,15 @@ export function createApi(deps: Deps) {
         const author = String(b.author ?? "").trim();
         if (!text || !author)
           return send(res, 400, { detail: "author and text are required" });
+        const rawMode = String(b.mode ?? "steer").trim();
+        if (rawMode !== "steer" && rawMode !== "follow_up") {
+          return send(res, 400, { detail: "mode must be 'steer' or 'follow_up'" });
+        }
+        const mode: "steer" | "follow_up" = rawMode;
+        const currentTask = await deps.core.getTask(taskId).catch(() => undefined);
+        if (currentTask && currentTask.status !== "running") {
+          return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
+        }
         const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
         const record = deps.steers
           ? await deps.steers.addSteer({
@@ -291,18 +300,20 @@ export function createApi(deps: Deps) {
               rootTaskId: taskId,
               author,
               text,
+              mode,
             })
-          : { steerId, rootTaskId: taskId, author, text, applied: false };
+          : { steerId, rootTaskId: taskId, author, text, mode, applied: false };
         void deps.core
           .pushStream(taskId, {
             kind: "steer",
             steer_id: record.steerId,
             author: record.author,
             text: record.text,
+            mode,
             applied: false,
           })
           .catch(() => undefined);
-        await steer(deps.temporal, taskId, { steerId, author, text }).catch(
+        await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(
           () => undefined,
         );
         return send(res, 202, { steered: true, steer: record });

@@ -13,12 +13,15 @@
 import { createHash } from "node:crypto";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
+  AgentDoc,
+  CompactionTask,
   configure,
   defineDoc,
   defineExtension,
   defineSignal,
   defineTool,
   type Extension,
+  hook,
   type ModelRef,
   section,
   SubmissionSettled,
@@ -556,7 +559,7 @@ function assistantText(message: unknown): string {
 function delegateTool(
   roles: readonly string[],
   deps: Deps,
-  toolsFor: (role: string) => ToolRegistration[],
+  toolsFor: (role: string, scope?: readonly string[]) => ToolRegistration[],
 ): ToolRegistration {
   const params = obj({
     role: oneOf(roles as [string, ...string[]]),
@@ -680,11 +683,17 @@ function delegateTool(
       await recordStep("running");
       const def = agent(args.role);
       let childTaskId = await api.memo<string>("conclave.delegate.task", context);
+      let childScope = await api.memo<string[]>("conclave.delegate.scope", context);
       if (!childTaskId) {
         const child = await deps.core.createChildTask(parent.taskId, args.role);
         childTaskId = await api.memo(
           "conclave.delegate.task",
           child.task_id,
+          context,
+        );
+        childScope = await api.memo(
+          "conclave.delegate.scope",
+          child.scope,
           context,
         );
       }
@@ -710,7 +719,7 @@ function delegateTool(
         await configure(tx, created.id, {
           ...(childModel ? { model: childModel } : {}),
           ...(childThinking ? { thinkingLevel: childThinking } : {}),
-          tools: toolsFor(args.role),
+          tools: toolsFor(args.role, childScope),
           instructions: def.instructions,
           maxTurns: def.maxTurns,
         });
@@ -746,7 +755,7 @@ function delegateTool(
 
 export type ConclaveExtension = {
   extension: Extension;
-  toolsFor(role: string): ToolRegistration[];
+  toolsFor(role: string, scope?: readonly string[]): ToolRegistration[];
 };
 
 async function checkCoreToolGate(
@@ -1459,6 +1468,56 @@ function artifactTools(deps: Deps): ToolRegistration[] {
   return [readTool, createTool, reviseTool];
 }
 
+const FINANCIAL_COMPACTION_SYSTEM_PROMPT = `You are a financial context compaction assistant inside Conclave. Summarize the prior conversation turns accurately into a compact checkpoint for the next model turn.
+Do NOT continue the conversation or answer user questions. ONLY output the structured checkpoint summary.`;
+
+const FINANCIAL_COMPACTION_INSTRUCTIONS = `Create a structured institutional context checkpoint summary. Fold any earlier summary into this updated checkpoint.
+
+Use this EXACT format:
+
+## Objective & Scope
+[User request, target entities/issuers, deliverable format, and constraints]
+
+## Verified Findings & Figures
+- [Every verified numerical metric, dollar amount, bps spread, multiple, covenant threshold, date, and calculation result WITH its exact primary source citation ID (e.g. store1:..., docs:..., crm:..., room_files:..., art_..., mem_..., cell-...)]
+
+## Artifacts, Files & Deliverables
+- [Exact artifact_ids, series/version numbers, sandbox file paths in /work, and open comments]
+
+## Approvals & Pending Actions
+- [Pending, approved, or declined actions, emails, or exports; or "(none)"]
+
+## Next Steps
+1. [Exact remaining analytical, review, or formatting steps]
+
+CRITICAL RULES:
+- Preserve EVERY primary citation ID, artifact_id, memory_id, numeric figure, unit, and date verbatim. Never round or invent numbers.
+- Respect Information Flow Control: never speculate about withheld or unavailable data.`;
+
+function serializeMessagesForCompaction(messages: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const m of messages) {
+    const rec = m as { role?: string; content?: unknown; toolName?: string };
+    const role = rec.role ?? "unknown";
+    let body = "";
+    if (typeof rec.content === "string") {
+      body = rec.content;
+    } else if (Array.isArray(rec.content)) {
+      body = rec.content
+        .map((b: any) => {
+          if (b?.type === "text" && typeof b.text === "string") return b.text;
+          if (b?.type === "toolCall") return `[toolCall ${b.name}(${JSON.stringify(b.arguments ?? {}).slice(0, 400)})]`;
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n");
+    }
+    if (body.length > 2400) body = `${body.slice(0, 2400)}…`;
+    if (body) parts.push(`[${role}${rec.toolName ? `:${rec.toolName}` : ""}]\n${body}`);
+  }
+  return parts.join("\n\n").slice(0, 48_000);
+}
+
 /** Build the extension from the tools the MCP servers declared. */
 export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtension {
   const byName = new Map<string, ToolRegistration>();
@@ -1476,20 +1535,51 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   const memRead = memoryTools(deps);
   const delegates = new Map<string, ToolRegistration>();
 
-  const toolsFor = (role: string): ToolRegistration[] => {
+  const patternMatchesAny = (
+    patterns: readonly string[],
+    fullTool: string,
+  ): boolean => patterns.some((p) => toolMatches(p, fullTool));
+
+  const roleHasScopeOverlap = (
+    targetRole: string,
+    scope: readonly string[],
+  ): boolean => {
+    const targetDef = agent(targetRole);
+    return targetDef.tools.some((t) =>
+      scope.some(
+        (p) =>
+          toolMatches(p, t) ||
+          (t.endsWith(".*") && toolMatches(t, p)),
+      ),
+    );
+  };
+
+  const toolsFor = (
+    role: string,
+    scope?: readonly string[],
+  ): ToolRegistration[] => {
     const def: AgentDefinition = agent(role);
     const exposed = def.directTools ?? def.tools;
     const out = [...byName.entries()]
-      .filter(([full]) => exposed.some((p) => toolMatches(p, full)))
+      .filter(
+        ([full]) =>
+          patternMatchesAny(exposed, full) &&
+          (!scope || patternMatchesAny(scope, full)),
+      )
       .map(([, tool]) => tool);
     if (deps.pinnedMemoriesSummary) {
       out.push(memRead);
     }
     if (def.delegates.length) {
-      const key = def.delegates.join(",");
-      if (!delegates.has(key))
-        delegates.set(key, delegateTool(def.delegates, deps, toolsFor));
-      out.push(delegates.get(key)!);
+      const allowedDelegates = scope
+        ? def.delegates.filter((r) => roleHasScopeOverlap(r, scope))
+        : [...def.delegates];
+      if (allowedDelegates.length) {
+        const key = allowedDelegates.join(",");
+        if (!delegates.has(key))
+          delegates.set(key, delegateTool(allowedDelegates, deps, toolsFor));
+        out.push(delegates.get(key)!);
+      }
     }
     return out;
   };
@@ -1500,9 +1590,63 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     for (const t of toolsFor(role)) all.set(t.name, t);
   all.set(memRead.name, memRead);
 
+  const compactionHook = hook(CompactionTask, {
+    async beforeCompact(compaction, api, context) {
+      const agentState = await api.snapshot(AgentDoc, api.conversationId, context);
+      const ref = agentState?.model;
+      if (!ref || ref.provider === "conclave-scripted" || ref.provider === "faux") {
+        return undefined;
+      }
+      const model = api.models.getModel(ref.provider, ref.modelId);
+      if (!model) return undefined;
+      const transcript = serializeMessagesForCompaction(compaction.messages);
+      if (!transcript) return undefined;
+      const now = api.now();
+      const extra = compaction.instructions
+        ? `\n\nAdditional compaction focus: ${compaction.instructions}`
+        : "";
+      try {
+        const msg = await api.models.completeSimple(
+          model,
+          {
+            messages: [
+              { role: "system", content: FINANCIAL_COMPACTION_SYSTEM_PROMPT, timestamp: now },
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: `${transcript}\n\n${FINANCIAL_COMPACTION_INSTRUCTIONS}${extra}`,
+                  },
+                ],
+                timestamp: now,
+              },
+            ],
+          },
+          { maxTokens: 4096 },
+        );
+        const content = (msg as { content?: unknown }).content;
+        const summary = Array.isArray(content)
+          ? content
+              .filter((c: any) => c?.type === "text" && typeof c.text === "string")
+              .map((c: any) => c.text)
+              .join("\n")
+              .trim()
+          : "";
+        if (summary) {
+          return { kind: "summary" as const, summary };
+        }
+      } catch {
+        // Fall back to Pi Durable's built-in summarizer on any transient error.
+      }
+      return undefined;
+    },
+  });
+
   const extension = defineExtension({
     name: "conclave",
     tools: [...all.values()],
+    hooks: [compactionHook],
     sections: [
       section("conclave-context", async (input, context) => {
         const task = await input.read.snapshot(
@@ -1514,12 +1658,12 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         const parts: string[] = [
           `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`,
         ];
-        const def = agent(task.role);
-        const exposed = def.directTools ?? def.tools;
-        const canUseRoomFiles = exposed.some(
-          (p) => toolMatches(p, "room_files.search") || toolMatches(p, "room_files.read"),
-        );
-        const canUseSkills = exposed.some((p) => toolMatches(p, "skills.load"));
+        const enabledNames = new Set(input.agent.tools.map((t) => t.name));
+        const canUseRoomFiles =
+          enabledNames.has("room_files__search") ||
+          enabledNames.has("room_files__read") ||
+          task.role === "analyst";
+        const canUseSkills = enabledNames.has("skills__load");
         const untrustedBlocks: string[] = [];
         if (task.taskId === task.rootTaskId && deps.conversationHistorySummary) {
           untrustedBlocks.push(deps.conversationHistorySummary);

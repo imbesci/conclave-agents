@@ -372,4 +372,54 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     });
     expect(paused?.paused).toBe(true);
   }, 60_000);
+
+  it("stamps actual agent role on delivery and handles native Temporal cancellation while asleep", async () => {
+    // 1. Specialist root role (`analyst`) stamps `agent:analyst` instead of hardcoded `agent:lead`, and sends usage.
+    models.faux!.setResponses([
+      fauxAssistantMessage([fauxText("Analyst delivered cleanly.")]),
+    ]);
+    const analystTask = core.root("analyst");
+    const wfAnalyst = await startTask(
+      client,
+      analystTask.task_id,
+      "Run quick analyst check",
+    );
+    const resAnalyst = await client.workflow.getHandle(wfAnalyst).result();
+    expect(resAnalyst.phase).toBe("done");
+    const meta = core.deliveredMeta.find((d) => d.task === analystTask.task_id);
+    expect(meta?.author).toBe("agent:analyst");
+    expect(meta?.usage).toBeTruthy();
+
+    // 2. Native Temporal handle.cancel() while asleep on approval marks task cancelled in core (never stuck running).
+    approved = false;
+    models.faux!.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("actions__email_send", {
+            to: ["ben"],
+            subject: "cancel-sleep",
+            body: "body",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+    ]);
+    const sleepTask = core.root("lead");
+    const wfSleep = await startTask(
+      client,
+      sleepTask.task_id,
+      "Sleep then native cancel",
+    );
+    let stSleep = await state(client, sleepTask.task_id);
+    for (let i = 0; i < 100 && stSleep.phase !== "asleep"; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      stSleep = await state(client, sleepTask.task_id);
+    }
+    expect(stSleep.phase).toBe("asleep");
+
+    await client.workflow.getHandle(wfSleep).cancel();
+    const resCancel = await client.workflow.getHandle(wfSleep).result();
+    expect(resCancel.phase).toBe("cancelled");
+    expect(core.tasks.get(sleepTask.task_id)?.status).toBe("cancelled");
+  }, 60_000);
 });

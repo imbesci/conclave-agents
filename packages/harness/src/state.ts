@@ -58,9 +58,11 @@ create table if not exists task_steer (
   root_task_id text not null,
   author       text not null,
   text         text not null,
+  mode         text not null default 'steer',
   applied      boolean not null default false,
   created_at   timestamptz not null default now()
 );
+alter table task_steer add column if not exists mode text not null default 'steer';
 create index if not exists task_steer_root_idx on task_steer (root_task_id, created_at);
 `;
 
@@ -84,6 +86,7 @@ export type TaskSteer = {
   rootTaskId: string;
   author: string;
   text: string;
+  mode?: "steer" | "follow_up";
   applied: boolean;
   createdAt?: string;
 };
@@ -309,12 +312,14 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
   }
 
   async addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer> {
+    const mode = steer.mode === "follow_up" ? "follow_up" : "steer";
     const { rows } = await this.pool.query(
-      "insert into task_steer (steer_id, root_task_id, author, text) values ($1, $2, $3, $4) returning created_at",
-      [steer.steerId, steer.rootTaskId, steer.author, steer.text],
+      "insert into task_steer (steer_id, root_task_id, author, text, mode) values ($1, $2, $3, $4, $5) returning created_at",
+      [steer.steerId, steer.rootTaskId, steer.author, steer.text, mode],
     );
     return {
       ...steer,
+      mode,
       applied: false,
       createdAt: rows[0].created_at instanceof Date ? rows[0].created_at.toISOString() : String(rows[0].created_at),
     };
@@ -322,7 +327,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 
   async pendingSteers(rootTaskId: string): Promise<TaskSteer[]> {
     const { rows } = await this.pool.query(
-      "select steer_id, root_task_id, author, text, applied, created_at from task_steer where root_task_id = $1 and not applied order by created_at",
+      "select steer_id, root_task_id, author, text, mode, applied, created_at from task_steer where root_task_id = $1 and not applied order by created_at",
       [rootTaskId],
     );
     return rows.map((r) => ({
@@ -330,6 +335,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       rootTaskId: r.root_task_id,
       author: r.author,
       text: r.text,
+      mode: r.mode === "follow_up" ? "follow_up" : "steer",
       applied: false,
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     }));
@@ -341,7 +347,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 
   async listSteers(rootTaskId: string): Promise<TaskSteer[]> {
     const { rows } = await this.pool.query(
-      "select steer_id, root_task_id, author, text, applied, created_at from task_steer where root_task_id = $1 order by created_at",
+      "select steer_id, root_task_id, author, text, mode, applied, created_at from task_steer where root_task_id = $1 order by created_at",
       [rootTaskId],
     );
     return rows.map((r) => ({
@@ -349,6 +355,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       rootTaskId: r.root_task_id,
       author: r.author,
       text: r.text,
+      mode: r.mode === "follow_up" ? "follow_up" : "steer",
       applied: Boolean(r.applied),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     }));
@@ -420,7 +427,12 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
   }
 
   async addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer> {
-    const full: TaskSteer = { ...steer, applied: false, createdAt: new Date().toISOString() };
+    const full: TaskSteer = {
+      ...steer,
+      mode: steer.mode === "follow_up" ? "follow_up" : "steer",
+      applied: false,
+      createdAt: new Date().toISOString(),
+    };
     this.steers.set(steer.steerId, full);
     return full;
   }

@@ -47,7 +47,12 @@ export type ScheduledPlaybookInput = {
   input?: string;
 };
 export type Decision = { approvalId: string; piTaskId: string; status: string };
-export type Steer = { steerId: string; author: string; text: string };
+export type Steer = {
+  steerId: string;
+  author: string;
+  text: string;
+  mode?: "steer" | "follow_up";
+};
 export type TaskState = {
   phase: "running" | "asleep" | "delivering" | "done" | "failed" | "cancelled";
   activations: number;
@@ -81,8 +86,8 @@ const { finish, triggerPlaybookRun } = proxyActivities<typeof activities>({
 
 /** The longest the workflow sleeps without checking in, even when Pi reports no deadline. */
 const MAX_SLEEP_MS = 24 * 60 * 60 * 1000;
-/** Cumulative active runtime budget across wakes (does not reset on approval wakes). */
-const MAX_ACTIVE_MS = 30 * 60 * 1000;
+/** Cumulative active runtime safety ceiling across wakes (actual task cap comes from platform_config.max_task_runtime_seconds). */
+const MAX_ACTIVE_MS = 4 * 60 * 60 * 1000;
 
 export async function agentTask(input: TaskInput): Promise<TaskState> {
   return runTaskLoop(input);
@@ -217,10 +222,18 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
       const timeout = outcome.wakeAt
         ? Math.max(0, outcome.wakeAt - Date.now())
         : MAX_SLEEP_MS;
-      await condition(
-        () => decisions.length > 0 || pendingSteers.length > 0 || cancel,
-        timeout,
-      );
+      try {
+        await condition(
+          () => decisions.length > 0 || pendingSteers.length > 0 || cancel,
+          timeout,
+        );
+      } catch (err) {
+        if (isCancellation(err)) {
+          cancel = true;
+        } else {
+          throw err;
+        }
+      }
       continue;
     }
     state.phase = "delivering";

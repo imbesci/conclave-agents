@@ -59,8 +59,9 @@ export async function activate(input: RunInput): Promise<RunOutcome> {
 /** Post the result to the space (core runs the flow check), or record why there is none. Never delivers cancelled work. */
 export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<void> {
   const { core } = need();
+  const usage = "usage" in outcome ? outcome.usage : undefined;
   if (outcome.kind === "cancelled") {
-    await core.setStatus(rootTaskId, "cancelled").catch(() => undefined);
+    await core.setStatus(rootTaskId, "cancelled", usage).catch(() => undefined);
     return;
   }
   const current = await core.getTask(rootTaskId).catch(() => undefined);
@@ -68,13 +69,26 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     // Task was cancelled or revoked while finishing; discard its output without delivering.
     return;
   }
+  const author = `agent:${current?.agent_role || "lead"}`;
   if (outcome.kind === "done") {
-    await core.deliver(rootTaskId, { text: outcome.text, artifacts: outcome.artifacts }, "agent:lead");
+    await core.deliver(
+      rootTaskId,
+      { text: outcome.text, artifacts: outcome.artifacts },
+      author,
+      false,
+      usage,
+    );
   } else if (outcome.kind === "failed") {
     // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
     await core
-      .deliver(rootTaskId, { text: `I couldn't finish this: ${outcome.reason}.` }, "agent:lead", true)
+      .deliver(
+        rootTaskId,
+        { text: `I couldn't finish this: ${outcome.reason}.` },
+        author,
+        true,
+        usage,
+      )
       .catch(() => undefined);
-    await core.setStatus(rootTaskId, "failed").catch(() => undefined);
+    await core.setStatus(rootTaskId, "failed", usage).catch(() => undefined);
   }
 }
