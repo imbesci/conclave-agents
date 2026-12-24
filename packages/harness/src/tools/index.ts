@@ -9,6 +9,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import type { CoreClient } from "../core.ts";
+import { monitorTools } from "./monitors.ts";
 
 export type FeatureTool = {
   /** `server.name`, e.g. `monitors.create`. The model sees `monitors__create`. */
@@ -33,4 +34,4 @@ export type FeatureTool = {
   }>;
 };
 
-export const FEATURE_TOOLS: FeatureTool[] = [];
+export const FEATURE_TOOLS: FeatureTool[] = [...monitorTools];
