@@ -96,6 +96,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "store1.search",
   "store1.get",
   "store1.aggregate",
+  "store1.query",
   "docs.search",
   "docs.read",
   "room_files.search",
@@ -126,6 +127,8 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "sandbox.release",
   "artifacts.create",
   "artifacts.revise",
+  "scenarios.create",
+  "scenarios.update",
 ]);
 
 /** Tools whose MCP server enforces a content-bound declarative approval gate directly (e.g. hashing file bytes). */
@@ -294,6 +297,7 @@ function stepLabel(full: string): string {
     "store1.search": "Search warehouse records",
     "store1.get": "Read warehouse record",
     "store1.aggregate": "Aggregate warehouse records",
+    "store1.query": "Query warehouse records",
     "store1.export": "Export records for sandbox",
     "docs.search": "Search research documents",
     "docs.read": "Read research document",

@@ -150,6 +150,21 @@ export class FakeCore {
       schedule_enabled: boolean;
     }
   >();
+  scenarios = new Map<
+    string,
+    {
+      scenario_id: string;
+      artifact_id: string;
+      series_id: string;
+      version: number;
+      title: string;
+      url: string;
+      document: Record<string, unknown>;
+      results: { name: string; label: string; value: number; text: string; tone: string }[];
+      label_ids: number[];
+    }
+  >();
+  scenarioErrorOnce: { status: number; detail: unknown } | null = null;
   url = "";
   private server = createServer((req, res) => void this.handle(req, res));
   private n = 0;
@@ -480,6 +495,75 @@ export class FakeCore {
     if (
       req.method === "POST" &&
       parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts.length === 4
+    ) {
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") {
+        return send(res, 409, { detail: "task is no longer active" });
+      }
+      if (this.scenarioErrorOnce) {
+        const err = this.scenarioErrorOnce;
+        this.scenarioErrorOnce = null;
+        return send(res, err.status, { detail: err.detail });
+      }
+      const b = await body(req);
+      const id = `art_sc_${++this.n}`;
+      const doc = (b?.document ?? {}) as Record<string, unknown>;
+      const title = String(doc.title ?? "Calculator");
+      const rec = {
+        scenario_id: id,
+        artifact_id: id,
+        series_id: id,
+        version: 1,
+        title,
+        url: `/scenarios/${id}`,
+        document: doc,
+        results: [{ name: "cover", label: "Interest cover", value: 3.5, text: "3.50x", tone: "good" }],
+        label_ids: [11],
+      };
+      this.scenarios.set(id, rec);
+      return send(res, 201, rec);
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts.length === 5
+    ) {
+      const rec = this.scenarios.get(parts[4]!);
+      if (!rec) return send(res, 404, { detail: "calculator not found" });
+      return send(res, 200, rec);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts[5] === "update"
+    ) {
+      const prev = this.scenarios.get(parts[4]!);
+      if (!prev) return send(res, 404, { detail: "calculator not found" });
+      const b = await body(req);
+      const id = `art_sc_${++this.n}`;
+      const nextDoc = (b?.document ?? { ...prev.document, ...(b?.title ? { title: b.title } : {}) }) as Record<
+        string,
+        unknown
+      >;
+      const rec = {
+        ...prev,
+        scenario_id: id,
+        artifact_id: id,
+        version: prev.version + 1,
+        title: String(nextDoc.title ?? prev.title),
+        url: `/scenarios/${id}`,
+        document: nextDoc,
+      };
+      this.scenarios.set(id, rec);
+      return send(res, 201, rec);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
       parts[3] === "status"
     ) {
       const { status } = await body(req);
@@ -499,6 +583,21 @@ type ToolImpl = (
 
 /** An MCP server that checks our fake tokens name the exact tool, and returns Conclave metadata. */
 export class FakeMcp {
+  scenarios = new Map<
+    string,
+    {
+      scenario_id: string;
+      artifact_id: string;
+      series_id: string;
+      version: number;
+      title: string;
+      url: string;
+      document: Record<string, unknown>;
+      results: { name: string; label: string; value: number; text: string; tone: string }[];
+      label_ids: number[];
+    }
+  >();
+  scenarioErrorOnce: { status: number; detail: unknown } | null = null;
   url = "";
   calls: { tool: string; task: string; args: unknown }[] = [];
   readonly name: string;
