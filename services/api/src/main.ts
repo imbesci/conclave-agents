@@ -227,6 +227,7 @@ export function createApi(deps: Deps) {
           Array.isArray(b.source_artifact_ids)
             ? b.source_artifact_ids.filter((x: unknown): x is string => typeof x === "string")
             : undefined,
+          b.check_answer === true,
         );
         let workflowId: string;
         try {
