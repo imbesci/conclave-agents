@@ -127,6 +127,7 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "sandbox.office_mutate",
   "sandbox.render_deliverable",
   "sandbox.release",
+  "sandbox.reset",
   "artifacts.create",
   "artifacts.revise",
   "scenarios.create",

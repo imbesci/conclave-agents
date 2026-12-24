@@ -7,6 +7,7 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { AGENTS } from "@conclave/agent-defs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -258,6 +259,7 @@ describe("runHarness", () => {
     expect(isReplaySafe("sandbox.office_create")).toBe(false);
     expect(isReplaySafe("sandbox.office_mutate")).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable")).toBe(false);
+    expect(isReplaySafe("sandbox.reset")).toBe(false);
     expect(isReplaySafe("actions.email_send")).toBe(false);
     // Even if misconfigured in dynamic runtimeConfig, actions.* and mutating sandbox tools stay unsafe.
     const badExtra = new Set([
@@ -267,6 +269,7 @@ describe("runHarness", () => {
       "sandbox.office_create",
       "sandbox.office_mutate",
       "sandbox.render_deliverable",
+      "sandbox.reset",
       "custom.read",
     ]);
     expect(isReplaySafe("actions.email_send", badExtra)).toBe(false);
@@ -275,7 +278,15 @@ describe("runHarness", () => {
     expect(isReplaySafe("sandbox.office_create", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.office_mutate", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable", badExtra)).toBe(false);
+    expect(isReplaySafe("sandbox.reset", badExtra)).toBe(false);
     expect(isReplaySafe("custom.read", badExtra)).toBe(true);
+  });
+
+  it("documents persistent Python, PDF/finance libraries, and reset on analyst role", () => {
+    expect(AGENTS.analyst.version).toBeGreaterThanOrEqual(6);
+    for (const token of ["persists", "pypdf", "pdfplumber", "reportlab", "scipy", "statsmodels", "numpy_financial", "QuantLib", "sandbox reset"]) {
+      expect(AGENTS.analyst.instructions).toContain(token);
+    }
   });
 
   it("aborts immediately when the cancellation signal fires", async () => {
