@@ -91,6 +91,25 @@ export type CoreOptions = {
   service?: string;
 };
 
+export type RuntimeConnectorConfig = {
+  server_id: string;
+  display_name: string;
+  url: string;
+  description?: string;
+  instructions?: string;
+  access_mode?: "read_only" | "read_write";
+  auth_type?: "broker_jwt" | "bearer_secret" | "none";
+  enabled: boolean;
+  rollout_scope?: "global" | "divisions" | "spaces";
+  allowed_divisions?: string[];
+  allowed_spaces?: string[];
+  replay_safe_tools?: string[];
+  timeout_seconds?: number;
+  has_secret?: boolean;
+  catalog_version?: number;
+  catalog_tools?: { name: string; description?: string; inputSchema?: Record<string, unknown> }[];
+};
+
 function serviceHeaders(service: string): Record<string, string> {
   const token =
     process.env.CONCLAVE_SERVICE_AUTH === "k8s"
@@ -239,7 +258,7 @@ export class CoreClient {
     };
   }
 
-  /** Live runtime configuration snapshot (dynamic replay-safe tools, model routing, system prompts, limits). */
+  /** Live runtime configuration snapshot (dynamic replay-safe tools, connectors, model routing, system prompts, limits). */
   async runtimeConfig(): Promise<
     | {
         model_provider?: string;
@@ -249,6 +268,7 @@ export class CoreClient {
         max_task_runtime_seconds?: number;
         replay_safe_tools?: string[];
         system_prompts?: Record<string, string>;
+        connectors?: RuntimeConnectorConfig[];
       }
     | undefined
   > {
@@ -260,6 +280,7 @@ export class CoreClient {
       max_task_runtime_seconds?: number;
       replay_safe_tools?: string[];
       system_prompts?: Record<string, string>;
+      connectors?: RuntimeConnectorConfig[];
     }>("GET", `${this.sessionUrl}/v1/config/runtime`);
     return status === 200 ? data : undefined;
   }
@@ -271,6 +292,16 @@ export class CoreClient {
     return this.ok(
       "GET",
       `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+    );
+  }
+
+  /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route). */
+  async getInternalConnectorSecret(
+    serverId: string,
+  ): Promise<{ configured: boolean; token: string }> {
+    return this.ok(
+      "GET",
+      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}`,
     );
   }
 

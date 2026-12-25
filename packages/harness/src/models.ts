@@ -151,6 +151,7 @@ export const planner: FauxResponseFactory = (context) => {
   const prompt = attachedMatch ? rawPrompt.slice(0, attachedMatch.index).trim() : rawPrompt;
   const attachedArtId = /artifact_id=(art_[a-z0-9_-]+)/i.exec(attachedMatch?.[0] ?? "")?.[1];
   const results = messages.slice(lastUser + 1).filter((m) => m.role === "toolResult");
+  const nonSearchResults = results.filter((r) => r.toolName !== "tool_search");
   const used = new Set(results.map((r) => r.toolName));
   const words = keywords(prompt);
 
@@ -163,26 +164,60 @@ export const planner: FauxResponseFactory = (context) => {
   }
 
   const reviseMatch = /\b(?:revise|update|fix|edit)\s+(?:artifact\s+)?(art_[a-z0-9_-]+)\b/i.exec(prompt);
-  if (results.length === 0) {
+  const skillMatch = /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(prompt);
+  const skillSlug = (skillMatch?.[1] ?? skillMatch?.[2])?.toLowerCase();
+  const cleanGreetingPrompt = prompt
+    .trim()
+    .replace(/^@(?:lead|assistant|conclave)\b[\s,:]*/i, "")
+    .trim();
+  const isGreeting =
+    !attachedMatch &&
+    !skillSlug &&
+    !reviseMatch &&
+    /^(hi(?:\s+there)?|hello(?:\s+there)?|hey(?:\s+there)?|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|ping|test)[!?. ]*$/i.test(
+      cleanGreetingPrompt,
+    );
+
+  // When progressive tool_search is enabled, discover needed deferred tools on Turn 1 before calling them.
+  if (results.length === 0 && !isGreeting && tools.has("tool_search")) {
+    const queries: string[] = [];
+    if (reviseMatch) {
+      if (!tools.has("artifacts__read")) queries.push("artifacts read revise");
+    } else {
+      if (!tools.has("store1__search")) queries.push("store1 docs crm search");
+      if (
+        /\b(docx|word\s+(?:doc|document|memo|report|deliverable)|xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i.test(
+          prompt,
+        ) &&
+        !tools.has("sandbox__render_deliverable")
+      ) {
+        queries.push("sandbox render deliverable office");
+      }
+      if (
+        /\b(chart|waterfall|graph|plot|dashboard|visual|mermaid|diagram|html\s+brief)\b/i.test(prompt) &&
+        !tools.has("artifacts__create")
+      ) {
+        queries.push("artifacts create chart diagram");
+      }
+      if (/\bemail\s+[a-z][a-z0-9_-]*/i.test(prompt) && !tools.has("actions__email_send")) {
+        queries.push("actions email send");
+      }
+    }
+    if (queries.length > 0) {
+      return fauxAssistantMessage(
+        queries.map((query) => fauxToolCall("tool_search", { query, limit: 8 })),
+        { stopReason: "toolUse" },
+      );
+    }
+  }
+
+  if (nonSearchResults.length === 0) {
     const calls = [];
-    const skillMatch = /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(prompt);
-    const skillSlug = (skillMatch?.[1] ?? skillMatch?.[2])?.toLowerCase();
     if (skillSlug && tools.has("skills__load")) {
       calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
     }
     // Respond conversationally to simple greetings/small-talk without firing firm search tools.
-    const cleanGreetingPrompt = prompt
-      .trim()
-      .replace(/^@(?:lead|assistant|conclave)\b[\s,:]*/i, "")
-      .trim();
-    if (
-      !attachedMatch &&
-      !skillSlug &&
-      !reviseMatch &&
-      /^(hi(?:\s+there)?|hello(?:\s+there)?|hey(?:\s+there)?|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|ping|test)[!?. ]*$/i.test(
-        cleanGreetingPrompt,
-      )
-    ) {
+    if (isGreeting) {
       return fauxAssistantMessage([
         fauxText(
           "Hi! I'm Conclave's offline demo assistant. Ask me about firm exposures, research docs, uploaded files, or charts — or activate OpenRouter / Amazon Bedrock in Admin → Platform for live LLM conversations.",
@@ -413,11 +448,11 @@ export const planner: FauxResponseFactory = (context) => {
   const email = /\bemail\s+([a-z][a-z0-9_-]*)/i.exec(prompt);
   if (email && tools.has("actions__email_send") && !used.has("actions__email_send")) {
     return fauxAssistantMessage(
-      [fauxToolCall("actions__email_send", { to: [email[1]!.toLowerCase()], subject: "Conclave summary", body: summarise(results) })],
+      [fauxToolCall("actions__email_send", { to: [email[1]!.toLowerCase()], subject: "Conclave summary", body: summarise(nonSearchResults) })],
       { stopReason: "toolUse" },
     );
   }
-  return fauxAssistantMessage([fauxText(`${DEMO_NOTICE}\n\n${summarise(results)}`)]);
+  return fauxAssistantMessage([fauxText(`${DEMO_NOTICE}\n\n${summarise(nonSearchResults)}`)]);
 };
 
 function summarise(results: Msg[]): string {

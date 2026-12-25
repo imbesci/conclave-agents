@@ -99,6 +99,7 @@ export class FakeCore {
   statuses: { task: string; status: string }[] = [];
   runtimeConfigOverride: Record<string, unknown> = {};
   providerSecrets = new Map<string, string>();
+  connectorSecrets = new Map<string, string>();
   memories: {
     memory_id: string;
     title: string;
@@ -274,6 +275,15 @@ export class FakeCore {
     ) {
       const key = this.providerSecrets.get(parts[3]!);
       return send(res, 200, { configured: Boolean(key), api_key: key ?? "" });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "internal" &&
+      parts[2] === "connector-secrets" &&
+      parts.length === 4
+    ) {
+      const tok = this.connectorSecrets.get(parts[3]!);
+      return send(res, 200, { configured: Boolean(tok), token: tok ?? "" });
     }
     if (
       req.method === "GET" &&

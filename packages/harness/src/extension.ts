@@ -33,9 +33,9 @@ import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
 import { summarizeHistory } from "./compaction.ts";
-import type { CoreClient } from "./core.ts";
+import type { CoreClient, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
-import type { McpBridge, McpTool } from "./mcp.ts";
+import type { DynamicServerConfig, McpBridge, McpTool } from "./mcp.ts";
 import type { ThinkingLevel } from "./models.ts";
 import type { ParkStore, StepStore } from "./state.ts";
 import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
@@ -160,6 +160,29 @@ export function isReplaySafe(
 export const piToolName = (server: string, tool: string) =>
   `${server}__${tool}`;
 
+/** Small core toolset offered eagerly on interactive lead runs; everything else loads on demand via `tool_search`. */
+export const EAGER_LEAD_TOOLS = new Set([
+  "tool_search",
+  "skills__load",
+  "room_files__search",
+  "room_files__read",
+  "sandbox__python",
+  "memory__read",
+]);
+
+const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
+  store1: "Firm warehouse positions, exposures, aggregates, and historical queries",
+  docs: "Research documents, memos, and library exports",
+  crm: "Client notes and relationship records",
+  sandbox: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
+  artifacts: "Interactive charts, Mermaid diagrams, HTML briefs, and versioned memos",
+  scenarios: "Interactive financial calculators and live-formula Excel exports",
+  monitors: "Automated figure monitors and breach watchlists",
+  grids: "Data room review grids across uploaded files",
+  actions: "Outbound actions such as sending email (requires approval)",
+  delegate: "Delegate focused research or claim verification to specialist roles",
+};
+
 type Deps = {
   core: CoreClient;
   bridge: McpBridge;
@@ -175,6 +198,12 @@ type Deps = {
     model: ModelRef,
   ) => ThinkingLevel | undefined;
   extraReplaySafe?: ReadonlySet<string>;
+  /** Dynamic MCP server overrides resolved from core's connector_config (URL, auth, timeout). */
+  dynamicServers?: ReadonlyMap<string, DynamicServerConfig>;
+  /** Connector metadata (description, instructions, access_mode) for the tool directory. */
+  connectorMeta?: ReadonlyMap<string, RuntimeConnectorConfig>;
+  /** When true, tools outside EAGER_LEAD_TOOLS are registered with `deferred: true` for progressive `tool_search`. */
+  deferTools?: boolean;
   roomFilesSummary?: string;
   pinnedMemoriesSummary?: string;
   skillsSummary?: string;
@@ -354,12 +383,15 @@ function stepLabel(full: string): string {
 
 function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
   const full = `${t.server}.${t.name}`;
+  const name = piToolName(t.server, t.name);
   const replaySafe = isReplaySafe(full, deps.extraReplaySafe);
+  const deferred = Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name));
   return defineTool<object, JsonValue, { approvalId: string }>({
-    name: piToolName(t.server, t.name),
+    name,
     description: t.description || full,
     parameters: t.inputSchema,
     replay: replaySafe ? "safe" : "unsafe",
+    ...(deferred ? { deferred: true } : {}),
     execute: async (args, api, context) => {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId)
@@ -529,6 +561,8 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             t.name,
             args as Record<string, unknown>,
             token,
+            undefined,
+            deps.dynamicServers?.get(t.server),
           );
           const meta = result.conclave;
           span.setAttributes({
@@ -619,6 +653,7 @@ function delegateTool(
       roles.map((r) => `${r}: ${agent(r).description}`).join(" "),
     parameters: params,
     replay: "safe",
+    ...(deps.deferTools ? { deferred: true } : {}),
     execute: async (args, api, context) => {
       const parent = await api.snapshot(ConclaveTask, api.conversationId, context);
       const stepId = `${parent?.rootTaskId || parent?.taskId || "root"}:delegate:${String(api.taskId)}`;
@@ -762,10 +797,13 @@ function delegateTool(
         const childInstructions = (
           deps.instructionsForRole ? deps.instructionsForRole(args.role) : def.instructions
         ).trim();
+        const childTools = toolsFor(args.role, childScope);
         await configure(tx, created.id, {
           ...(childModel ? { model: childModel } : {}),
           ...(childThinking ? { thinkingLevel: childThinking } : {}),
-          tools: toolsFor(args.role, childScope),
+          tools: childTools,
+          // Child specialist runs have narrow fixed toolsets; offer them eagerly even when root defers tools.
+          ...(deps.deferTools ? { modelTools: childTools } : {}),
           ...(childInstructions ? { instructions: childInstructions } : {}),
           maxTurns: def.maxTurns,
         });
@@ -1544,11 +1582,14 @@ function artifactTools(deps: Deps): ToolRegistration[] {
 
 /** Runs one feature's tool the way every core-backed tool runs: task, gate, activity log, labels, stop handling. */
 function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
+  const name = piToolName(...(spec.name.split(".") as [string, string]));
+  const deferred = Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name));
   return defineTool<object, JsonValue, { approvalId: string }>({
-    name: piToolName(...(spec.name.split(".") as [string, string])),
+    name,
     description: spec.description,
     parameters: spec.parameters as McpTool["inputSchema"],
     replay: spec.replay,
+    ...(deferred ? { deferred: true } : {}),
     execute: async (rawArgs, api, context) => {
       const args = rawArgs as Record<string, unknown>;
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
@@ -1627,12 +1668,15 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   const [skLoad] = skillTools(deps);
   if (skLoad) byName.set("skills.load", skLoad);
   const [artRead, artCreate, artRevise] = artifactTools(deps);
-  if (artRead) byName.set("artifacts.read", artRead);
-  if (artCreate) byName.set("artifacts.create", artCreate);
-  if (artRevise) byName.set("artifacts.revise", artRevise);
+  const maybeDefer = (t: ToolRegistration): ToolRegistration =>
+    deps.deferTools && !EAGER_LEAD_TOOLS.has(t.name) ? { ...t, deferred: true } : t;
+  if (artRead) byName.set("artifacts.read", maybeDefer(artRead));
+  if (artCreate) byName.set("artifacts.create", maybeDefer(artCreate));
+  if (artRevise) byName.set("artifacts.revise", maybeDefer(artRevise));
   for (const spec of deps.featureTools ?? FEATURE_TOOLS) byName.set(spec.name, featureTool(spec, deps));
   const memRead = memoryTools(deps);
   const delegates = new Map<string, ToolRegistration>();
+  const dynamicServerIds = new Set(deps.dynamicServers?.keys() ?? []);
 
   const patternMatchesAny = (
     patterns: readonly string[],
@@ -1660,11 +1704,13 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     const def: AgentDefinition = agent(role);
     const exposed = def.directTools ?? def.tools;
     const out = [...byName.entries()]
-      .filter(
-        ([full]) =>
-          patternMatchesAny(exposed, full) &&
-          (!scope || patternMatchesAny(scope, full)),
-      )
+      .filter(([full]) => {
+        const srv = full.split(".")[0]!;
+        const roleAllows =
+          patternMatchesAny(exposed, full) ||
+          (role === "lead" && dynamicServerIds.has(srv));
+        return roleAllows && (!scope || patternMatchesAny(scope, full));
+      })
       .map(([, tool]) => tool);
     if (
       deps.pinnedMemoriesSummary &&
@@ -1688,6 +1734,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
 
   // Register every possible tool with the extension up front; each conversation enables only its role's.
   const all = new Map<string, ToolRegistration>();
+  for (const t of byName.values()) all.set(t.name, t);
   for (const role of Object.keys(AGENTS))
     for (const t of toolsFor(role)) all.set(t.name, t);
   all.set(memRead.name, memRead);
@@ -1745,7 +1792,32 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
             `These data services could not be reached right now and their tools are unavailable: ${deps.unavailableServers.join(", ")}. Tell the user clearly if their question needs them instead of guessing.`,
           );
         }
-        const enabledNames = new Set(input.agent.tools.map((t) => t.name));
+        // When progressive tool discovery is active, provide a compact 1-line-per-domain directory of permitted
+        // deferred tools so the model knows what domains exist to search via `tool_search`.
+        const deferredDomains = new Map<string, number>();
+        for (const dt of input.agent.deferred ?? []) {
+          const dom = dt.name.includes("__") ? dt.name.split("__", 1)[0]! : dt.name;
+          deferredDomains.set(dom, (deferredDomains.get(dom) ?? 0) + 1);
+        }
+        if (deferredDomains.size > 0) {
+          const lines: string[] = [
+            "<available_tools>",
+            "Additional permitted tools are available on demand via `tool_search` (search by keyword or domain name to load their schemas):",
+          ];
+          for (const [dom, count] of [...deferredDomains.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+            const meta = deps.connectorMeta?.get(dom);
+            const desc = (meta?.description || BUILTIN_DOMAIN_HINTS[dom] || meta?.display_name || dom).trim();
+            const modeTag = meta?.access_mode === "read_write" ? " [read/write, approval-gated]" : "";
+            const instr = meta?.instructions?.trim() ? ` Guidance: ${meta.instructions.trim()}` : "";
+            lines.push(`- ${dom} (${count} tool${count === 1 ? "" : "s"})${modeTag}: ${desc}.${instr}`);
+          }
+          lines.push("</available_tools>");
+          parts.push(lines.join("\n"));
+        }
+        const enabledNames = new Set([
+          ...input.agent.tools.map((t) => t.name),
+          ...(input.agent.deferred ?? []).map((t) => t.name),
+        ]);
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||
           enabledNames.has("room_files__read") ||

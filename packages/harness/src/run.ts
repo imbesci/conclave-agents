@@ -19,10 +19,17 @@ import {
   type UsageState,
   type Wake,
 } from "@earendil-works/pi-durable";
+import { createToolSearchExtension, createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { agent, serversOf, toolMatches } from "@conclave/agent-defs";
 
-import { CoreHttpError, MintDenied, type CoreClient, type TaskRecord } from "./core.ts";
+import {
+  CoreHttpError,
+  MintDenied,
+  type CoreClient,
+  type RuntimeConnectorConfig,
+  type TaskRecord,
+} from "./core.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -30,7 +37,7 @@ import {
   ConclaveTask,
   conclaveExtension,
 } from "./extension.ts";
-import type { McpBridge, McpTool } from "./mcp.ts";
+import type { DynamicServerConfig, McpBridge, McpTool } from "./mcp.ts";
 import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
@@ -124,6 +131,8 @@ export type RunDeps = {
   interrupted?: AbortSignal;
   /** Final retry after waiting for unreachable servers: interactive runs start without them and say so. */
   allowPartialServers?: boolean;
+  /** Tool discovery mode for interactive lead runs: 'deferred' uses `tool_search`, 'eager' exposes all tools upfront. */
+  toolDiscovery?: "deferred" | "eager";
   openStorage?: (dir: string) => Promise<Storage>;
 };
 
@@ -229,16 +238,22 @@ function persistedOpenRouterModels(dir: string): string[] {
   }
 }
 
-/** Tool declarations for every server the root role or its delegates may use, within the root task's scope. */
+/** Tool declarations for every server (built-in or dynamic connector) permitted in the root task's scope. */
 async function discover(
   task: TaskRecord,
   deps: RunDeps,
   isBackground: boolean,
+  dynamicServers: ReadonlyMap<string, DynamicServerConfig>,
+  disabledServers: ReadonlySet<string>,
 ): Promise<{ tools: McpTool[]; unavailable: string[] }> {
   const root = agent(task.agent_role);
   const roles = [root, ...root.delegates.map(agent)];
-  const servers = [...new Set(roles.flatMap(serversOf))].filter(
-    (s) => deps.bridge.servers[s],
+  const scopeServers = task.scope
+    .map((p) => p.split(".")[0]!)
+    .filter((s) => Boolean(s));
+  const candidateServers = [...new Set([...roles.flatMap(serversOf), ...scopeServers])];
+  const servers = candidateServers.filter(
+    (s) => !disabledServers.has(s) && (dynamicServers.has(s) || Boolean(deps.bridge.servers[s])),
   );
   const tools: McpTool[] = [];
   const unavailable: string[] = [];
@@ -248,17 +263,22 @@ async function discover(
     const probe = pattern.endsWith(".*")
       ? (PROBE[server] ?? `${server}.list`)
       : pattern;
+    const override = dynamicServers.get(server);
     let mintFailed = false;
     try {
       tools.push(
-        ...(await deps.bridge.list(server, async () => {
-          try {
-            return await deps.core.mint(task.task_id, probe);
-          } catch (err) {
-            mintFailed = true;
-            throw err;
-          }
-        })),
+        ...(await deps.bridge.list(
+          server,
+          async () => {
+            try {
+              return await deps.core.mint(task.task_id, probe);
+            } catch (err) {
+              mintFailed = true;
+              throw err;
+            }
+          },
+          override,
+        )),
       );
     } catch (err) {
       // A server the task may not use just isn't offered. One that is down for a moment is not the same: without it the
@@ -339,7 +359,6 @@ export async function runHarness(
   };
   stopIfInterrupted();
   const def = agent(task.agent_role);
-  const { tools, unavailable: unavailableServers } = await discover(task, deps, isBackground);
   let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
   try {
     rtCfg = await deps.core.runtimeConfig();
@@ -359,6 +378,42 @@ export async function runHarness(
       reason: "Failed to load runtime provider configuration from conclave-core",
     };
   }
+  const connectorMeta = new Map<string, RuntimeConnectorConfig>();
+  const dynamicServers = new Map<string, DynamicServerConfig>();
+  const disabledConnectors = new Set<string>();
+  const scopeServersSet = new Set(task.scope.map((p) => p.split(".")[0]!));
+  for (const c of rtCfg?.connectors ?? []) {
+    connectorMeta.set(c.server_id, c);
+    if (!c.enabled) {
+      disabledConnectors.add(c.server_id);
+      continue;
+    }
+    const url = (c.url || deps.bridge.servers[c.server_id] || "").trim();
+    if (!url) continue;
+    let bearerToken: string | undefined;
+    if (c.auth_type === "bearer_secret" && scopeServersSet.has(c.server_id)) {
+      try {
+        const sec = await deps.core.getInternalConnectorSecret(c.server_id);
+        if (sec.configured && sec.token.trim()) bearerToken = sec.token.trim();
+      } catch (err) {
+        console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
+      }
+    }
+    dynamicServers.set(c.server_id, {
+      url,
+      ...(c.timeout_seconds ? { timeoutMs: c.timeout_seconds * 1000 } : {}),
+      authType: c.auth_type ?? "broker_jwt",
+      ...(bearerToken ? { bearerToken } : {}),
+      catalogVersion: c.catalog_version ?? 0,
+    });
+  }
+  const { tools, unavailable: unavailableServers } = await discover(
+    task,
+    deps,
+    isBackground,
+    dynamicServers,
+    disabledConnectors,
+  );
   const oneLine = (raw: string | undefined, maxLen: number): string =>
     (raw ?? "")
       .replace(/[\x00-\x1f\x7f]+/g, " ")
@@ -677,6 +732,12 @@ export async function runHarness(
   }
 
   const stopping = new AbortController();
+  const isFauxTestModel = !activeModels.liveSwitchable && Boolean(activeModels.faux);
+  const useDeferredDiscovery =
+    !isBackground &&
+    def.role === "lead" &&
+    (deps.toolDiscovery === "deferred" ||
+      (deps.toolDiscovery !== "eager" && !isFauxTestModel));
   const resolveInstructionsForRole = (role: string): string => {
     const custom = rtCfg?.system_prompts?.[role];
     if (typeof custom === "string" && custom.trim()) return custom;
@@ -693,6 +754,9 @@ export async function runHarness(
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
     extraReplaySafe,
+    dynamicServers,
+    connectorMeta,
+    deferTools: useDeferredDiscovery,
     roomFilesSummary,
     pinnedMemoriesSummary,
     skillsSummary,
@@ -706,6 +770,9 @@ export async function runHarness(
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
+  if (useDeferredDiscovery) {
+    registry.install(createToolSearchExtension());
+  }
   stopIfInterrupted();
 
   const lease = await deps.leases.acquire(
@@ -814,12 +881,15 @@ export async function runHarness(
     const rootModel = precheckedRootModel;
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
     const rootInstructions = resolveInstructionsForRole(def.role).trim();
+    const roleTools = conclave.toolsFor(def.role, task.scope);
+    const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
     const root = await harness.root(context, {
       agent: {
         model: rootModel,
         ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
         tools: [
-          ...conclave.toolsFor(def.role, task.scope),
+          ...roleTools,
+          ...(hasDeferred ? [createToolSearchTool()] : []),
           ...(conclave.submitResult ? [conclave.submitResult] : []),
         ],
         ...(rootInstructions ? { instructions: rootInstructions } : {}),
