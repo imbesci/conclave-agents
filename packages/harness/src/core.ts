@@ -433,7 +433,7 @@ export class CoreClient {
   async pushStream(
     taskId: string,
     event: {
-      kind: "token" | "thinking" | "activity" | "steer" | "clear";
+      kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
       seq?: number;
       role?: string;
       text?: string;
@@ -451,6 +451,7 @@ export class CoreClient {
       author?: string;
       applied?: boolean;
       mode?: "steer" | "follow_up";
+      lines?: number;
     },
   ): Promise<void> {
     try {

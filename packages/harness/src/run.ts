@@ -344,6 +344,16 @@ function tokenBudgetReason(budget: number): string {
   return `it reached this division's limit of ${budget.toLocaleString("en-US")} tokens per task`;
 }
 
+const WRITING_EVERY_MS = 400;
+
+/** What the model is writing for a tool call that isn't finished yet, and how long it has become. */
+export function writingOf(name: string, args: unknown): { tool: string; lines: number } {
+  let longest = "";
+  for (const v of Object.values((args as Record<string, unknown> | undefined) ?? {}))
+    if (typeof v === "string" && v.length > longest.length) longest = v;
+  return { tool: name.replace("__", ".").slice(0, 120), lines: longest ? longest.split("\n").length : 0 };
+}
+
 export async function runHarness(
   input: RunInput,
   allDeps: RunDeps,
@@ -957,11 +967,15 @@ export async function runHarness(
 
     // Live token & thinking observer over Pi Durable's `pi.live` document, coalesced at ~45ms (~22fps).
     // Seed seq monotonically with wall-clock ms so resumes after sleep/approval always advance seq (M1).
-    let streamSeq = Date.now() * 1000;
+    let lastSeq = 0;
+    const nextSeq = () => (lastSeq = Math.max(lastSeq + 1, Date.now() * 1000));
     let lastSentText = "";
     let lastSentThinking = "";
     let pendingText = "";
     let pendingThinking = "";
+    let pendingWriting: { tool: string; lines: number } | undefined;
+    let lastSentWriting = "";
+    let writingSentAt = 0;
     // Serialize per-task stream POSTs in a promise chain so frames never arrive out of order (M8).
     let streamChain: Promise<void> = Promise.resolve();
     const enqueueStream = (
@@ -983,7 +997,7 @@ export async function runHarness(
         lastSentText = pendingText;
         enqueueStream({
           kind: "token",
-          seq: ++streamSeq,
+          seq: nextSeq(),
           role: def.role,
           text: pendingText,
           delta,
@@ -999,12 +1013,23 @@ export async function runHarness(
         lastSentThinking = pendingThinking;
         enqueueStream({
           kind: "thinking",
-          seq: ++streamSeq,
+          seq: nextSeq(),
           role: def.role,
           thinking: pendingThinking,
           delta,
           ...(reset ? { reset: true } : {}),
         });
+      }
+      const writing = pendingWriting ? `${pendingWriting.tool}:${pendingWriting.lines}` : "";
+      if (pendingWriting && writing !== lastSentWriting) {
+        const wait = writingSentAt + WRITING_EVERY_MS - Date.now();
+        if (wait > 0) {
+          streamFlushTimer = setTimeout(flushStream, wait);
+        } else {
+          lastSentWriting = writing;
+          writingSentAt = Date.now();
+          enqueueStream({ kind: "writing", seq: nextSeq(), role: def.role, ...pendingWriting });
+        }
       }
     };
     const scheduleFlush = () => {
@@ -1017,7 +1042,7 @@ export async function runHarness(
         | {
             generation?: {
               message?: {
-                content?: { type?: string; text?: string; thinking?: string }[];
+                content?: { type?: string; text?: string; thinking?: string; name?: string; arguments?: unknown }[];
               };
             };
           }
@@ -1040,6 +1065,11 @@ export async function runHarness(
         pendingThinking = thk;
         scheduleFlush();
       }
+      // A long script or file is written for minutes before its tool call starts. Say so, or the run looks stuck.
+      const last = blocks.at(-1);
+      pendingWriting = last?.type === "toolCall" && last.name ? writingOf(last.name, last.arguments) : undefined;
+      if (pendingWriting) scheduleFlush();
+      else lastSentWriting = "";
     };
     const obs = await harness
       .observeConversation(
@@ -1269,7 +1299,7 @@ export async function runHarness(
         const reset = lastSentText.length > 0 && !isAppend;
         enqueueStream({
           kind: "token",
-          seq: ++streamSeq,
+          seq: nextSeq(),
           role: def.role,
           text: finalText,
           delta: isAppend ? finalText.slice(lastSentText.length) : finalText,
