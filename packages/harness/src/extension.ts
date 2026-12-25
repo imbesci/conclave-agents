@@ -220,6 +220,8 @@ type Deps = {
     model: ModelRef,
   ) => ThinkingLevel | undefined;
   extraReplaySafe?: ReadonlySet<string>;
+  /** Tool patterns disabled globally by feature flags so the model never tries to invoke them. */
+  disabledToolPatterns?: readonly string[];
   /** Dynamic MCP server overrides resolved from core's connector_config (URL, auth, timeout). */
   dynamicServers?: ReadonlyMap<string, DynamicServerConfig>;
   /** Connector metadata (description, instructions, access_mode) for the tool directory. */
@@ -1730,6 +1732,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   };
 
   const WORKFLOW_FEATURE_DOMAINS = new Set(["workflow_state", "digest", "events"]);
+  const disabledTools = deps.disabledToolPatterns ?? [];
   const toolsFor = (
     role: string,
     scope?: readonly string[],
@@ -1738,6 +1741,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     const exposed = def.directTools ?? def.tools;
     const out = [...byName.entries()]
       .filter(([full]) => {
+        if (disabledTools.length && patternMatchesAny(disabledTools, full)) return false;
         const srv = full.split(".")[0]!;
         const roleAllows =
           patternMatchesAny(exposed, full) ||

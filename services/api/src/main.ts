@@ -34,8 +34,11 @@ import {
 } from "@conclave/harness";
 import {
   cancel,
+  cancelFeatureApproval,
   listPlaybookSchedules,
   reconcilePlaybookSchedules,
+  signalFeatureDecision,
+  startFeatureApproval,
   startTask,
   state,
   steer,
@@ -338,6 +341,43 @@ export function createApi(deps: Deps) {
             detail: "nothing is waiting on this approval",
           });
         return send(res, 202, { routed: true, workflow_id: told[0] });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "feature-requests" &&
+        parts[3] === "start" &&
+        parts.length === 4
+      ) {
+        const requestId = parts[2]!;
+        const workflowId = await startFeatureApproval(deps.temporal, { requestId });
+        await deps.core.bindFeatureWorkflow(requestId, workflowId).catch(() => undefined);
+        return send(res, 202, { started: true, workflow_id: workflowId });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "feature-requests" &&
+        parts[3] === "signal" &&
+        parts.length === 4
+      ) {
+        const requestId = parts[2]!;
+        let b: any = {};
+        try {
+          b = await json(req);
+        } catch {
+          /* optional body */
+        }
+        await signalFeatureDecision(deps.temporal, requestId, typeof b.decided_by === "string" ? b.decided_by : undefined);
+        return send(res, 202, { signaled: true });
+      }
+      if (
+        req.method === "POST" &&
+        parts[1] === "feature-requests" &&
+        parts[3] === "cancel" &&
+        parts.length === 4
+      ) {
+        const requestId = parts[2]!;
+        await cancelFeatureApproval(deps.temporal, requestId).catch(() => undefined);
+        return send(res, 202, { cancelled: true });
       }
       if (req.method === "GET" && url.pathname === "/v1/schedules") {
         const idsParam = url.searchParams.get("ids");

@@ -3,6 +3,7 @@ export {
   CoreHttpError,
   BrokerUnavailable,
   MintDenied,
+  type FeatureRequestRecord,
   type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,

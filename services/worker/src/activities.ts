@@ -2,6 +2,7 @@ import { ApplicationFailure, Context, heartbeat } from "@temporalio/activity";
 import {
   type CoreClient,
   CoreHttpError,
+  type FeatureRequestRecord,
   type PlaybookTriggerResult,
   type RunDeps,
   type RunInput,
@@ -198,4 +199,31 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     }
     await setStatus(core, rootTaskId, "failed", usage);
   }
+}
+
+// ---------------------------------------------------------------- feature flag approval activities
+
+export async function getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+  const { core } = need();
+  return orStop(core.getFeatureRequest(requestId));
+}
+
+export async function notifyFeatureStage(requestId: string, reminder = false): Promise<{ notified: string[] }> {
+  const { core } = need();
+  return orStop(core.notifyFeatureRequest(requestId, reminder));
+}
+
+export async function applyFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+  const { core } = need();
+  return orStop(core.applyFeatureRequest(requestId));
+}
+
+export async function revertFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+  const { core } = need();
+  return orStop(core.revertFeatureRequest(requestId));
+}
+
+export async function expireFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+  const { core } = need();
+  return orStop(core.expireFeatureRequest(requestId));
 }

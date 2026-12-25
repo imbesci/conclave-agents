@@ -1,6 +1,36 @@
 /** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
 import { readFileSync } from "node:fs";
 
+export type FeatureRequestRecord = {
+  request_id: string;
+  feature_key: string;
+  feature_name?: string;
+  action: string;
+  desired_state: Record<string, unknown>;
+  reason: string;
+  requested_by: string;
+  workflow_id: string;
+  stages: Array<{
+    stage: number;
+    kind: string;
+    id?: string;
+    label?: string;
+    status: string;
+    decided_by?: string | null;
+    decided_at?: string | null;
+  }>;
+  current_stage: number;
+  status: "pending" | "approved" | "scheduled" | "applied" | "declined" | "expired" | "cancelled";
+  scheduled_for?: string | null;
+  expires_at?: string | null;
+  applied_at?: string | null;
+  reverted_at?: string | null;
+  approval_policy?: {
+    reminder_hours?: number;
+    ttl_hours?: number;
+  };
+};
+
 export type TaskRecord = {
   task_id: string;
   space_id: string;
@@ -271,6 +301,8 @@ export class CoreClient {
         specialist_model?: string;
         openrouter_secret_stored?: boolean;
         max_task_runtime_seconds?: number;
+        disabled_tools?: string[];
+        disabled_feature_tools?: string[];
         replay_safe_tools?: string[];
         system_prompts?: Record<string, string>;
         connectors?: RuntimeConnectorConfig[];
@@ -283,11 +315,41 @@ export class CoreClient {
       specialist_model?: string;
       openrouter_secret_stored?: boolean;
       max_task_runtime_seconds?: number;
+      disabled_tools?: string[];
+      disabled_feature_tools?: string[];
       replay_safe_tools?: string[];
       system_prompts?: Record<string, string>;
       connectors?: RuntimeConnectorConfig[];
     }>("GET", `${this.sessionUrl}/v1/config/runtime`);
     return status === 200 ? data : undefined;
+  }
+
+  async getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+    return this.ok("GET", `/v1/feature-requests/${encodeURIComponent(requestId)}`);
+  }
+
+  async bindFeatureWorkflow(requestId: string, workflowId: string): Promise<FeatureRequestRecord> {
+    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/workflow`, {
+      workflow_id: workflowId,
+    });
+  }
+
+  async notifyFeatureRequest(requestId: string, reminder = false): Promise<{ notified: string[] }> {
+    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/notify`, {
+      reminder,
+    });
+  }
+
+  async applyFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/apply`, {});
+  }
+
+  async revertFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/revert`, {});
+  }
+
+  async expireFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/expire`, {});
   }
 
   /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */

@@ -14,8 +14,14 @@ import { createDataConverter } from "./codec.ts";
 import {
   agentTask,
   approvalDecided,
+  cancelFeatureRequest,
   cancelTask,
   type Decision,
+  type FeatureApprovalInput,
+  type FeatureApprovalState,
+  featureApprovalState,
+  featureChangeApproval,
+  featureDecisionSignal,
   type ScheduledPlaybookInput,
   scheduledPlaybookTask,
   type Steer,
@@ -29,6 +35,7 @@ import {
 export const TASK_QUEUE = process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents";
 export const SCHEDULE_PREFIX = "conclave-playbook:";
 export const workflowIdFor = (rootTaskId: string) => `conclave-task-${rootTaskId}`;
+export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
 
 /** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
 export const scheduleIdFor = (
@@ -117,6 +124,48 @@ export async function state(
   rootTaskId: string,
 ): Promise<TaskState> {
   return client.workflow.getHandle(workflowIdFor(rootTaskId)).query(taskState);
+}
+
+export async function startFeatureApproval(
+  client: Client,
+  input: FeatureApprovalInput,
+): Promise<string> {
+  const workflowId = featureWorkflowIdFor(input.requestId);
+  await client.workflow.start(featureChangeApproval, {
+    taskQueue: TASK_QUEUE,
+    workflowId,
+    args: [input],
+    workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+  });
+  return workflowId;
+}
+
+export async function signalFeatureDecision(
+  client: Client,
+  requestId: string,
+  decidedBy?: string,
+): Promise<void> {
+  await client.workflow
+    .getHandle(featureWorkflowIdFor(requestId))
+    .signal(featureDecisionSignal, { decidedBy });
+}
+
+export async function cancelFeatureApproval(
+  client: Client,
+  requestId: string,
+): Promise<void> {
+  await client.workflow
+    .getHandle(featureWorkflowIdFor(requestId))
+    .signal(cancelFeatureRequest);
+}
+
+export async function featureApprovalStatus(
+  client: Client,
+  requestId: string,
+): Promise<FeatureApprovalState> {
+  return client.workflow
+    .getHandle(featureWorkflowIdFor(requestId))
+    .query(featureApprovalState);
 }
 
 function parseNoteMeta(note?: string): {
@@ -351,4 +400,4 @@ export {
   KmsPayloadCodec,
   LocalAesPayloadCodec,
 } from "./codec.ts";
-export type { Decision, Steer, TaskState };
+export type { Decision, FeatureApprovalInput, FeatureApprovalState, Steer, TaskState };

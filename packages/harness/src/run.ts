@@ -804,6 +804,7 @@ export async function runHarness(
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
     extraReplaySafe,
+    disabledToolPatterns: rtCfg?.disabled_feature_tools ?? [],
     dynamicServers,
     connectorMeta,
     deferTools: useDeferredDiscovery,

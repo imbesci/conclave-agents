@@ -19,6 +19,7 @@ import {
   patched,
   proxyActivities,
   setHandler,
+  sleep,
   workflowInfo,
 } from "@temporalio/workflow";
 
@@ -83,9 +84,21 @@ const { activate } = proxyActivities<typeof activities>({
   },
 });
 
-const { finish, triggerPlaybookRun } = proxyActivities<typeof activities>({
+const {
+  finish,
+  triggerPlaybookRun,
+  getFeatureRequest,
+  notifyFeatureStage,
+  expireFeatureRequest,
+} = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumAttempts: 20 },
+});
+
+/** M6: Apply and revert must never give up during a prolonged core outage and leave a time-boxed rollout permanent. */
+const { applyFeatureRequest, revertFeatureRequest } = proxyActivities<typeof activities>({
+  startToCloseTimeout: "2 minutes",
+  retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
 });
 
 /** The longest the workflow sleeps without checking in, even when Pi reports no deadline. */
@@ -265,4 +278,156 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
     state.outcome = ended.kind === "failed" ? ended.reason : undefined;
     return state;
   }
+}
+
+// ---------------------------------------------------------------- feature flag approval workflow
+
+export type FeatureApprovalInput = {
+  requestId: string;
+  /** Optional overrides (primarily for tests) in milliseconds. */
+  reminderMs?: number;
+  ttlMs?: number;
+};
+
+export type FeatureApprovalState = {
+  requestId: string;
+  phase: "pending" | "scheduled" | "applied" | "waiting_revert" | "reverted" | "declined" | "expired" | "cancelled";
+  currentStage: number;
+  remindersSent: number;
+};
+
+export const featureDecisionSignal = defineSignal<[{ decidedBy?: string }]>("featureDecision");
+export const cancelFeatureRequest = defineSignal("cancelFeatureRequest");
+export const featureApprovalState = defineQuery<FeatureApprovalState>("featureApprovalState");
+
+/**
+ * Durable multi-stage approval workflow for feature flag changes:
+ * 1. Sleeps with zero workers held while waiting for each configured owner/role/compliance approval stage.
+ * 2. Sends periodic SLA reminders and auto-expires unapproved requests after the configured TTL.
+ * 3. Never trusts signal payloads blindly—always re-reads authoritative decision state from conclave-core.
+ * 4. Supports scheduled future go-lives (`scheduled_for`) and time-boxed rollouts (`expires_at`) that auto-revert.
+ */
+export async function featureChangeApproval(
+  input: FeatureApprovalInput,
+): Promise<FeatureApprovalState> {
+  let decisionSeq = 0;
+  let cancelled = false;
+  const st: FeatureApprovalState = {
+    requestId: input.requestId,
+    phase: "pending",
+    currentStage: 0,
+    remindersSent: 0,
+  };
+
+  setHandler(featureDecisionSignal, () => {
+    decisionSeq += 1;
+  });
+  setHandler(cancelFeatureRequest, () => {
+    cancelled = true;
+  });
+  setHandler(featureApprovalState, () => st);
+
+  let req = await getFeatureRequest(input.requestId);
+  st.currentStage = req.current_stage ?? 0;
+
+  const reminderMs =
+    input.reminderMs ?? Math.max(1, req.approval_policy?.reminder_hours ?? 24) * 60 * 60 * 1000;
+  const ttlMs =
+    input.ttlMs ?? Math.max(1, req.approval_policy?.ttl_hours ?? 168) * 60 * 60 * 1000;
+  const deadline = Date.now() + ttlMs;
+
+  // Stage-by-stage approval wait loop (only if request starts pending).
+  let lastStageNotified = -1;
+  while (req.status === "pending") {
+    if (cancelled) {
+      st.phase = "cancelled";
+      return st;
+    }
+    st.phase = "pending";
+    st.currentStage = req.current_stage ?? 0;
+
+    // Ensure current stage approvers have been notified (idempotent via dedupe_key in core).
+    if (lastStageNotified !== st.currentStage) {
+      await notifyFeatureStage(input.requestId, false);
+      lastStageNotified = st.currentStage;
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      await expireFeatureRequest(input.requestId);
+      st.phase = "expired";
+      return st;
+    }
+
+    const waitMs = Math.min(reminderMs, remaining);
+    const seenSeq = decisionSeq;
+    const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
+
+    if (cancelled) {
+      st.phase = "cancelled";
+      return st;
+    }
+
+    req = await getFeatureRequest(input.requestId);
+    if (req.status === "pending") {
+      if (!woke && Date.now() < deadline) {
+        await notifyFeatureStage(input.requestId, true);
+        st.remindersSent += 1;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (req.status === "declined") {
+    st.phase = "declined";
+    return st;
+  }
+  if (req.status === "expired") {
+    st.phase = "expired";
+    return st;
+  }
+  if (req.status === "cancelled" || cancelled) {
+    st.phase = "cancelled";
+    return st;
+  }
+
+  // Optional scheduled future rollout wait.
+  if (req.status === "scheduled" || (req.status === "approved" && req.scheduled_for)) {
+    const targetMs = req.scheduled_for ? Date.parse(req.scheduled_for) : 0;
+    const delay = targetMs - Date.now();
+    if (delay > 0) {
+      st.phase = "scheduled";
+      await condition(() => cancelled, delay);
+      if (cancelled) {
+        st.phase = "cancelled";
+        return st;
+      }
+      req = await getFeatureRequest(input.requestId);
+      if (req.status === "cancelled") {
+        st.phase = "cancelled";
+        return st;
+      }
+    }
+  }
+
+  // Apply the approved feature change (idempotent if already applied).
+  if (req.status !== "applied") {
+    req = await applyFeatureRequest(input.requestId);
+  }
+  st.phase = "applied";
+
+  // Optional time-boxed pilot auto-revert wait (always honors expiry once applied; newer manual edits are preserved by core version check).
+  if (req.expires_at && !req.reverted_at) {
+    const expMs = Date.parse(req.expires_at);
+    const ttlLeft = expMs - Date.now();
+    if (ttlLeft > 0) {
+      st.phase = "waiting_revert";
+      await sleep(ttlLeft);
+    }
+    await revertFeatureRequest(input.requestId);
+    st.phase = "reverted";
+  }
+
+  return st;
 }
