@@ -122,6 +122,8 @@ export type RunDeps = {
    * run stops where it is, its history stays as it was, and `runHarness` throws so another worker carries on from there.
    */
   interrupted?: AbortSignal;
+  /** Final retry after waiting for unreachable servers: interactive runs start without them and say so. */
+  allowPartialServers?: boolean;
   openStorage?: (dir: string) => Promise<Storage>;
 };
 
@@ -228,34 +230,53 @@ function persistedOpenRouterModels(dir: string): string[] {
 }
 
 /** Tool declarations for every server the root role or its delegates may use, within the root task's scope. */
-async function discover(task: TaskRecord, deps: RunDeps): Promise<McpTool[]> {
+async function discover(
+  task: TaskRecord,
+  deps: RunDeps,
+  isBackground: boolean,
+): Promise<{ tools: McpTool[]; unavailable: string[] }> {
   const root = agent(task.agent_role);
   const roles = [root, ...root.delegates.map(agent)];
   const servers = [...new Set(roles.flatMap(serversOf))].filter(
     (s) => deps.bridge.servers[s],
   );
   const tools: McpTool[] = [];
+  const unavailable: string[] = [];
   for (const server of servers) {
     const pattern = task.scope.find((p) => p.startsWith(`${server}.`));
     if (!pattern) continue;
     const probe = pattern.endsWith(".*")
       ? (PROBE[server] ?? `${server}.list`)
       : pattern;
+    let mintFailed = false;
     try {
       tools.push(
-        ...(await deps.bridge.list(server, () =>
-          deps.core.mint(task.task_id, probe),
-        )),
+        ...(await deps.bridge.list(server, async () => {
+          try {
+            return await deps.core.mint(task.task_id, probe);
+          } catch (err) {
+            mintFailed = true;
+            throw err;
+          }
+        })),
       );
     } catch (err) {
       // A server the task may not use just isn't offered. One that is down for a moment is not the same: without it the
-      // agent would answer "I found nothing", so the run waits and starts again.
-      if (!(err instanceof MintDenied)) throw new ServerUnavailable(server, err);
+      // agent would answer "I found nothing", so the run waits and starts again. After waiting, an interactive chat run
+      // proceeds without that server and tells the model so one outage does not stall every room.
+      if (err instanceof MintDenied) continue;
+      if (mintFailed || isBackground || !deps.allowPartialServers) {
+        throw new ServerUnavailable(mintFailed ? "broker" : server, err);
+      }
+      unavailable.push(server);
     }
   }
-  return tools.filter((t) =>
-    task.scope.some((p) => toolMatches(p, `${t.server}.${t.name}`)),
-  );
+  return {
+    tools: tools.filter((t) =>
+      task.scope.some((p) => toolMatches(p, `${t.server}.${t.name}`)),
+    ),
+    unavailable,
+  };
 }
 
 function answerText(message: unknown): string {
@@ -318,7 +339,7 @@ export async function runHarness(
   };
   stopIfInterrupted();
   const def = agent(task.agent_role);
-  const tools = await discover(task, deps);
+  const { tools, unavailable: unavailableServers } = await discover(task, deps, isBackground);
   let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
   try {
     rtCfg = await deps.core.runtimeConfig();
@@ -671,6 +692,7 @@ export async function runHarness(
     skillsSummary,
     conversationHistorySummary,
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
+    unavailableServers,
     resultSchema,
     isBackground,
     stopping: stopping.signal,

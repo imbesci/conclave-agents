@@ -79,6 +79,7 @@ export async function activate(input: RunInput): Promise<RunOutcome> {
       heartbeat: () => heartbeat(),
       signal: cancelled.signal,
       interrupted: interrupted.signal,
+      allowPartialServers: ctx.info.attempt >= SERVER_WAIT_ATTEMPTS,
     });
   } catch (err) {
     if (err instanceof ServerUnavailable && ctx.info.attempt >= SERVER_WAIT_ATTEMPTS) {

@@ -86,6 +86,41 @@ describe("a run whose surroundings break", () => {
     expect(asked).toBe(0);
   });
 
+  it("after waiting, starts an interactive run without an unreachable data server and tells the model", async () => {
+    const task = core.root("researcher");
+    const d = deps({
+      bridge: new McpBridge({ store1: store1.url, docs: "http://127.0.0.1:9/mcp" }),
+      allowPartialServers: true,
+    });
+    let seenSystem = "";
+    d.models.faux!.setResponses([
+      (ctx) => {
+        seenSystem = JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
+        return fauxAssistantMessage([fauxText("Answered with warehouse data; docs could not be reached.")]);
+      },
+    ]);
+    const out = await runHarness(input(task.task_id), d);
+    expect(out).toMatchObject({ kind: "done", text: "Answered with warehouse data; docs could not be reached." });
+    expect(seenSystem).toContain("docs");
+    expect(seenSystem).toContain("could not be reached");
+  });
+
+  it("still fails a background run or broker outage even on the final retry", async () => {
+    const bg = core.root("researcher");
+    bg.purpose = "monitor";
+    const bgDeps = deps({
+      bridge: new McpBridge({ store1: store1.url, docs: "http://127.0.0.1:9/mcp" }),
+      allowPartialServers: true,
+    });
+    await expect(runHarness(input(bg.task_id), bgDeps)).rejects.toThrow(ServerUnavailable);
+
+    const chat = core.root("researcher");
+    const brokerDown = deps({ allowPartialServers: true });
+    core.failNext.set("POST task-tokens", { status: 503, times: 99 });
+    await expect(runHarness(input(chat.task_id), brokerDown)).rejects.toThrow(/broker could not be reached/);
+    core.failNext.clear();
+  });
+
   it("does not start without its tools while the token service is restarting, but leaves out what it may not use", async () => {
     const task = core.root("researcher");
     const d = deps();

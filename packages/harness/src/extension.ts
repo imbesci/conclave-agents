@@ -179,6 +179,8 @@ type Deps = {
   skillsSummary?: string;
   conversationHistorySummary?: string;
   earlierThreadMessagesHidden?: boolean;
+  /** Data servers that remained unreachable after retrying; told to the model on interactive runs. */
+  unavailableServers?: string[];
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
   isBackground?: boolean;
@@ -1732,6 +1734,11 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
           parts.push(
             "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
+          );
+        }
+        if (deps.unavailableServers?.length) {
+          parts.push(
+            `These data services could not be reached right now and their tools are unavailable: ${deps.unavailableServers.join(", ")}. Tell the user clearly if their question needs them instead of guessing.`,
           );
         }
         const enabledNames = new Set(input.agent.tools.map((t) => t.name));
