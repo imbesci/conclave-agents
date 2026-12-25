@@ -105,6 +105,8 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "room_files.read",
   "grids.list",
   "grids.read",
+  "diagrams.list",
+  "diagrams.read",
   "artifacts.read",
   "skills.load",
   "crm.search",
@@ -134,6 +136,8 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "artifacts.revise",
   "scenarios.create",
   "scenarios.update",
+  "diagrams.create",
+  "diagrams.update",
 ]);
 
 /** Tools whose MCP server enforces a content-bound declarative approval gate directly (e.g. hashing file bytes). */
@@ -190,6 +194,7 @@ const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
   crm: "Client notes and relationship records",
   sandbox: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
   artifacts: "Interactive charts, Mermaid diagrams, HTML briefs, and versioned memos",
+  diagrams: "Interactive real-time collaborative Excalidraw diagrams and whiteboards (architecture, flowcharts, entity/org maps) that humans and agents co-edit live",
   scenarios: "Interactive financial calculators and live-formula Excel exports",
   monitors: "Automated figure monitors and breach watchlists",
   grids: "Data room review grids across uploaded files",
@@ -266,6 +271,7 @@ function summarizeArgs(tool: string, raw: unknown): string {
   strField("path");
   strField("output_path", "out");
   strField("artifact_id", "artifact");
+  strField("diagram_id", "diagram");
   strField("grid_id", "grid");
   strField("sheet_name", "sheet");
   strField("sheet");

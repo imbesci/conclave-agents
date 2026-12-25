@@ -194,6 +194,14 @@ export const planner: FauxResponseFactory = (context) => {
         queries.push("sandbox render deliverable office");
       }
       if (
+        /\b(whiteboard|excalidraw|architecture\s+diagram|system\s+diagram|entity\s+diagram|draw\s+(?:a\s+)?diagram)\b/i.test(
+          prompt,
+        ) &&
+        !tools.has("diagrams__create")
+      ) {
+        queries.push("diagrams create whiteboard");
+      }
+      if (
         /\b(chart|waterfall|graph|plot|dashboard|visual|mermaid|diagram|html\s+brief)\b/i.test(prompt) &&
         !tools.has("artifacts__create")
       ) {
@@ -283,6 +291,29 @@ export const planner: FauxResponseFactory = (context) => {
           }),
         );
       }
+    } else if (
+      tools.has("diagrams__create") &&
+      /\b(whiteboard|excalidraw|architecture\s+diagram|system\s+diagram|entity\s+diagram|draw\s+(?:a\s+)?diagram)\b/i.test(
+        prompt,
+      )
+    ) {
+      calls.push(
+        fauxToolCall("diagrams__create", {
+          title: "DEMO: collaborative architecture diagram",
+          description: "Example interactive diagram made by the offline demo",
+          layout: "lr",
+          nodes: [
+            { id: "room", type: "rectangle", label: "Conclave Room\n(Humans + Agent)", color: "blue" },
+            { id: "policy", type: "diamond", label: "Epoch &\nIFC Policy", color: "amber" },
+            { id: "canvas", type: "rectangle", label: "Live Excalidraw\nCanvas", color: "green" },
+          ],
+          edges: [
+            { from: "room", to: "policy", label: "Check access" },
+            { from: "policy", to: "canvas", label: "Sync live" },
+          ],
+          note: "Example diagram made by the offline demo",
+        }),
+      );
     } else if (
       tools.has("artifacts__create") &&
       /\b(chart|waterfall|graph|plot|dashboard|visual|mermaid|diagram|html\s+brief)\b/i.test(prompt)

@@ -9,6 +9,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import type { CoreClient } from "../core.ts";
+import { DIAGRAM_TOOLS } from "./diagrams.ts";
 import { DIGEST_TOOLS } from "./digest.ts";
 import { EVENT_TOOLS } from "./events.ts";
 import { GRIDS_TOOLS } from "./grids.ts";
@@ -41,6 +42,7 @@ export type FeatureTool = {
 
 export const FEATURE_TOOLS: FeatureTool[] = [
   ...SCENARIO_TOOLS,
+  ...DIAGRAM_TOOLS,
   ...GRIDS_TOOLS,
   ...monitorTools,
   ...WORKFLOW_STATE_TOOLS,
