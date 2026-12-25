@@ -369,9 +369,17 @@ export async function runHarness(
       ? (task.result_schema ?? undefined)
       : undefined;
   // A background run answers to the feature that asked, not to the room, so nothing it does is streamed there.
-  const deps: RunDeps = isBackground
-    ? { ...allDeps, core: Object.create(allDeps.core, { pushStream: { value: undefined } }) as CoreClient }
-    : allDeps;
+  // Otherwise everything streamed goes out one at a time, so a finished step never overtakes the writing of its call.
+  let streamed: Promise<void> = Promise.resolve();
+  let pendingWriting: { tool: string; lines: number } | undefined;
+  const pushStream: CoreClient["pushStream"] = (id, ev) => {
+    if (ev.kind === "activity") pendingWriting = undefined;
+    return (streamed = streamed.then(() => allDeps.core.pushStream?.(id, ev)).catch(() => undefined));
+  };
+  const deps: RunDeps = {
+    ...allDeps,
+    core: Object.create(allDeps.core, { pushStream: { value: isBackground ? undefined : pushStream } }) as CoreClient,
+  };
   if (input.cancel || task.status === "cancelled" || deps.signal?.aborted) {
     return { kind: "cancelled" };
   }
@@ -973,18 +981,12 @@ export async function runHarness(
     let lastSentThinking = "";
     let pendingText = "";
     let pendingThinking = "";
-    let pendingWriting: { tool: string; lines: number } | undefined;
     let lastSentWriting = "";
     let writingSentAt = 0;
-    // Serialize per-task stream POSTs in a promise chain so frames never arrive out of order (M8).
-    let streamChain: Promise<void> = Promise.resolve();
     const enqueueStream = (
       ev: Parameters<NonNullable<typeof deps.core.pushStream>>[1],
     ) => {
-      if (!deps.core.pushStream) return;
-      streamChain = streamChain
-        .then(() => deps.core.pushStream?.(task.root_task_id, ev))
-        .catch(() => undefined);
+      void deps.core.pushStream?.(task.root_task_id, ev);
     };
     const flushStream = () => {
       streamFlushTimer = undefined;
@@ -1048,7 +1050,11 @@ export async function runHarness(
           }
         | undefined;
       const blocks = liveDoc?.generation?.message?.content;
-      if (!Array.isArray(blocks)) return;
+      if (!Array.isArray(blocks)) {
+        pendingWriting = undefined; // the model has finished this turn
+        lastSentWriting = "";
+        return;
+      }
       const txt = blocks
         .filter((b) => b?.type === "text" && typeof b.text === "string")
         .map((b) => b.text!)
@@ -1306,7 +1312,7 @@ export async function runHarness(
           ...(reset ? { reset: true } : {}),
         });
       }
-      await streamChain;
+      await streamed;
       const result = resultSchema ? (seen?.result ?? jsonFromText(finalText)) : undefined;
       if (resultSchema && result === undefined) {
         return {
@@ -1360,7 +1366,7 @@ export async function runHarness(
       // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
       clearTimeout(streamFlushTimer);
       enqueueStream({ kind: "clear" });
-      await streamChain;
+      await streamed;
       return {
         kind: "asleep",
         wakeAt: harness.wake().at,
