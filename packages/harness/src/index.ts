@@ -3,10 +3,12 @@ export {
   CoreHttpError,
   BrokerUnavailable,
   MintDenied,
+  type CalculatorPromotionRecord,
   type FeatureRequestRecord,
   type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
+  type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
 export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";

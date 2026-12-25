@@ -23,7 +23,7 @@ export type AgentDefinition = {
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 12,
+    version: 13,
     description: "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, and actions.",
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
@@ -32,7 +32,7 @@ export const AGENTS = {
       "grids.list", "grids.read",
       "skills.load",
       "artifacts.read", "artifacts.create", "artifacts.revise",
-      "scenarios.create", "scenarios.read", "scenarios.update",
+      "scenarios.list", "scenarios.run", "scenarios.create", "scenarios.read", "scenarios.update",
       "diagrams.list", "diagrams.create", "diagrams.read", "diagrams.update",
       "crm.search", "crm.get",
       "actions.email_send",
@@ -46,7 +46,7 @@ export const AGENTS = {
   },
   analyst: {
     role: "analyst",
-    version: 11,
+    version: 12,
     description: "Legacy sandbox specialist role kept for compatibility with existing tasks and playbooks.",
     tools: [
       "sandbox.*",
@@ -60,6 +60,8 @@ export const AGENTS = {
       "artifacts.read",
       "artifacts.create",
       "artifacts.revise",
+      "scenarios.list",
+      "scenarios.run",
       "scenarios.create",
       "scenarios.read",
       "scenarios.update",
@@ -75,13 +77,14 @@ export const AGENTS = {
   },
   researcher: {
     role: "researcher",
-    version: 9,
+    version: 10,
     description: "Finds and summarises records, aggregates, and documents.",
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.query",
       "docs.search", "docs.read",
       "room_files.search", "room_files.read",
       "artifacts.read",
+      "scenarios.list", "scenarios.read", "scenarios.run",
       "diagrams.list", "diagrams.read",
       "skills.load",
       "crm.search", "crm.get",
@@ -93,7 +96,7 @@ export const AGENTS = {
   },
   reviewer: {
     role: "reviewer",
-    version: 7,
+    version: 8,
     description: "Checks that every claim has a verified source across records, docs, CRM, uploaded room files, review grids, and artifacts.",
     tools: [
       "store1.get", "store1.aggregate", "store1.query",
@@ -101,6 +104,7 @@ export const AGENTS = {
       "room_files.search", "room_files.read",
       "grids.list", "grids.read",
       "artifacts.read",
+      "scenarios.list", "scenarios.read", "scenarios.run",
       "diagrams.list", "diagrams.read",
       "skills.load",
       "crm.get",

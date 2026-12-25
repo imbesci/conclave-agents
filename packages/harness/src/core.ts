@@ -31,6 +31,53 @@ export type FeatureRequestRecord = {
   };
 };
 
+export type CalculatorPromotionRecord = {
+  request_id: string;
+  request_kind: "publish" | "update" | "enable_discovery";
+  source_calc_id: string;
+  source_version: number;
+  target_scope: "space" | "group" | "division" | "global";
+  target_slug: string;
+  title: string;
+  desired_agent_discoverable: boolean;
+  requested_by: string;
+  workflow_id: string;
+  stages: Array<{
+    stage: number;
+    kind: string;
+    id?: string;
+    label?: string;
+    status: string;
+    decided_by?: string | null;
+    decided_at?: string | null;
+  }>;
+  current_stage: number;
+  reminder_hours?: number;
+  ttl_hours?: number;
+  status: "pending" | "approved" | "applied" | "declined" | "expired" | "cancelled";
+  applied_calc_id?: string | null;
+  applied_version?: number | null;
+  applied_at?: string | null;
+  created_at?: string | null;
+};
+
+export type TaskCalculatorCatalogItem = {
+  source: "library" | "room";
+  calc_id?: string;
+  scenario_id?: string;
+  series_id?: string;
+  slug?: string;
+  scope: string;
+  scope_label?: string;
+  version: number;
+  title: string;
+  description?: string;
+  when_to_use?: string;
+  category?: string;
+  inputs?: string[];
+  outputs?: string[];
+};
+
 export type TaskRecord = {
   task_id: string;
   space_id: string;
@@ -350,6 +397,52 @@ export class CoreClient {
 
   async expireFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
     return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/expire`, {});
+  }
+
+  async getCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+    return this.ok("GET", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}`);
+  }
+
+  async bindCalculatorPromotionWorkflow(
+    requestId: string,
+    workflowId: string,
+  ): Promise<{ request_id: string; workflow_id: string }> {
+    return this.ok(
+      "POST",
+      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/bind-workflow`,
+      { workflow_id: workflowId },
+    );
+  }
+
+  async notifyCalculatorPromotion(
+    requestId: string,
+    reminder = false,
+  ): Promise<{ notified: string[] }> {
+    return this.ok(
+      "POST",
+      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/notify`,
+      { reminder },
+    );
+  }
+
+  async applyCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+    return this.ok(
+      "POST",
+      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/apply`,
+      {},
+    );
+  }
+
+  async expireCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+    return this.ok(
+      "POST",
+      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/expire`,
+      {},
+    );
+  }
+
+  listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
   }
 
   /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */

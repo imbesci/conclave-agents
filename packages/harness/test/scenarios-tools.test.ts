@@ -66,22 +66,90 @@ describe("scenario agent tools", () => {
       workflowId: "wf-check",
     });
     const names = (role: string) => new Set(ext.toolsFor(role).map((t) => t.name));
+    expect(names("lead").has("scenarios__list")).toBe(true);
+    expect(names("lead").has("scenarios__run")).toBe(true);
     expect(names("lead").has("scenarios__create")).toBe(true);
     expect(names("lead").has("scenarios__read")).toBe(true);
     expect(names("lead").has("scenarios__update")).toBe(true);
+    expect(names("analyst").has("scenarios__list")).toBe(true);
+    expect(names("analyst").has("scenarios__run")).toBe(true);
     expect(names("analyst").has("scenarios__create")).toBe(true);
     expect(names("analyst").has("scenarios__read")).toBe(true);
     expect(names("analyst").has("scenarios__update")).toBe(true);
+    expect(names("researcher").has("scenarios__list")).toBe(true);
+    expect(names("researcher").has("scenarios__read")).toBe(true);
+    expect(names("researcher").has("scenarios__run")).toBe(true);
     expect(names("researcher").has("scenarios__create")).toBe(false);
+    expect(names("reviewer").has("scenarios__list")).toBe(true);
+    expect(names("reviewer").has("scenarios__run")).toBe(true);
     expect(names("reviewer").has("scenarios__create")).toBe(false);
 
     expect(isReplaySafe("store1.query")).toBe(true);
+    expect(isReplaySafe("scenarios.list")).toBe(true);
+    expect(isReplaySafe("scenarios.run")).toBe(true);
     expect(isReplaySafe("scenarios.create")).toBe(false);
     expect(isReplaySafe("scenarios.update")).toBe(false);
     expect(agent("lead").tools).toContain("store1.query");
     expect(agent("researcher").tools).toContain("store1.query");
     expect(agent("reviewer").tools).toContain("store1.query");
     expect(agent("checker").tools).toContain("store1.query");
+  });
+
+  it("promotes scenarios__list and scenarios__run eagerly when discoverable calculators exist, and blocks all scenarios.* when disabled", async () => {
+    const d = deps();
+    const eagerExt = conclaveExtension([], {
+      core: d.core,
+      bridge: d.bridge,
+      parks: d.parks,
+      steps: d.steps,
+      workflowId: "wf-eager",
+      deferTools: true,
+      hasDiscoverableCalculators: true,
+    });
+    const leadTools = eagerExt.toolsFor("lead");
+    expect(leadTools.find((t) => t.name === "scenarios__list")?.deferred).toBeUndefined();
+    expect(leadTools.find((t) => t.name === "scenarios__run")?.deferred).toBeUndefined();
+    expect(leadTools.find((t) => t.name === "scenarios__create")?.deferred).toBe(true);
+
+    const disabledExt = conclaveExtension([], {
+      core: d.core,
+      bridge: d.bridge,
+      parks: d.parks,
+      steps: d.steps,
+      workflowId: "wf-disabled",
+      disabledToolPatterns: ["scenarios.*"],
+    });
+    const disabledNames = new Set(disabledExt.toolsFor("lead").map((t) => t.name));
+    expect(disabledNames.has("scenarios__list")).toBe(false);
+    expect(disabledNames.has("scenarios__run")).toBe(false);
+    expect(disabledNames.has("scenarios__create")).toBe(false);
+
+    // End-to-end scenarios__list and scenarios__run call via runHarness
+    core.taskCalculators = [
+      {
+        source: "library",
+        calc_id: "clc_1",
+        slug: "fund-net-irr",
+        scope: "division",
+        scope_label: "Division: Credit",
+        version: 1,
+        title: "Fund Net IRR",
+        when_to_use: "Use for Credit fund net LP returns",
+      },
+    ];
+    d.models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("scenarios__list", { query: "fund" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage(
+        [fauxToolCall("scenarios__run", { slug: "fund-net-irr", inputs: { gross_return: 15 } })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Net LP return is 12.40% per Credit Fund Net IRR v1.")]),
+    ]);
+    const task = core.root("lead");
+    const res = await runHarness({ rootTaskId: task.task_id, prompt: "Calculate Fund IV net IRR", workflowId: "wf-run-1" }, d);
+    expect(res.kind).toBe("done");
+    expect(core.scenarioRuns.some((r) => r.slug === "fund-net-irr")).toBe(true);
+    core.taskCalculators = [];
   });
 
   it("lets lead self-correct a 422 formula error, then read and update to v2 with artifacts propagated", async () => {

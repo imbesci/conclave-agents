@@ -14,6 +14,12 @@ import { createDataConverter } from "./codec.ts";
 import {
   agentTask,
   approvalDecided,
+  calculatorPromotionApproval,
+  calculatorPromotionDecisionSignal,
+  type CalculatorPromotionInput,
+  type CalculatorPromotionState,
+  calculatorPromotionState,
+  cancelCalculatorPromotionSignal,
   cancelFeatureRequest,
   cancelTask,
   type Decision,
@@ -36,6 +42,8 @@ export const TASK_QUEUE = process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents";
 export const SCHEDULE_PREFIX = "conclave-playbook:";
 export const workflowIdFor = (rootTaskId: string) => `conclave-task-${rootTaskId}`;
 export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
+export const calculatorPromotionWorkflowIdFor = (requestId: string) =>
+  `conclave-calc-promo-${requestId}`;
 
 /** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
 export const scheduleIdFor = (
@@ -166,6 +174,48 @@ export async function featureApprovalStatus(
   return client.workflow
     .getHandle(featureWorkflowIdFor(requestId))
     .query(featureApprovalState);
+}
+
+export async function startCalculatorPromotion(
+  client: Client,
+  input: CalculatorPromotionInput,
+): Promise<string> {
+  const workflowId = calculatorPromotionWorkflowIdFor(input.requestId);
+  await client.workflow.start(calculatorPromotionApproval, {
+    taskQueue: TASK_QUEUE,
+    workflowId,
+    args: [input],
+    workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+  });
+  return workflowId;
+}
+
+export async function signalCalculatorPromotionDecision(
+  client: Client,
+  requestId: string,
+  decidedBy?: string,
+): Promise<void> {
+  await client.workflow
+    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
+    .signal(calculatorPromotionDecisionSignal, { decidedBy });
+}
+
+export async function cancelCalculatorPromotion(
+  client: Client,
+  requestId: string,
+): Promise<void> {
+  await client.workflow
+    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
+    .signal(cancelCalculatorPromotionSignal);
+}
+
+export async function calculatorPromotionStatus(
+  client: Client,
+  requestId: string,
+): Promise<CalculatorPromotionState> {
+  return client.workflow
+    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
+    .query(calculatorPromotionState);
 }
 
 function parseNoteMeta(note?: string): {
@@ -400,4 +450,12 @@ export {
   KmsPayloadCodec,
   LocalAesPayloadCodec,
 } from "./codec.ts";
-export type { Decision, FeatureApprovalInput, FeatureApprovalState, Steer, TaskState };
+export type {
+  CalculatorPromotionInput,
+  CalculatorPromotionState,
+  Decision,
+  FeatureApprovalInput,
+  FeatureApprovalState,
+  Steer,
+  TaskState,
+};

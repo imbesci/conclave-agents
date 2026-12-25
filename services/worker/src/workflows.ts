@@ -90,13 +90,20 @@ const {
   getFeatureRequest,
   notifyFeatureStage,
   expireFeatureRequest,
+  getCalculatorPromotion,
+  notifyCalculatorPromotionStage,
+  expireCalculatorPromotion,
 } = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumAttempts: 20 },
 });
 
 /** M6: Apply and revert must never give up during a prolonged core outage and leave a time-boxed rollout permanent. */
-const { applyFeatureRequest, revertFeatureRequest } = proxyActivities<typeof activities>({
+const {
+  applyFeatureRequest,
+  revertFeatureRequest,
+  applyCalculatorPromotion,
+} = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
 });
@@ -429,5 +436,136 @@ export async function featureChangeApproval(
     st.phase = "reverted";
   }
 
+  return st;
+}
+
+// ---------------------------------------------------------------- calculator promotion approval workflow
+
+export type CalculatorPromotionInput = {
+  requestId: string;
+  /** Optional overrides (primarily for tests) in milliseconds. */
+  reminderMs?: number;
+  ttlMs?: number;
+};
+
+export type CalculatorPromotionState = {
+  requestId: string;
+  phase: "pending" | "applied" | "declined" | "expired" | "cancelled";
+  currentStage: number;
+  remindersSent: number;
+};
+
+export const calculatorPromotionDecisionSignal = defineSignal<[{ decidedBy?: string }]>(
+  "calculatorPromotionDecision",
+);
+export const cancelCalculatorPromotionSignal = defineSignal("cancelCalculatorPromotion");
+export const calculatorPromotionState = defineQuery<CalculatorPromotionState>(
+  "calculatorPromotionState",
+);
+
+/**
+ * Durable multi-stage approval workflow for calculator library promotions & shared discovery opt-in:
+ * 1. Sleeps with zero workers held while awaiting each configured approval stage (SoD enforced in core).
+ * 2. Sends periodic SLA reminders and auto-expires unapproved requests after the configured TTL.
+ * 3. Re-reads authoritative state from conclave-core after every wakeup (never trusts signal payloads).
+ * 4. Idempotently applies approved promotions even if core's inline apply was interrupted.
+ */
+export async function calculatorPromotionApproval(
+  input: CalculatorPromotionInput,
+): Promise<CalculatorPromotionState> {
+  let decisionSeq = 0;
+  let cancelled = false;
+  const st: CalculatorPromotionState = {
+    requestId: input.requestId,
+    phase: "pending",
+    currentStage: 0,
+    remindersSent: 0,
+  };
+
+  setHandler(calculatorPromotionDecisionSignal, () => {
+    decisionSeq += 1;
+  });
+  setHandler(cancelCalculatorPromotionSignal, () => {
+    cancelled = true;
+  });
+  setHandler(calculatorPromotionState, () => st);
+
+  let req = await getCalculatorPromotion(input.requestId);
+  st.currentStage = req.current_stage ?? 0;
+
+  const reminderMs =
+    input.reminderMs ?? Math.max(1, req.reminder_hours ?? 24) * 60 * 60 * 1000;
+  const ttlMs =
+    input.ttlMs ?? Math.max(1, req.ttl_hours ?? 168) * 60 * 60 * 1000;
+  // Compute deadline from authoritative `created_at` when running on policy TTL (keep explicit test `ttlMs` relative to start).
+  const parsedCreated =
+    input.ttlMs === undefined && req.created_at ? Date.parse(req.created_at) : Number.NaN;
+  const deadline = Number.isFinite(parsedCreated) ? parsedCreated + ttlMs : Date.now() + ttlMs;
+  const maxPollMs = Math.min(reminderMs, 5 * 60 * 1000);
+  let nextReminderAt = Date.now() + reminderMs;
+
+  let lastStageNotified = -1;
+  while (req.status === "pending") {
+    if (cancelled) {
+      // Never trust a cancel signal blindly: re-read authoritative state from core first.
+      req = await getCalculatorPromotion(input.requestId);
+      if (req.status !== "pending") break;
+      cancelled = false;
+    }
+    st.phase = "pending";
+    st.currentStage = req.current_stage ?? 0;
+
+    if (lastStageNotified !== st.currentStage) {
+      await notifyCalculatorPromotionStage(input.requestId, false);
+      lastStageNotified = st.currentStage;
+      nextReminderAt = Date.now() + reminderMs;
+    }
+
+    const now = Date.now();
+    const remaining = deadline - now;
+    if (remaining <= 0) {
+      await expireCalculatorPromotion(input.requestId);
+      st.phase = "expired";
+      return st;
+    }
+
+    const untilReminder = Math.max(1, nextReminderAt - now);
+    const waitMs = Math.min(maxPollMs, untilReminder, remaining);
+    const seenSeq = decisionSeq;
+    const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
+
+    req = await getCalculatorPromotion(input.requestId);
+    if (req.status === "pending") {
+      if (cancelled) {
+        // Core is still pending despite cancel signal; ignore spurious cancel signal and keep watching.
+        cancelled = false;
+      }
+      if (!woke && Date.now() >= nextReminderAt && Date.now() < deadline) {
+        await notifyCalculatorPromotionStage(input.requestId, true);
+        st.remindersSent += 1;
+        nextReminderAt = Date.now() + reminderMs;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (req.status === "declined") {
+    st.phase = "declined";
+    return st;
+  }
+  if (req.status === "expired") {
+    st.phase = "expired";
+    return st;
+  }
+  if (req.status === "cancelled") {
+    st.phase = "cancelled";
+    return st;
+  }
+
+  if (req.status !== "applied") {
+    await applyCalculatorPromotion(input.requestId);
+  }
+  st.phase = "applied";
   return st;
 }

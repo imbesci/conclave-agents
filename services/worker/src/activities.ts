@@ -1,5 +1,6 @@
 import { ApplicationFailure, Context, heartbeat } from "@temporalio/activity";
 import {
+  type CalculatorPromotionRecord,
   type CoreClient,
   CoreHttpError,
   type FeatureRequestRecord,
@@ -226,4 +227,29 @@ export async function revertFeatureRequest(requestId: string): Promise<FeatureRe
 export async function expireFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
   const { core } = need();
   return orStop(core.expireFeatureRequest(requestId));
+}
+
+// ---------------------------------------------------------------- calculator promotion approval activities
+
+export async function getCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+  const { core } = need();
+  return orStop(core.getCalculatorPromotion(requestId));
+}
+
+export async function notifyCalculatorPromotionStage(
+  requestId: string,
+  reminder = false,
+): Promise<{ notified: string[] }> {
+  const { core } = need();
+  return orStop(core.notifyCalculatorPromotion(requestId, reminder));
+}
+
+export async function applyCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+  const { core } = need();
+  return orStop(core.applyCalculatorPromotion(requestId));
+}
+
+export async function expireCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
+  const { core } = need();
+  return orStop(core.expireCalculatorPromotion(requestId));
 }

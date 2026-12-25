@@ -466,7 +466,8 @@ export async function runHarness(
   );
   const oneLine = (raw: string | undefined, maxLen: number): string =>
     (raw ?? "")
-      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .replace(/[\x00-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
+      .replace(/[\u{E0000}-\u{E007F}]/gu, "")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/\s+/g, " ")
@@ -490,9 +491,12 @@ export async function runHarness(
   const wantRoomFiles = !isBackground || inScope("room_files.search") || inScope("room_files.read");
   const wantMemories = !isBackground || inScope("memory.read");
   const wantSkills = !isBackground || inScope("skills.load");
+  const wantCalculators =
+    (!isBackground || inScope("scenarios.list") || inScope("scenarios.run")) &&
+    (inScope("scenarios.list") || inScope("scenarios.run"));
   const wantHistory = !isBackground;
 
-  const [roomFiles, pinnedMemRes, taskSkills, historyRes] = await Promise.all([
+  const [roomFiles, pinnedMemRes, taskSkills, taskCalculators, historyRes] = await Promise.all([
     (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
       handleInitErr("room-files", []),
     ) ?? Promise.resolve([]),
@@ -501,6 +505,9 @@ export async function runHarness(
     ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
     (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(
       handleInitErr("skills", []),
+    ) ?? Promise.resolve([]),
+    (wantCalculators ? deps.core.listTaskCalculators?.(task.task_id) : undefined)?.catch(
+      handleInitErr("calculators", []),
     ) ?? Promise.resolve([]),
     // Room history is context for a conversation; for a background run it would only add labels and cost.
     (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
@@ -570,6 +577,32 @@ export async function runHarness(
           return `- /${oneLine(s.slug, 48)} (${nm}${desc ? `: ${desc}` : ""})`;
         }),
         "</available_skills>",
+      ].join("\n")
+    : undefined;
+
+  // M9: Reserve dedicated slots for room calculators (up to 10) + library calculators (up to 20, total 30).
+  const chosenCalculators = (() => {
+    const room = taskCalculators.filter((c) => c.source === "room").slice(0, 10);
+    const lib = taskCalculators
+      .filter((c) => c.source !== "room")
+      .slice(0, Math.max(0, 30 - room.length));
+    return [...lib, ...room];
+  })();
+
+  const calculatorsSummary = chosenCalculators.length
+    ? [
+        "<available_calculators>",
+        "Discoverable house-methodology & room calculators (prefer calling scenarios__run with slug/scenario_id over ad-hoc calculations when one matches; call scenarios__list for full input schemas):",
+        ...chosenCalculators.map((c) => {
+          const title = oneLine(c.title, 90);
+          const tag = oneLine(c.scope_label || c.scope, 40);
+          const hint = oneLine(c.when_to_use || c.description, 140);
+          if (c.source === "library" && c.slug) {
+            return `- slug=${oneLine(c.slug, 48)} [${tag}, v${c.version}] ${title}${hint ? ` — ${hint}` : ""}`;
+          }
+          return `- scenario_id=${oneLine(c.scenario_id, 64)} [${tag}, v${c.version}] ${title}${hint ? ` — ${hint}` : ""}`;
+        }),
+        "</available_calculators>",
       ].join("\n")
     : undefined;
 
@@ -811,6 +844,8 @@ export async function runHarness(
     roomFilesSummary,
     pinnedMemoriesSummary,
     skillsSummary,
+    calculatorsSummary,
+    hasDiscoverableCalculators: taskCalculators.length > 0,
     conversationHistorySummary,
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
     unavailableServers,

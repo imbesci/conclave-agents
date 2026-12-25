@@ -190,6 +190,17 @@ export class FakeCore {
     }
   >();
   scenarioErrorOnce: { status: number; detail: unknown } | null = null;
+  taskCalculators: Array<{
+    source: "library" | "room";
+    calc_id?: string;
+    slug?: string;
+    scope: string;
+    scope_label?: string;
+    version: number;
+    title: string;
+    when_to_use?: string;
+  }> = [];
+  scenarioRuns: Array<Record<string, unknown>> = [];
   diagrams = new Map<
     string,
     {
@@ -700,6 +711,45 @@ export class FakeCore {
     if (
       req.method === "GET" &&
       parts[1] === "tasks" &&
+      parts[3] === "calculators" &&
+      parts.length === 4
+    ) {
+      return send(res, 200, this.taskCalculators);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts[4] === "list"
+    ) {
+      return send(res, 200, {
+        calculators: this.taskCalculators,
+        count: this.taskCalculators.length,
+        label_ids: [],
+      });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts[4] === "run"
+    ) {
+      const b = (await body(req)) ?? {};
+      this.scenarioRuns.push(b);
+      return send(res, 200, {
+        source: "library",
+        ref_id: `clc_1@v1`,
+        slug: b.slug ?? "fund-net-irr",
+        scope: "division",
+        version: 1,
+        title: "Fund Net IRR",
+        results: [{ name: "net_return", label: "Net LP return", value: 0.124, text: "12.40%", tone: "good" }],
+        label_ids: [],
+      });
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
       parts[3] === "scenarios" &&
       parts.length === 5
     ) {
@@ -732,6 +782,45 @@ export class FakeCore {
       };
       this.scenarios.set(id, rec);
       return send(res, 201, rec);
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "calculators" &&
+      parts.length === 4
+    ) {
+      return send(res, 200, this.taskCalculators);
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts[4] === "list"
+    ) {
+      return send(res, 200, {
+        calculators: this.taskCalculators,
+        count: this.taskCalculators.length,
+        label_ids: [],
+      });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "scenarios" &&
+      parts[4] === "run"
+    ) {
+      const b = (await body(req)) ?? {};
+      this.scenarioRuns.push(b);
+      return send(res, 200, {
+        source: "library",
+        ref_id: `clc_1@v1`,
+        slug: b.slug ?? "fund-net-irr",
+        scope: "division",
+        version: 1,
+        title: "Fund Net IRR",
+        results: [{ name: "net_return", label: "Net LP return", value: 0.124, text: "12.40%", tone: "good" }],
+        label_ids: [],
+      });
     }
     if (
       req.method === "GET" &&
@@ -933,6 +1022,17 @@ export class FakeMcp {
     }
   >();
   scenarioErrorOnce: { status: number; detail: unknown } | null = null;
+  taskCalculators: Array<{
+    source: "library" | "room";
+    calc_id?: string;
+    slug?: string;
+    scope: string;
+    scope_label?: string;
+    version: number;
+    title: string;
+    when_to_use?: string;
+  }> = [];
+  scenarioRuns: Array<Record<string, unknown>> = [];
   diagrams = new Map<
     string,
     {
