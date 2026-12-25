@@ -749,6 +749,22 @@ export function validateModelOverride(
 
 export { clampThinkingLevel };
 
+/** OpenRouter sets credit aside for the longest answer a call may give, and refuses the call when the balance can't cover
+ * it. Some models allow about a million tokens, so ask for no more than an answer here ever needs. */
+export const MAX_OUTPUT_TOKENS = 65_536;
+
+/** Why a run stopped, in words for the person who asked. */
+export function failureReason(reason: string, detail?: unknown): string {
+  if (reason !== "model_error") return reason;
+  const said = typeof detail === "string" ? detail : detail == null ? "" : JSON.stringify(detail);
+  const status = /^\s*(\d{3})\b/.exec(said)?.[1];
+  if (status === "402" || /requires more credits|insufficient credits/i.test(said))
+    return "the model account has run low on credit. An admin can add credit, or you can pick a cheaper model and ask again";
+  if (status === "429") return "the model is getting too many requests right now. Try again in a minute, or pick another model";
+  if (status === "401" || status === "403") return "the model provider refused the saved key. An admin can check it in Admin, Platform";
+  return "the model returned an error. Try again, or pick another model";
+}
+
 function createConclaveOpenRouterProvider() {
   const base = openrouterProvider();
   const customBaseUrl =
@@ -757,8 +773,11 @@ function createConclaveOpenRouterProvider() {
     customBaseUrl ?? base.baseUrl ?? "https://openrouter.ai/api/v1";
   const dynamicModels = new Map<string, Model<"openai-completions">>();
 
-  const applyBase = <T extends Model<Api>>(m: T): T =>
-    customBaseUrl ? ({ ...m, baseUrl: customBaseUrl } as T) : m;
+  const applyBase = <T extends Model<Api>>(m: T): T => ({
+    ...m,
+    ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
+    maxTokens: Math.min(m.maxTokens, MAX_OUTPUT_TOKENS),
+  });
 
   const ensureModel = (
     rawId: string,
@@ -799,8 +818,8 @@ function createConclaveOpenRouterProvider() {
     ],
     getAllModels: () => [
       ...(base.getAllModels ? base.getAllModels() : base.getModels()).map((m) =>
-        customBaseUrl && "baseUrl" in m ? { ...m, baseUrl: customBaseUrl } : m,
-      ),
+        "maxTokens" in m ? applyBase(m as Model<Api>) : m,
+      ) as ReturnType<NonNullable<typeof base.getAllModels>>,
       ...dynamicModels.values(),
     ],
   };

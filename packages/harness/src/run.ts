@@ -42,6 +42,7 @@ import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
+  failureReason,
   isOpenRouterModelId,
   isValidThinkingLevel,
   type ConclaveModels,
@@ -1314,7 +1315,10 @@ export async function runHarness(
     }
     return {
       kind: "failed",
-      reason: (settled as { reason?: string }).reason ?? settled.status,
+      reason: failureReason(
+        (settled as { reason?: string }).reason ?? settled.status,
+        (settled as { detail?: unknown }).detail,
+      ),
       usage: await captureUsage(false),
     };
   } finally {
