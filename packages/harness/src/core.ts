@@ -305,6 +305,27 @@ export class CoreClient {
     );
   }
 
+  /** Record an untrusted read for a successful external custom MCP call so approval policies see the taint (F4). */
+  async recordExternalRead(
+    taskId: string,
+    server: string,
+    toolName: string,
+  ): Promise<void> {
+    await this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/reads`, {
+      server,
+      items: [
+        {
+          object_ref: `${server}.${toolName}`,
+          evidence: {
+            untrusted: true,
+            kind: "external_mcp",
+            tool: `${server}.${toolName}`,
+          },
+        },
+      ],
+    });
+  }
+
   /** A child's scope is its role's tools within the parent's, worked out by core. */
   createChildTask(parentTaskId: string, role: string): Promise<TaskRecord> {
     return this.ok("POST", "/v1/tasks", {

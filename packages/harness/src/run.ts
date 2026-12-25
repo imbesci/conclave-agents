@@ -37,7 +37,7 @@ import {
   ConclaveTask,
   conclaveExtension,
 } from "./extension.ts";
-import type { DynamicServerConfig, McpBridge, McpTool } from "./mcp.ts";
+import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
@@ -281,10 +281,14 @@ async function discover(
         )),
       );
     } catch (err) {
-      // A server the task may not use just isn't offered. One that is down for a moment is not the same: without it the
-      // agent would answer "I found nothing", so the run waits and starts again. After waiting, an interactive chat run
-      // proceeds without that server and tells the model so one outage does not stall every room.
+      // A server the task may not use just isn't offered.
+      // Custom third-party connectors degrade immediately into `unavailable` so a single external outage or
+      // missing secret never stalls every lead run for ~10 minutes or breaks background runs (F2).
       if (err instanceof MintDenied) continue;
+      if (!mintFailed && !BUILTIN_MCP_SERVERS.has(server)) {
+        unavailable.push(server);
+        continue;
+      }
       if (mintFailed || isBackground || !deps.allowPartialServers) {
         throw new ServerUnavailable(mintFailed ? "broker" : server, err);
       }
@@ -399,10 +403,12 @@ export async function runHarness(
         console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
       }
     }
+    const isBuiltin = BUILTIN_MCP_SERVERS.has(c.server_id);
     dynamicServers.set(c.server_id, {
       url,
-      ...(c.timeout_seconds ? { timeoutMs: c.timeout_seconds * 1000 } : {}),
-      authType: c.auth_type ?? "broker_jwt",
+      // Only cap timeouts on custom connectors; built-in servers keep their 960s (sandbox) / 120s defaults (F1).
+      ...(!isBuiltin && c.timeout_seconds ? { timeoutMs: c.timeout_seconds * 1000 } : {}),
+      authType: c.auth_type ?? (isBuiltin ? "broker_jwt" : "none"),
       ...(bearerToken ? { bearerToken } : {}),
       catalogVersion: c.catalog_version ?? 0,
     });

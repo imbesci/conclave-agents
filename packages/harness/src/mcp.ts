@@ -8,6 +8,14 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+export const BUILTIN_MCP_SERVERS = new Set([
+  "store1",
+  "docs",
+  "crm",
+  "actions",
+  "sandbox",
+]);
+
 export type McpTool = {
   server: string;
   name: string;
@@ -48,6 +56,71 @@ export function parseServers(spec: string): Record<string, string> {
   return out;
 }
 
+const BLOCKED_METADATA_HOSTS = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "169.254.169.254",
+  "fd00:ec2::254",
+]);
+const OBFUSCATED_IPV4_PART = /^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)$/i;
+
+/** Reject cloud metadata, link-local, obfuscated numeric/hex IPs, embedded credentials, and non-HTTP schemes (F6). */
+export function assertSafeConnectorUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`connector URL must use http:// or https:// (got ${parsed.protocol})`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("connector URL must not contain embedded credentials");
+  }
+  if (parsed.hash) {
+    throw new Error("connector URL must not contain a fragment");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  if (!host) throw new Error("connector URL must include a hostname");
+  if (BLOCKED_METADATA_HOSTS.has(host)) {
+    throw new Error(`connector host ${host} is blocked`);
+  }
+  if (
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host.startsWith("169.254.") ||
+    host.startsWith("fe80:") ||
+    host.includes("::ffff:169.254.")
+  ) {
+    throw new Error(`connector address ${host} is blocked`);
+  }
+  const parts = host.split(".");
+  if (parts.length >= 1 && parts.length <= 4 && parts.every((p) => OBFUSCATED_IPV4_PART.test(p))) {
+    // Only allow canonical dotted-quad decimal IPv4 (no decimal-int, hex, or leading-zero octal forms).
+    const canonical =
+      parts.length === 4 &&
+      parts.every((p) => /^(?:0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
+    if (!canonical) {
+      throw new Error(`connector host ${host} uses non-canonical IP notation`);
+    }
+  }
+  return parsed;
+}
+
+/** Compute the effective timeout for an MCP tool call; built-in servers never drop below their default (F1). */
+export function resolveMcpCallTimeout(
+  server: string,
+  timeoutMs?: number,
+  override?: DynamicServerConfig,
+): number {
+  const defaultTimeout = server === "sandbox" ? 960_000 : 120_000;
+  const envTimeout = Number(process.env.CONCLAVE_MCP_TIMEOUT_MS || "0");
+  const baseDefault = envTimeout > 0 ? envTimeout : defaultTimeout;
+  if (timeoutMs !== undefined) return timeoutMs;
+  if (override?.timeoutMs) {
+    return BUILTIN_MCP_SERVERS.has(server)
+      ? Math.max(baseDefault, override.timeoutMs)
+      : override.timeoutMs;
+  }
+  return baseDefault;
+}
+
 type CacheEntry = {
   tools: McpTool[];
   fetchedAt: number;
@@ -55,14 +128,28 @@ type CacheEntry = {
   version: number;
 };
 
+type FailureEntry = {
+  failedAt: number;
+  url: string;
+  version: number;
+  error: string;
+};
+
 const DEFAULT_CATALOG_TTL_MS = Number(process.env.CONCLAVE_MCP_CATALOG_TTL_MS ?? 60_000);
+const DEFAULT_NEGATIVE_TTL_MS = Number(process.env.CONCLAVE_MCP_NEGATIVE_TTL_MS ?? 30_000);
+const CUSTOM_LIST_TIMEOUT_MS = 8_000;
 
 export class McpBridge {
   readonly servers: Record<string, string>;
   private readonly tools = new Map<string, CacheEntry>();
+  private readonly failures = new Map<string, FailureEntry>();
   private readonly ttlMs: number;
+  private readonly negativeTtlMs: number;
 
-  constructor(servers?: Record<string, string>, opts?: { catalogTtlMs?: number }) {
+  constructor(
+    servers?: Record<string, string>,
+    opts?: { catalogTtlMs?: number; negativeTtlMs?: number },
+  ) {
     this.servers =
       servers ??
       parseServers(
@@ -71,16 +158,21 @@ export class McpBridge {
             "actions=http://localhost:8204/mcp,sandbox=http://localhost:8301/mcp",
       );
     this.ttlMs = opts?.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS;
+    this.negativeTtlMs = opts?.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
   }
 
   private async connect(
     server: string,
     token: string | undefined,
     override?: DynamicServerConfig,
+    connectTimeoutMs?: number,
   ): Promise<Client> {
-    const url = (override?.url || this.servers[server] || "").trim();
-    if (!url) throw new Error(`no MCP server configured for ${server}`);
-    const authType = override?.authType ?? "broker_jwt";
+    const rawUrl = (override?.url || this.servers[server] || "").trim();
+    if (!rawUrl) throw new Error(`no MCP server configured for ${server}`);
+    const parsedUrl = BUILTIN_MCP_SERVERS.has(server)
+      ? new URL(rawUrl)
+      : assertSafeConnectorUrl(rawUrl);
+    const authType = override?.authType ?? (BUILTIN_MCP_SERVERS.has(server) ? "broker_jwt" : "none");
     const headers: Record<string, string> = {};
     if (authType === "bearer_secret") {
       if (!override?.bearerToken) {
@@ -90,11 +182,23 @@ export class McpBridge {
     } else if (authType === "broker_jwt" && token) {
       headers.authorization = `Bearer ${token}`;
     }
-    const transport = new StreamableHTTPClientTransport(new URL(url), {
+    const noRedirectFetch: typeof fetch = async (input, init) => {
+      const mergedSignal =
+        connectTimeoutMs && !init?.signal
+          ? AbortSignal.timeout(connectTimeoutMs)
+          : init?.signal;
+      return fetch(input, {
+        ...init,
+        redirect: "error",
+        ...(mergedSignal ? { signal: mergedSignal } : {}),
+      });
+    };
+    const transport = new StreamableHTTPClientTransport(parsedUrl, {
       requestInit: Object.keys(headers).length ? { headers } : undefined,
+      fetch: noRedirectFetch,
     });
     const client = new Client({ name: "conclave-agents", version: "0.1.0" });
-    await client.connect(transport);
+    await client.connect(transport, connectTimeoutMs ? { timeout: connectTimeoutMs } : undefined);
     return client;
   }
 
@@ -106,6 +210,7 @@ export class McpBridge {
   ): Promise<McpTool[]> {
     const url = (override?.url || this.servers[server] || "").trim();
     const version = override?.catalogVersion ?? 0;
+    const isCustom = !BUILTIN_MCP_SERVERS.has(server);
     const cached = this.tools.get(server);
     if (
       cached &&
@@ -115,20 +220,50 @@ export class McpBridge {
     ) {
       return cached.tools;
     }
+    if (isCustom) {
+      const failed = this.failures.get(server);
+      if (
+        failed &&
+        failed.url === url &&
+        failed.version === version &&
+        Date.now() - failed.failedAt < this.negativeTtlMs
+      ) {
+        throw new Error(failed.error);
+      }
+    }
     const jwt = await token();
-    const client = await this.connect(server, jwt, override);
+    const listTimeout = isCustom
+      ? Math.min(override?.timeoutMs ?? CUSTOM_LIST_TIMEOUT_MS, CUSTOM_LIST_TIMEOUT_MS)
+      : undefined;
     try {
-      const { tools } = await client.listTools();
-      const out = tools.map((t) => ({
-        server,
-        name: t.name,
-        description: t.description ?? "",
-        inputSchema: t.inputSchema as Record<string, unknown>,
-      }));
-      this.tools.set(server, { tools: out, fetchedAt: Date.now(), url, version });
-      return out;
-    } finally {
-      await client.close();
+      const client = await this.connect(server, jwt, override, listTimeout);
+      try {
+        const { tools } = await client.listTools(
+          undefined,
+          listTimeout ? { timeout: listTimeout } : undefined,
+        );
+        const out = tools.map((t) => ({
+          server,
+          name: t.name,
+          description: t.description ?? "",
+          inputSchema: t.inputSchema as Record<string, unknown>,
+        }));
+        this.failures.delete(server);
+        this.tools.set(server, { tools: out, fetchedAt: Date.now(), url, version });
+        return out;
+      } finally {
+        await client.close();
+      }
+    } catch (err) {
+      if (isCustom) {
+        this.failures.set(server, {
+          failedAt: Date.now(),
+          url,
+          version,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      throw err;
     }
   }
 
@@ -137,8 +272,13 @@ export class McpBridge {
   }
 
   invalidate(server?: string): void {
-    if (server) this.tools.delete(server);
-    else this.tools.clear();
+    if (server) {
+      this.tools.delete(server);
+      this.failures.delete(server);
+    } else {
+      this.tools.clear();
+      this.failures.clear();
+    }
   }
 
   async call(
@@ -149,11 +289,8 @@ export class McpBridge {
     timeoutMs?: number,
     override?: DynamicServerConfig,
   ): Promise<McpResult> {
-    const client = await this.connect(server, token, override);
-    const defaultTimeout = server === "sandbox" ? 960_000 : 120_000;
-    const envTimeout = Number(process.env.CONCLAVE_MCP_TIMEOUT_MS || "0");
-    const effectiveTimeout =
-      timeoutMs ?? override?.timeoutMs ?? (envTimeout > 0 ? envTimeout : defaultTimeout);
+    const effectiveTimeout = resolveMcpCallTimeout(server, timeoutMs, override);
+    const client = await this.connect(server, token, override, Math.min(effectiveTimeout, 30_000));
     try {
       const result = await client.callTool(
         { name: tool, arguments: args },

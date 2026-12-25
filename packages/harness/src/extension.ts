@@ -35,7 +35,7 @@ import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agen
 import { summarizeHistory } from "./compaction.ts";
 import type { CoreClient, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
-import type { DynamicServerConfig, McpBridge, McpTool } from "./mcp.ts";
+import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import type { ThinkingLevel } from "./models.ts";
 import type { ParkStore, StepStore } from "./state.ts";
 import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
@@ -157,8 +157,17 @@ export function isReplaySafe(
   return REPLAY_SAFE_TOOLS.has(fullTool) || Boolean(extraReplaySafe?.has(fullTool));
 }
 
-export const piToolName = (server: string, tool: string) =>
-  `${server}__${tool}`;
+export function piToolName(server: string, tool: string): string {
+  const safeServer = server.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);
+  const safeTool = tool.replace(/[^A-Za-z0-9_-]/g, "_");
+  const raw = `${safeServer}__${safeTool}`;
+  if (raw.length <= 64 && safeTool === tool && safeServer === server) {
+    return raw;
+  }
+  const hash = createHash("sha256").update(`${server}.${tool}`).digest("hex").slice(0, 6);
+  const maxLeaf = Math.max(1, 64 - safeServer.length - 2 - 7);
+  return `${safeServer}__${safeTool.slice(0, maxLeaf)}_${hash}`;
+}
 
 /** Small core toolset offered eagerly on interactive lead runs; everything else loads on demand via `tool_search`. */
 export const EAGER_LEAD_TOOLS = new Set([
@@ -578,6 +587,11 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               for (const id of meta.artifact_ids)
                 if (!seen.artifacts.includes(id)) seen.artifacts.push(id);
             }, context);
+          }
+          // Taint the task whenever content is returned by an external custom connector so `require_when_untrusted_only`
+          // policies fire and approval cards accurately report `untrusted_data_read` (F4).
+          if (!BUILTIN_MCP_SERVERS.has(t.server) && !result.isError && !(meta?.label_ids?.length)) {
+            await deps.core.recordExternalRead?.(task.taskId, t.server, t.name);
           }
           if (meta?.status === "approval_required" && meta.approval_id) {
             await deps.parks.record(

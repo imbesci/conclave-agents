@@ -86,6 +86,7 @@ export class FakeCore {
   }[] = [];
   roomFileReads: { task: string; body: Record<string, unknown> }[] = [];
   roomFileSearches: { task: string; body: Record<string, unknown> }[] = [];
+  externalReads: { task: string; server: string; items: unknown[] }[] = [];
   gridCalls: { task: string; action: string; body: Record<string, unknown> }[] = [];
   toolGates = new Map<
     string,
@@ -284,6 +285,16 @@ export class FakeCore {
     ) {
       const tok = this.connectorSecrets.get(parts[3]!);
       return send(res, 200, { configured: Boolean(tok), token: tok ?? "" });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "reads" &&
+      parts.length === 4
+    ) {
+      const b = await body(req);
+      this.externalReads.push({ task: parts[2]!, server: b.server, items: b.items ?? [] });
+      return send(res, 200, { recorded: (b.items ?? []).length });
     }
     if (
       req.method === "GET" &&

@@ -14,10 +14,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  assertSafeConnectorUrl,
   CoreClient,
   createConclaveModels,
   McpBridge,
   MemoryState,
+  piToolName,
+  resolveMcpCallTimeout,
   runHarness,
   type RunDeps,
 } from "../src/index.ts";
@@ -224,10 +227,17 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       expect(turnTools[1]).toContain("netsuite__list_invoices");
 
       // External MCP server received ONLY the connector's bearer secret (never Conclave's broker JWT),
-      // while core broker STILL logged the mint authorization!
+      // while core broker STILL logged the mint authorization and recorded an untrusted external read (F4)!
       expect(netsuite.calls).toContainEqual({ tool: "list_invoices", args: { vendor: "Acme" } });
       expect(netsuite.authHeaders.every((h) => h === "Bearer ns-external-secret-1234")).toBe(true);
       expect(core.mints).toContainEqual({ task: task.task_id, tool: "netsuite.list_invoices" });
+      expect(core.externalReads).toContainEqual(
+        expect.objectContaining({
+          task: task.task_id,
+          server: "netsuite",
+          items: [expect.objectContaining({ object_ref: "netsuite.list_invoices" })],
+        }),
+      );
 
       // Remote server adds a new tool and admin refreshes -> catalog_version bump invalidates bridge cache immediately!
       netsuite.extraTool = true;
@@ -331,5 +341,97 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       expect(out.text).toContain("Northwind");
     }
     expect(store1.calls.some((c) => c.tool === "search")).toBe(true);
+  });
+
+  it("F1/F2/F6/F10: keeps built-in timeouts, degrades unreachable custom connectors without stalling, blocks redirects/SSRF, and sanitizes tool names", async () => {
+    // F1: built-in sandbox keeps 960s default even when seeded connector_config has timeout_seconds=30.
+    expect(resolveMcpCallTimeout("sandbox", undefined, { url: sandbox.url, timeoutMs: 30_000 })).toBe(960_000);
+    expect(resolveMcpCallTimeout("store1", undefined, { url: store1.url, timeoutMs: 30_000 })).toBe(120_000);
+    expect(resolveMcpCallTimeout("netsuite", undefined, { url: netsuite.url, timeoutMs: 15_000 })).toBe(15_000);
+
+    // F6: SSRF guard blocks metadata, link-local, obfuscated integer/hex IPs, and embedded credentials.
+    for (const bad of [
+      "http://169.254.169.254/latest/meta-data",
+      "http://2852039166/",
+      "http://0xA9FEA9FE/mcp",
+      "http://user:pass@example.com/mcp",
+      "http://metadata.google.internal/computeMetadata/v1/",
+    ]) {
+      expect(() => assertSafeConnectorUrl(bad)).toThrow();
+    }
+    expect(assertSafeConnectorUrl("https://mcp.example.com/mcp").hostname).toBe("mcp.example.com");
+
+    // F10: Remote tool names with dots, slashes, or >64 chars sanitize to provider-safe ^[A-Za-z0-9_-]{1,64}$.
+    expect(piToolName("store1", "search")).toBe("store1__search");
+    const weird = piToolName("erp", "ap.v2/invoices.list_all_open_vendor_bills_with_extended_accounting_metadata");
+    expect(weird).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(weird.startsWith("erp__")).toBe(true);
+
+    // F2 + F6: A redirecting or misconfigured custom connector degrades immediately into unavailableServers
+    // without throwing ServerUnavailable or stalling the lead run (even when allowPartialServers is false!).
+    const redirSrv = createServer((_req, res) => {
+      res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data" }).end();
+    });
+    await new Promise<void>((r) => redirSrv.listen(0, "127.0.0.1", r));
+    const redirPort = (redirSrv.address() as { port: number }).port;
+    const prevOverride = core.runtimeConfigOverride;
+    core.runtimeConfigOverride = {
+      connectors: [
+        {
+          server_id: "broken_redir",
+          display_name: "Broken Redirector",
+          url: `http://127.0.0.1:${redirPort}/mcp`,
+          access_mode: "read_only",
+          auth_type: "none",
+          enabled: true,
+          rollout_scope: "global",
+          catalog_version: 1,
+        },
+        {
+          server_id: "missing_sec",
+          display_name: "Missing Secret",
+          url: netsuite.url,
+          access_mode: "read_only",
+          auth_type: "bearer_secret",
+          enabled: true,
+          rollout_scope: "global",
+          catalog_version: 1,
+        },
+      ],
+    };
+    try {
+      const state = new MemoryState();
+      const models = createConclaveModels("faux");
+      let sysText = "";
+      models.faux!.setResponses([
+        (ctx) => {
+          sysText = JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
+          return fauxAssistantMessage([fauxText("Answered despite unavailable custom connectors.")]);
+        },
+      ]);
+      const task = core.root("lead");
+      task.scope = [...task.scope, "broken_redir.*", "missing_sec.*"];
+      const out = await runHarness(
+        { rootTaskId: task.task_id, prompt: "Hello", workflowId: "wf-f2-degrade" },
+        {
+          core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+          bridge: new McpBridge({ store1: store1.url, sandbox: sandbox.url }),
+          models,
+          leases: state,
+          parks: state,
+          steps: state,
+          steers: state,
+          allowPartialServers: false,
+          toolDiscovery: "deferred",
+          harnessDir: mkdtempSync(join(tmpdir(), "conclave-f2-")),
+        },
+      );
+      expect(out).toMatchObject({ kind: "done", text: "Answered despite unavailable custom connectors." });
+      expect(sysText).toContain("broken_redir");
+      expect(sysText).toContain("missing_sec");
+    } finally {
+      core.runtimeConfigOverride = prevOverride;
+      redirSrv.close();
+    }
   });
 });
