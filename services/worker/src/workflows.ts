@@ -40,6 +40,8 @@ export type TaskInput = {
   prompt: string;
   modelId?: string;
   thinkingLevel?: TaskThinkingLevel;
+  /** What the person asked the agent to focus on: sandbox, research or audit. */
+  mode?: string;
 };
 export type ScheduledPlaybookInput = {
   playbookId: string;
@@ -212,6 +214,7 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
           budgetMs: remainingMs,
           ...(input.modelId ? { modelId: input.modelId } : {}),
           ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+          ...(input.mode ? { mode: input.mode } : {}),
         }),
       );
     } catch (err) {

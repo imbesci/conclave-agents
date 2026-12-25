@@ -19,7 +19,7 @@ import { request as httpsRequest } from "node:https";
 import { readFileSync } from "node:fs";
 
 import { type Client, ScheduleNotFoundError } from "@temporalio/client";
-import { agent } from "@conclave/agent-defs";
+import { agent, chatRun, MODES } from "@conclave/agent-defs";
 import {
   CoreClient,
   CoreHttpError,
@@ -171,6 +171,9 @@ export function createApi(deps: Deps) {
         const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
         return send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
       }
+      if (req.method === "GET" && url.pathname === "/v1/modes") {
+        return send(res, 200, Object.entries(MODES).map(([id, m]) => ({ id, ...m })));
+      }
       if (req.method === "POST" && url.pathname === "/v1/runs") {
         let b: any;
         try {
@@ -182,11 +185,12 @@ export function createApi(deps: Deps) {
           return send(res, 400, {
             detail: "space_id and requested_by are required",
           });
-        const role = b.role ?? "lead";
+        const asked = b.role ?? "lead";
+        const { role, mode } = chatRun(String(asked));
         try {
           agent(role);
         } catch {
-          return send(res, 400, { detail: `unknown agent role ${role}` });
+          return send(res, 400, { detail: `unknown agent role ${asked}` });
         }
         let modelId: string | undefined;
         if (b.model_id !== undefined && b.model_id !== null && String(b.model_id).trim() !== "") {
@@ -234,7 +238,7 @@ export function createApi(deps: Deps) {
             deps.temporal,
             task.task_id,
             String(b.prompt ?? ""),
-            { modelId, thinkingLevel },
+            { modelId, thinkingLevel, mode },
           );
         } catch (err) {
           // Release concurrency slot cleanly if Temporal fails to start the workflow.

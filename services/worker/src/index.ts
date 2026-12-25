@@ -68,7 +68,7 @@ export async function startTask(
   client: Client,
   rootTaskId: string,
   prompt: string,
-  opts?: { modelId?: string; thinkingLevel?: TaskThinkingLevel },
+  opts?: { modelId?: string; thinkingLevel?: TaskThinkingLevel; mode?: string },
 ): Promise<string> {
   const workflowId = workflowIdFor(rootTaskId);
   const arg: TaskInput = {
@@ -76,6 +76,7 @@ export async function startTask(
     prompt,
     ...(opts?.modelId ? { modelId: opts.modelId } : {}),
     ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+    ...(opts?.mode ? { mode: opts.mode } : {}),
   };
   await client.workflow.start(agentTask, {
     taskQueue: TASK_QUEUE,

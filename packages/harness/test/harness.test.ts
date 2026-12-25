@@ -7,7 +7,7 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { AGENTS } from "@conclave/agent-defs";
+import { AGENTS, chatRun } from "@conclave/agent-defs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -374,6 +374,38 @@ describe("runHarness", () => {
     } finally {
       core.runtimeConfigOverride = prevOverride;
     }
+  });
+
+  it("adds a mode's instructions to the root agent, and an admin's words replace them", async () => {
+    expect(chatRun("analyst")).toEqual({ role: "lead", mode: "sandbox" });
+    expect(chatRun("lead")).toEqual({ role: "lead" });
+    expect(chatRun("watcher")).toEqual({ role: "watcher" });
+    const seen: string[] = [];
+    const run = async (mode: string) => {
+      const d = deps();
+      d.models.faux!.setResponses([
+        (ctx) => {
+          seen.push(JSON.stringify(ctx.messages.filter((m) => m.role === "system")));
+          return fauxAssistantMessage([fauxText("Ok.")]);
+        },
+      ]);
+      const t = core.root("lead");
+      await runHarness({ rootTaskId: t.task_id, prompt: "Hi", workflowId: `wf-mode-${seen.length}`, mode }, d);
+    };
+    const before = core.runtimeConfigOverride;
+    try {
+      await run("audit");
+      core.runtimeConfigOverride = { system_prompts: { lead: "HOUSE_STYLE", mode_audit: "OUR_AUDIT_RULES" } };
+      await run("audit");
+      await run("nonsense");
+    } finally {
+      core.runtimeConfigOverride = before;
+    }
+    expect(seen[0]).toContain("The person chose Audit");
+    expect(seen[1]).toContain("HOUSE_STYLE");
+    expect(seen[1]).toContain("OUR_AUDIT_RULES");
+    expect(seen[1]).not.toContain("The person chose Audit");
+    expect(seen[2]).not.toContain("OUR_AUDIT_RULES");
   });
 
   it("aborts immediately when the cancellation signal fires", async () => {

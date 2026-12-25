@@ -21,7 +21,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createToolSearchExtension, createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import { agent, serversOf, toolMatches } from "@conclave/agent-defs";
+import { agent, modeInstructions, serversOf, toolMatches } from "@conclave/agent-defs";
 
 import {
   CoreHttpError,
@@ -87,6 +87,8 @@ export type RunInput = {
   workflowId: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  /** What the person asked the agent to focus on; adds instructions to the root agent only. */
+  mode?: string;
   decisions?: { approvalId: string; piTaskId: string; status: string }[];
   steers?: {
     steerId: string;
@@ -886,7 +888,10 @@ export async function runHarness(
     }
     const rootModel = precheckedRootModel;
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
-    const rootInstructions = resolveInstructionsForRole(def.role).trim();
+    const rootInstructions = [
+      resolveInstructionsForRole(def.role).trim(),
+      modeInstructions(input.mode, rtCfg?.system_prompts),
+    ].filter(Boolean).join("\n\n");
     const roleTools = conclave.toolsFor(def.role, task.scope);
     const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
     const root = await harness.root(context, {
