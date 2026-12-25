@@ -177,6 +177,11 @@ export const EAGER_LEAD_TOOLS = new Set([
   "room_files__read",
   "sandbox__python",
   "memory__read",
+  "workflow_state__list",
+  "workflow_state__get",
+  "workflow_state__set",
+  "digest__publish",
+  "digest__feedback",
 ]);
 
 const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
@@ -190,6 +195,9 @@ const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
   grids: "Data room review grids across uploaded files",
   actions: "Outbound actions such as sending email (requires approval)",
   delegate: "Delegate focused research or claim verification to specialist roles",
+  workflow_state: "Persistent cross-run JSON state for autonomous workflow agents",
+  digest: "Daily Digest news feed publishing and user feedback signals",
+  events: "Emit canonical events onto the Conclave Event Bus to chain downstream workflows",
 };
 
 type Deps = {
@@ -483,6 +491,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
         try {
           // Declarative approval policy gate: allows admins to add multi-stage approvals to ANY tool at runtime.
           // Tools in SERVER_GATED_TOOLS (sandbox.export, sandbox.snapshot) evaluate the same policy server-side bound to file bytes + SHA-256.
+          let approvedId: string | undefined = api.checkpoint?.approvalId;
           if (!SERVER_GATED_TOOLS.has(full)) {
             let gate: Awaited<ReturnType<CoreClient["checkToolApproval"]>>;
             try {
@@ -537,10 +546,13 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
                 checkpoint: { approvalId: gate.approval_id },
               };
             }
+            if (gate.status === "approved" && gate.approval_id) {
+              approvedId = gate.approval_id;
+            }
           }
           let token: string;
           try {
-            token = await deps.core.mint(task.taskId, full);
+            token = await deps.core.mint(task.taskId, full, approvedId);
           } catch (err) {
             if (err instanceof BrokerUnavailable) {
               await recordStep("failed", { error: "Could not be reached" });
@@ -1711,6 +1723,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     );
   };
 
+  const WORKFLOW_FEATURE_DOMAINS = new Set(["workflow_state", "digest", "events"]);
   const toolsFor = (
     role: string,
     scope?: readonly string[],
@@ -1722,7 +1735,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         const srv = full.split(".")[0]!;
         const roleAllows =
           patternMatchesAny(exposed, full) ||
-          (role === "lead" && dynamicServerIds.has(srv));
+          (role === "lead" && (dynamicServerIds.has(srv) || WORKFLOW_FEATURE_DOMAINS.has(srv)));
         return roleAllows && (!scope || patternMatchesAny(scope, full));
       })
       .map(([, tool]) => tool);

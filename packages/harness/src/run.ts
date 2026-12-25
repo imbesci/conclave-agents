@@ -351,9 +351,13 @@ export async function runHarness(
   const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
   const task = await allDeps.core.getTask(input.rootTaskId);
+  const isWorkflow = task.purpose === "workflow" && !task.result_schema;
   const isBackground =
     Boolean(task.purpose && task.purpose !== "chat") || Boolean(task.result_schema);
-  const resultSchema = task.purpose && task.purpose !== "chat" ? (task.result_schema ?? undefined) : undefined;
+  const resultSchema =
+    task.purpose && task.purpose !== "chat" && !isWorkflow
+      ? (task.result_schema ?? undefined)
+      : undefined;
   // A background run answers to the feature that asked, not to the room, so nothing it does is streamed there.
   const deps: RunDeps = isBackground
     ? { ...allDeps, core: Object.create(allDeps.core, { pushStream: { value: undefined } }) as CoreClient }
@@ -404,6 +408,25 @@ export async function runHarness(
         if (sec.configured && sec.token.trim()) bearerToken = sec.token.trim();
       } catch (err) {
         console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
+      }
+    } else if (c.auth_type === "user_oauth" && scopeServersSet.has(c.server_id)) {
+      try {
+        const sec = await deps.core.getInternalConnectorUserSecret?.(
+          c.server_id,
+          task.task_id,
+          task.requested_by,
+        );
+        if (sec?.configured && sec.token.trim()) {
+          bearerToken = sec.token.trim();
+        } else {
+          // User has not connected their personal OAuth account, or shared-room guard blocked it; skip gracefully.
+          disabledConnectors.add(c.server_id);
+          continue;
+        }
+      } catch (err) {
+        console.warn(`conclave-harness: failed to fetch user OAuth token for ${c.server_id}:`, err);
+        disabledConnectors.add(c.server_id);
+        continue;
       }
     }
     const isBuiltin = BUILTIN_MCP_SERVERS.has(c.server_id);
@@ -743,7 +766,7 @@ export async function runHarness(
   const stopping = new AbortController();
   const isFauxTestModel = !activeModels.liveSwitchable && Boolean(activeModels.faux);
   const useDeferredDiscovery =
-    !isBackground &&
+    (!isBackground || isWorkflow) &&
     def.role === "lead" &&
     (deps.toolDiscovery === "deferred" ||
       (deps.toolDiscovery !== "eager" && !isFauxTestModel));
@@ -891,6 +914,7 @@ export async function runHarness(
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
     const rootInstructions = [
       resolveInstructionsForRole(def.role).trim(),
+      isWorkflow && task.workflow_instructions?.trim() ? task.workflow_instructions.trim() : "",
       modeInstructions(input.mode, rtCfg?.system_prompts),
     ].filter(Boolean).join("\n\n");
     const roleTools = conclave.toolsFor(def.role, task.scope);

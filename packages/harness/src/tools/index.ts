@@ -9,9 +9,12 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import type { CoreClient } from "../core.ts";
+import { DIGEST_TOOLS } from "./digest.ts";
+import { EVENT_TOOLS } from "./events.ts";
 import { GRIDS_TOOLS } from "./grids.ts";
 import { monitorTools } from "./monitors.ts";
 import { SCENARIO_TOOLS } from "./scenarios.ts";
+import { WORKFLOW_STATE_TOOLS } from "./workflow-state.ts";
 
 export type FeatureTool = {
   /** `server.name`, e.g. `monitors.create`. The model sees `monitors__create`. */
@@ -36,4 +39,11 @@ export type FeatureTool = {
   }>;
 };
 
-export const FEATURE_TOOLS: FeatureTool[] = [...SCENARIO_TOOLS, ...GRIDS_TOOLS, ...monitorTools];
+export const FEATURE_TOOLS: FeatureTool[] = [
+  ...SCENARIO_TOOLS,
+  ...GRIDS_TOOLS,
+  ...monitorTools,
+  ...WORKFLOW_STATE_TOOLS,
+  ...DIGEST_TOOLS,
+  ...EVENT_TOOLS,
+];

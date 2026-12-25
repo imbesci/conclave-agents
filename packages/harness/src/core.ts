@@ -13,11 +13,15 @@ export type TaskRecord = {
   scope: string[];
   status: string;
   token_budget?: number | null;
-  /** "chat", or the feature that started this run in the background. */
+  /** "chat", "workflow", or the feature that started this run in the background. */
   purpose?: string;
   purpose_ref?: string | null;
   /** Set on background runs: the agent must end by calling submit_result with JSON that matches this schema. */
   result_schema?: Record<string, unknown> | null;
+  workflow_id?: string | null;
+  workflow_instructions?: string | null;
+  workflow_write_policy?: string | null;
+  workflow_output_mode?: string | null;
 };
 
 /** A background run core has queued for a feature, with its task already created. */
@@ -98,7 +102,8 @@ export type RuntimeConnectorConfig = {
   description?: string;
   instructions?: string;
   access_mode?: "read_only" | "read_write";
-  auth_type?: "broker_jwt" | "bearer_secret" | "none";
+  auth_type?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
+  allow_shared_room_reads?: boolean;
   enabled: boolean;
   rollout_scope?: "global" | "divisions" | "spaces";
   allowed_divisions?: string[];
@@ -303,6 +308,29 @@ export class CoreClient {
       "GET",
       `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}`,
     );
+  }
+
+  /** Fetch an encrypted-at-rest per-user OAuth token for a user_oauth connector (worker-only, task-owner & shared-room guarded). */
+  async getInternalConnectorUserSecret(
+    serverId: string,
+    taskId: string,
+    principalId: string,
+  ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
+    return this.ok(
+      "GET",
+      `/v1/internal/connector-user-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}&principal_id=${encodeURIComponent(principalId)}`,
+    );
+  }
+
+  /** Emit a canonical event onto the Conclave Event Bus from a running task (enforces loop-depth & IFC labels). */
+  async emitBusEvent(body: {
+    task_id: string;
+    event_type: string;
+    subject_ref?: string;
+    payload?: Record<string, unknown>;
+    idempotency_key?: string;
+  }): Promise<{ ok: boolean; duplicate?: boolean; bus_event_id?: string; event_type: string }> {
+    return this.ok("POST", "/v1/bus-events/emit", body);
   }
 
   /** Record an untrusted read for a successful external custom MCP call so approval policies see the taint (F4). */
@@ -568,7 +596,12 @@ export class CoreClient {
   }
 
   /** Call a feature's own core endpoint, e.g. `taskCall("t_1", "POST", "/monitors", {...})`. */
-  taskCall<T = unknown>(taskId: string, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  taskCall<T = unknown>(
+    taskId: string,
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
     return this.ok<T>(method, `/v1/tasks/${encodeURIComponent(taskId)}${path}`, body);
   }
 
@@ -736,11 +769,13 @@ export class CoreClient {
   }
 
   /** A 5-minute token for one tool on one server, for this task only. */
-  async mint(taskId: string, tool: string): Promise<string> {
+  async mint(taskId: string, tool: string, approvalId?: string): Promise<string> {
+    const payload: Record<string, unknown> = { task_id: taskId, tool };
+    if (approvalId) payload.approval_id = approvalId;
     const { status, data } = await this.request<{
       token?: string;
       detail?: unknown;
-    }>("POST", `${this.brokerUrl}/v1/task-tokens`, { task_id: taskId, tool });
+    }>("POST", `${this.brokerUrl}/v1/task-tokens`, payload);
     if (status === 200 && data?.token) return data.token;
     const detail = data?.detail as { reason?: string } | string | undefined;
     const reason =

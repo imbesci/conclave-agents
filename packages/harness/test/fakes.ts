@@ -27,6 +27,10 @@ type Task = {
   purpose?: string;
   purpose_ref?: string | null;
   result_schema?: Record<string, unknown> | null;
+  workflow_id?: string | null;
+  workflow_instructions?: string | null;
+  workflow_write_policy?: string | null;
+  workflow_output_mode?: string | null;
 };
 
 async function body(req: IncomingMessage): Promise<any> {
@@ -61,7 +65,7 @@ function intersect(
 
 export class FakeCore {
   tasks = new Map<string, Task>();
-  mints: { task: string; tool: string }[] = [];
+  mints: { task: string; tool: string; approval_id?: string }[] = [];
   delivered: { task: string; body: unknown }[] = [];
   /** Answer the next calls to this path ending (e.g. "deliver") with an error status instead. */
   failNext = new Map<string, { status: number; times: number; detail?: unknown }>();
@@ -101,6 +105,10 @@ export class FakeCore {
   runtimeConfigOverride: Record<string, unknown> = {};
   providerSecrets = new Map<string, string>();
   connectorSecrets = new Map<string, string>();
+  userConnectorSecrets = new Map<string, string>();
+  workflowState = new Map<string, unknown>();
+  digestItems: Record<string, unknown>[] = [];
+  emittedBusEvents: Record<string, unknown>[] = [];
   memories: {
     memory_id: string;
     title: string;
@@ -223,7 +231,7 @@ export class FakeCore {
       return send(res, broken.status, { detail: broken.detail ?? "broken for a test" });
     }
     if (req.method === "POST" && url.pathname === "/v1/task-tokens") {
-      const { task_id, tool } = await body(req);
+      const { task_id, tool, approval_id } = await body(req);
       const t = this.tasks.get(task_id);
       if (!t) return send(res, 404, { detail: "unknown task" });
       if (t.status !== "running")
@@ -232,7 +240,7 @@ export class FakeCore {
         return send(res, 403, {
           detail: { reason: `${t.requested_by} may not use ${tool}` },
         });
-      this.mints.push({ task: task_id, tool });
+      this.mints.push({ task: task_id, tool, ...(approval_id ? { approval_id } : {}) });
       return send(res, 200, {
         token: `tok|${task_id}|${tool}`,
         expires_at: 0,
@@ -703,6 +711,64 @@ export class FakeCore {
       };
       this.scenarios.set(id, rec);
       return send(res, 201, rec);
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "internal" &&
+      parts[2] === "connector-user-secrets" &&
+      parts.length === 4
+    ) {
+      const sid = decodeURIComponent(parts[3]!);
+      const pid = url.searchParams.get("principal_id") ?? "";
+      const tok = this.userConnectorSecrets.get(`${sid}:${pid}`);
+      return send(
+        res,
+        200,
+        tok ? { configured: true, token: tok } : { configured: false, token: "", blocked_reason: "not_connected" },
+      );
+    }
+    if (req.method === "POST" && parts[1] === "bus-events" && parts[2] === "emit") {
+      const b = (await body(req)) ?? {};
+      this.emittedBusEvents.push(b);
+      return send(res, 200, { ok: true, duplicate: false, bus_event_id: `bev_${++this.n}`, event_type: b.event_type });
+    }
+    if (parts[1] === "tasks" && parts[3] === "workflow-state") {
+      if (req.method === "GET" && parts.length === 4) {
+        return send(res, 200, {
+          workflow_id: "wf_1",
+          keys: [...this.workflowState.keys()].map((k) => ({ key: k, updated_at: new Date().toISOString() })),
+        });
+      }
+      const key = decodeURIComponent(parts[4] ?? "");
+      if (req.method === "GET" && parts.length === 5) {
+        return send(
+          res,
+          200,
+          this.workflowState.has(key)
+            ? { found: true, key, value: this.workflowState.get(key) }
+            : { found: false, key, value: null },
+        );
+      }
+      if (req.method === "PUT" && parts.length === 5) {
+        const b = (await body(req)) ?? {};
+        this.workflowState.set(key, b.value);
+        return send(res, 200, { ok: true, key, updated_at: new Date().toISOString() });
+      }
+      if (req.method === "DELETE" && parts.length === 5) {
+        this.workflowState.delete(key);
+        return send(res, 200, { ok: true, deleted: true, key });
+      }
+    }
+    if (parts[1] === "tasks" && parts[3] === "digest") {
+      if (req.method === "POST" && parts.length === 4) {
+        const b = (await body(req)) ?? {};
+        const item = { item_id: `dig_${++this.n}`, ...b };
+        this.digestItems.push(item);
+        return send(res, 200, { ok: true, item_id: item.item_id, relevance_score: Number(b.relevance_score ?? 60) });
+      }
+      if (req.method === "GET" && parts[4] === "feedback") {
+        return send(res, 200, { feedback: [] });
+      }
     }
     if (
       req.method === "POST" &&

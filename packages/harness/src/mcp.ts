@@ -5,6 +5,7 @@
  * Connections are never pooled across calls. Tool lists are cached per server with a short TTL and keyed on URL and
  * `catalogVersion` so remote connector edits/refreshes take effect immediately without restarting workers.
  */
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -26,7 +27,7 @@ export type McpTool = {
 export type DynamicServerConfig = {
   url: string;
   timeoutMs?: number;
-  authType?: "broker_jwt" | "bearer_secret" | "none";
+  authType?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
   bearerToken?: string;
   catalogVersion?: number;
 };
@@ -138,6 +139,23 @@ type FailureEntry = {
 const DEFAULT_CATALOG_TTL_MS = Number(process.env.CONCLAVE_MCP_CATALOG_TTL_MS ?? 60_000);
 const DEFAULT_NEGATIVE_TTL_MS = Number(process.env.CONCLAVE_MCP_NEGATIVE_TTL_MS ?? 30_000);
 const CUSTOM_LIST_TIMEOUT_MS = 8_000;
+const MAX_CACHE_ENTRIES = 256;
+
+function pruneMap<T>(
+  map: Map<string, T>,
+  isExpired: (entry: T, now: number) => boolean,
+  maxSize = MAX_CACHE_ENTRIES,
+): void {
+  const now = Date.now();
+  for (const [k, v] of map) {
+    if (isExpired(v, now)) map.delete(k);
+  }
+  while (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 export class McpBridge {
   readonly servers: Record<string, string>;
@@ -174,9 +192,9 @@ export class McpBridge {
       : assertSafeConnectorUrl(rawUrl);
     const authType = override?.authType ?? (BUILTIN_MCP_SERVERS.has(server) ? "broker_jwt" : "none");
     const headers: Record<string, string> = {};
-    if (authType === "bearer_secret") {
+    if (authType === "bearer_secret" || authType === "user_oauth") {
       if (!override?.bearerToken) {
-        throw new Error(`connector ${server} uses bearer_secret authentication but no token is available`);
+        throw new Error(`connector ${server} uses ${authType} authentication but no token is available`);
       }
       headers.authorization = `Bearer ${override.bearerToken}`;
     } else if (authType === "broker_jwt" && token) {
@@ -211,7 +229,13 @@ export class McpBridge {
     const url = (override?.url || this.servers[server] || "").trim();
     const version = override?.catalogVersion ?? 0;
     const isCustom = !BUILTIN_MCP_SERVERS.has(server);
-    const cached = this.tools.get(server);
+    // Isolate per-user OAuth catalog & negative-failure caches by a one-way digest of the user's token
+    // so one user's 401 or per-user tool catalog can never poison another user's run.
+    const cacheKey =
+      override?.authType === "user_oauth"
+        ? `${server}:user:${createHash("sha256").update(override.bearerToken ?? "").digest("hex").slice(0, 16)}`
+        : server;
+    const cached = this.tools.get(cacheKey);
     if (
       cached &&
       cached.url === url &&
@@ -221,7 +245,7 @@ export class McpBridge {
       return cached.tools;
     }
     if (isCustom) {
-      const failed = this.failures.get(server);
+      const failed = this.failures.get(cacheKey);
       if (
         failed &&
         failed.url === url &&
@@ -248,15 +272,17 @@ export class McpBridge {
           description: t.description ?? "",
           inputSchema: t.inputSchema as Record<string, unknown>,
         }));
-        this.failures.delete(server);
-        this.tools.set(server, { tools: out, fetchedAt: Date.now(), url, version });
+        this.failures.delete(cacheKey);
+        pruneMap(this.tools, (e, now) => now - e.fetchedAt >= this.ttlMs);
+        this.tools.set(cacheKey, { tools: out, fetchedAt: Date.now(), url, version });
         return out;
       } finally {
         await client.close();
       }
     } catch (err) {
       if (isCustom) {
-        this.failures.set(server, {
+        pruneMap(this.failures, (e, now) => now - e.failedAt >= this.negativeTtlMs);
+        this.failures.set(cacheKey, {
           failedAt: Date.now(),
           url,
           version,
@@ -268,13 +294,24 @@ export class McpBridge {
   }
 
   cached(server: string): McpTool[] | undefined {
-    return this.tools.get(server)?.tools;
+    const entry = this.tools.get(server);
+    if (!entry) return undefined;
+    if (Date.now() - entry.fetchedAt >= this.ttlMs) {
+      this.tools.delete(server);
+      return undefined;
+    }
+    return entry.tools;
   }
 
   invalidate(server?: string): void {
     if (server) {
-      this.tools.delete(server);
-      this.failures.delete(server);
+      const userPrefix = `${server}:user:`;
+      for (const k of [...this.tools.keys()]) {
+        if (k === server || k.startsWith(userPrefix)) this.tools.delete(k);
+      }
+      for (const k of [...this.failures.keys()]) {
+        if (k === server || k.startsWith(userPrefix)) this.failures.delete(k);
+      }
     } else {
       this.tools.clear();
       this.failures.clear();

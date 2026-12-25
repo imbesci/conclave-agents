@@ -157,8 +157,8 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     return;
   }
   if (!current.purpose) throw new Error("core did not say what this run was for");
-  if (current.purpose !== "chat") {
-    // Background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
+  if (current.purpose !== "chat" && current.purpose !== "workflow") {
+    // Structured background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
     await orStop(
       core.submitResult(
         rootTaskId,
