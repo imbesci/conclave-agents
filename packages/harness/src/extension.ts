@@ -193,8 +193,8 @@ const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
   docs: "Research documents, memos, and library exports",
   crm: "Client notes and relationship records",
   sandbox: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
-  artifacts: "Interactive charts, Mermaid diagrams, HTML briefs, and versioned memos",
-  diagrams: "Interactive real-time collaborative Excalidraw diagrams and whiteboards (architecture, flowcharts, entity/org maps) that humans and agents co-edit live",
+  artifacts: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos (for diagrams/whiteboards, use diagrams)",
+  diagrams: "Interactive real-time collaborative Excalidraw whiteboards and diagrams (architecture, flowcharts, credit/deal maps, entity/org charts) that humans and agents co-edit live — prefer this over Mermaid",
   scenarios: "Interactive financial calculators and live-formula Excel exports",
   monitors: "Automated figure monitors and breach watchlists",
   grids: "Data room review grids across uploaded files",
@@ -1404,7 +1404,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
   const createTool = defineTool<typeof createParams, JsonValue, { approvalId: string }>({
     name: piToolName("artifacts", "create"),
     description:
-      "Create a versioned interactive room artifact (interactive financial chart, sandboxed HTML/SVG brief, Mermaid diagram, or structured Markdown memo) that renders live inline and in the Split-Pane Artifact Drawer. Inherits this task's IFC taint labels and undergoes DLP scanning.",
+      "Create a versioned room artifact (interactive financial chart, sandboxed HTML/SVG brief, structured Markdown memo, or static Mermaid snippet). For whiteboards, diagrams, flowcharts, architecture maps, or entity charts, prefer diagrams__create (interactive collaborative Excalidraw canvas) instead of render_mode='mermaid'. Inherits this task's IFC taint labels and undergoes DLP scanning.",
     parameters: createParams,
     replay: "unsafe",
     execute: async (args, api, context) => {
