@@ -195,18 +195,12 @@ describe("runHarness", () => {
     );
   });
 
-  it("delegates to a child task whose scope is narrowed by core and propagates exported artifacts", async () => {
+  it("executes sandbox tools directly on lead without delegating to analyst", async () => {
+    expect(AGENTS.lead.delegates).not.toContain("analyst");
+    expect("directTools" in AGENTS.lead).toBe(false);
+    expect(AGENTS.lead.tools).toContain("sandbox.*");
     const d = deps();
     d.models.faux!.setResponses([
-      fauxAssistantMessage(
-        [
-          fauxToolCall("delegate", {
-            role: "analyst",
-            task: "Sum the Northwind positions",
-          }),
-        ],
-        { stopReason: "toolUse" },
-      ),
       fauxAssistantMessage(
         [
           fauxToolCall("sandbox__python", { code: "print(1)" }),
@@ -214,8 +208,49 @@ describe("runHarness", () => {
         ],
         { stopReason: "toolUse" },
       ),
+      fauxAssistantMessage([fauxText("Total is 15,000,000.")]),
+    ]);
+    const task = core.root("lead");
+    const out = await runHarness(
+      {
+        rootTaskId: task.task_id,
+        prompt: "Total Northwind?",
+        workflowId: "wf-3-direct",
+      },
+      d,
+    );
+    expect(out).toMatchObject({
+      kind: "done",
+      text: "Total is 15,000,000.",
+      artifacts: ["art_chart"],
+    });
+    expect(
+      [...core.tasks.values()].filter((t) => t.parent_task_id === task.task_id),
+    ).toEqual([]);
+    expect(core.mints).toContainEqual({
+      task: task.task_id,
+      tool: "sandbox.python",
+    });
+  });
+
+  it("delegates to a child task whose scope is narrowed by core", async () => {
+    const d = deps();
+    d.models.faux!.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("delegate", {
+            role: "researcher",
+            task: "Find Northwind exposure",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(
+        [fauxToolCall("store1__search", { query: "Northwind" })],
+        { stopReason: "toolUse" },
+      ),
       fauxAssistantMessage([fauxText("15,000,000")]),
-      fauxAssistantMessage([fauxText("The analyst says 15,000,000.")]),
+      fauxAssistantMessage([fauxText("The researcher found 15,000,000.")]),
     ]);
     const task = core.root("lead");
     const out = await runHarness(
@@ -228,18 +263,18 @@ describe("runHarness", () => {
     );
     expect(out).toMatchObject({
       kind: "done",
-      text: "The analyst says 15,000,000.",
-      artifacts: ["art_chart"],
+      text: "The researcher found 15,000,000.",
     });
     const child = [...core.tasks.values()].find(
       (t) => t.parent_task_id === task.task_id,
     )!;
-    expect(child.agent_role).toBe("analyst");
-    expect(child.scope).toContain("sandbox.*");
+    expect(child.agent_role).toBe("researcher");
+    expect(child.scope).toContain("store1.search");
     expect(child.scope).not.toContain("actions.email_send");
+    expect(child.scope).not.toContain("sandbox.*");
     expect(core.mints).toContainEqual({
       task: child.task_id,
-      tool: "sandbox.python",
+      tool: "store1.search",
     });
     expect(core.statuses).toContainEqual({
       task: child.task_id,
@@ -282,10 +317,62 @@ describe("runHarness", () => {
     expect(isReplaySafe("custom.read", badExtra)).toBe(true);
   });
 
-  it("documents persistent Python, PDF/finance libraries, and reset on analyst role", () => {
-    expect(AGENTS.analyst.version).toBeGreaterThanOrEqual(6);
-    for (const token of ["persists", "pypdf", "pdfplumber", "reportlab", "scipy", "statsmodels", "numpy_financial", "QuantLib", "sandbox reset"]) {
-      expect(AGENTS.analyst.instructions).toContain(token);
+  it("ships empty default chat prompts and applies platform_config system_prompts live", async () => {
+    for (const role of ["lead", "researcher", "reviewer", "analyst"] as const) {
+      expect(AGENTS[role].instructions).toBe("");
+    }
+    const systemText = (ctx: { messages: readonly { role: string }[] }) =>
+      JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
+    const seenPrompts: string[] = [];
+    const d1 = deps();
+    d1.models.faux!.setResponses([
+      (ctx) => {
+        seenPrompts.push(systemText(ctx));
+        return fauxAssistantMessage([fauxText("No prompt response.")]);
+      },
+    ]);
+    const t1 = core.root("lead");
+    const out1 = await runHarness(
+      { rootTaskId: t1.task_id, prompt: "Hello", workflowId: "wf-no-prompt" },
+      d1,
+    );
+    expect(out1).toMatchObject({ kind: "done", text: "No prompt response." });
+    expect(seenPrompts[0]).not.toContain("<instructions>");
+
+    const prevOverride = core.runtimeConfigOverride;
+    core.runtimeConfigOverride = {
+      system_prompts: {
+        lead: "CUSTOM_LEAD_PROMPT_XYZ",
+        researcher: "CUSTOM_RESEARCHER_PROMPT_ABC",
+      },
+    };
+    try {
+      const customSeen: string[] = [];
+      const d2 = deps();
+      d2.models.faux!.setResponses([
+        (ctx) => {
+          customSeen.push(systemText(ctx));
+          return fauxAssistantMessage(
+            [fauxToolCall("delegate", { role: "researcher", task: "Check Northwind" })],
+            { stopReason: "toolUse" },
+          );
+        },
+        (ctx) => {
+          customSeen.push(systemText(ctx));
+          return fauxAssistantMessage([fauxText("Found it.")]);
+        },
+        () => fauxAssistantMessage([fauxText("Done with custom prompts.")]),
+      ]);
+      const t2 = core.root("lead");
+      const out2 = await runHarness(
+        { rootTaskId: t2.task_id, prompt: "Check", workflowId: "wf-custom-prompt" },
+        d2,
+      );
+      expect(out2).toMatchObject({ kind: "done", text: "Done with custom prompts." });
+      expect(customSeen[0]).toContain("CUSTOM_LEAD_PROMPT_XYZ");
+      expect(customSeen[1]).toContain("CUSTOM_RESEARCHER_PROMPT_ABC");
+    } finally {
+      core.runtimeConfigOverride = prevOverride;
     }
   });
 

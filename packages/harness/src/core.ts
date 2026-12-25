@@ -239,7 +239,7 @@ export class CoreClient {
     };
   }
 
-  /** Live runtime configuration snapshot (dynamic replay-safe tools, model routing, limits). */
+  /** Live runtime configuration snapshot (dynamic replay-safe tools, model routing, system prompts, limits). */
   async runtimeConfig(): Promise<
     | {
         model_provider?: string;
@@ -248,6 +248,7 @@ export class CoreClient {
         openrouter_secret_stored?: boolean;
         max_task_runtime_seconds?: number;
         replay_safe_tools?: string[];
+        system_prompts?: Record<string, string>;
       }
     | undefined
   > {
@@ -258,6 +259,7 @@ export class CoreClient {
       openrouter_secret_stored?: boolean;
       max_task_runtime_seconds?: number;
       replay_safe_tools?: string[];
+      system_prompts?: Record<string, string>;
     }>("GET", `${this.sessionUrl}/v1/config/runtime`);
     return status === 200 ? data : undefined;
   }

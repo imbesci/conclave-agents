@@ -415,7 +415,7 @@ export async function runHarness(
   const roomFilesSummary = roomFiles.length
     ? [
         "<uploaded_room_files>",
-        "Uploaded files available in this room (use room_files__search / room_files__read or delegate artifact_id to analyst sandbox):",
+        "Uploaded files available in this room (use room_files__search / room_files__read or sandbox__load_data / sandbox__office_inspect with artifact_id):",
         ...roomFiles.map(
           (f) =>
             `- ${oneLine(f.name, 140)} (artifact_id=${f.artifact_id}, kind=${oneLine(f.kind, 32)}${f.page_count ? `, pages=${f.page_count}` : ""}${f.text_state && f.text_state !== "ready" ? `, text=${oneLine(f.text_state, 24)}` : ""}${f.notice ? `, note=${oneLine(f.notice, 120)}` : ""})`,
@@ -677,6 +677,11 @@ export async function runHarness(
   }
 
   const stopping = new AbortController();
+  const resolveInstructionsForRole = (role: string): string => {
+    const custom = rtCfg?.system_prompts?.[role];
+    if (typeof custom === "string" && custom.trim()) return custom;
+    return agent(role).instructions;
+  };
   let recordUsage: (key: string, usage: Usage) => Promise<void> = async () => {};
   const conclave = conclaveExtension(tools, {
     core: deps.core,
@@ -685,6 +690,7 @@ export async function runHarness(
     steps: deps.steps,
     workflowId: input.workflowId,
     modelForRole: resolveModelForRole,
+    instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
     extraReplaySafe,
     roomFilesSummary,
@@ -807,6 +813,7 @@ export async function runHarness(
     }
     const rootModel = precheckedRootModel;
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
+    const rootInstructions = resolveInstructionsForRole(def.role).trim();
     const root = await harness.root(context, {
       agent: {
         model: rootModel,
@@ -815,7 +822,7 @@ export async function runHarness(
           ...conclave.toolsFor(def.role, task.scope),
           ...(conclave.submitResult ? [conclave.submitResult] : []),
         ],
-        instructions: def.instructions,
+        ...(rootInstructions ? { instructions: rootInstructions } : {}),
         maxTurns: def.maxTurns,
       },
       init: async (tx, id) => {

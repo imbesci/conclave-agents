@@ -35,7 +35,7 @@ describe("review grids tools and role scope", () => {
     for (const role of ["lead", "analyst", "reviewer"] as const) {
       expect(AGENTS[role].tools).toEqual(expect.arrayContaining(["grids.list", "grids.read"]));
     }
-    expect(AGENTS.lead.directTools).toEqual(expect.arrayContaining(["grids.list", "grids.read"]));
+    expect("directTools" in AGENTS.lead).toBe(false);
     expect(AGENTS.researcher.tools).not.toContain("grids.list");
     expect(AGENTS.extractor.tools).not.toContain("grids.read");
   });

@@ -167,6 +167,7 @@ type Deps = {
   steps?: StepStore;
   workflowId: string;
   modelForRole?: (role: string) => ModelRef;
+  instructionsForRole?: (role: string) => string;
   /** Defaults to every feature's tools; tests pass their own. */
   featureTools?: FeatureTool[];
   thinkingLevelForRole?: (
@@ -758,11 +759,14 @@ function delegateTool(
           rootTaskId: parent.rootTaskId || parent.taskId,
           role: args.role,
         });
+        const childInstructions = (
+          deps.instructionsForRole ? deps.instructionsForRole(args.role) : def.instructions
+        ).trim();
         await configure(tx, created.id, {
           ...(childModel ? { model: childModel } : {}),
           ...(childThinking ? { thinkingLevel: childThinking } : {}),
           tools: toolsFor(args.role, childScope),
-          instructions: def.instructions,
+          ...(childInstructions ? { instructions: childInstructions } : {}),
           maxTurns: def.maxTurns,
         });
         return created.id;
@@ -1745,6 +1749,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||
           enabledNames.has("room_files__read") ||
+          enabledNames.has("sandbox__load_data") ||
           task.role === "analyst";
         const canUseSkills = enabledNames.has("skills__load");
         const untrustedBlocks: string[] = [];

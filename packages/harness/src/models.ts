@@ -247,8 +247,6 @@ export const planner: FauxResponseFactory = (context) => {
             ],
           }),
         );
-      } else if (tools.has("delegate")) {
-        calls.push(fauxToolCall("delegate", { role: "analyst", task: prompt }));
       }
     } else if (
       tools.has("artifacts__create") &&
@@ -361,8 +359,6 @@ export const planner: FauxResponseFactory = (context) => {
     } else if (/\b(sum|total|calculate|compute)\b/i.test(prompt)) {
       if (tools.has("sandbox__python")) {
         calls.push(fauxToolCall("sandbox__python", { code: "print('ready')" }));
-      } else if (tools.has("delegate")) {
-        calls.push(fauxToolCall("delegate", { role: "analyst", task: prompt }));
       }
     }
     if (calls.length) return fauxAssistantMessage(calls, { stopReason: "toolUse" });
