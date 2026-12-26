@@ -287,6 +287,169 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   }
 }
 
+// ---------------------------------------------------------------- unified multi-stage approval workflow engine
+
+type StagedApprovalBaseState = {
+  requestId: string;
+  phase: "pending" | "scheduled" | "applied" | "waiting_revert" | "reverted" | "declined" | "expired" | "cancelled";
+  currentStage: number;
+  remindersSent: number;
+};
+
+type StagedRecord = {
+  status: string;
+  current_stage?: number;
+  created_at?: string | null;
+  scheduled_for?: string | null;
+  expires_at?: string | null;
+  reverted_at?: string | null;
+  reminder_hours?: number;
+  ttl_hours?: number;
+  approval_policy?: { reminder_hours?: number; ttl_hours?: number };
+};
+
+async function runStagedApproval<T extends StagedRecord>(opts: {
+  requestId: string;
+  reminderMs?: number;
+  ttlMs?: number;
+  decisionSignal: ReturnType<typeof defineSignal<[{ decidedBy?: string }]>>;
+  cancelSignal: ReturnType<typeof defineSignal>;
+  stateQuery: ReturnType<typeof defineQuery<any>>;
+  fetch: (id: string) => Promise<T>;
+  notify: (id: string, reminder: boolean) => Promise<unknown>;
+  apply: (id: string) => Promise<T>;
+  expire: (id: string) => Promise<unknown>;
+  revert?: (id: string) => Promise<unknown>;
+  reverifyCancel?: boolean;
+  deadlineFromCreatedAt?: boolean;
+  maxPollMs?: number;
+}): Promise<StagedApprovalBaseState> {
+  let decisionSeq = 0;
+  let cancelled = false;
+  const st: StagedApprovalBaseState = {
+    requestId: opts.requestId,
+    phase: "pending",
+    currentStage: 0,
+    remindersSent: 0,
+  };
+  setHandler(opts.decisionSignal, () => {
+    decisionSeq += 1;
+  });
+  setHandler(opts.cancelSignal, () => {
+    cancelled = true;
+  });
+  setHandler(opts.stateQuery, () => st);
+
+  let req = await opts.fetch(opts.requestId);
+  st.currentStage = req.current_stage ?? 0;
+
+  const reminderHours = req.reminder_hours ?? req.approval_policy?.reminder_hours ?? 24;
+  const ttlHours = req.ttl_hours ?? req.approval_policy?.ttl_hours ?? 168;
+  const reminderMs = opts.reminderMs ?? Math.max(1, reminderHours) * 60 * 60 * 1000;
+  const ttlMs = opts.ttlMs ?? Math.max(1, ttlHours) * 60 * 60 * 1000;
+  const parsedCreated =
+    opts.deadlineFromCreatedAt && opts.ttlMs === undefined && req.created_at
+      ? Date.parse(req.created_at)
+      : Number.NaN;
+  const deadline = Number.isFinite(parsedCreated) ? parsedCreated + ttlMs : Date.now() + ttlMs;
+  const maxPollMs = opts.maxPollMs ? Math.min(reminderMs, opts.maxPollMs) : reminderMs;
+  let nextReminderAt = Date.now() + reminderMs;
+
+  let lastStageNotified = -1;
+  while (req.status === "pending") {
+    if (cancelled) {
+      if (!opts.reverifyCancel) {
+        st.phase = "cancelled";
+        return st;
+      }
+      req = await opts.fetch(opts.requestId);
+      if (req.status !== "pending") break;
+      cancelled = false;
+    }
+    st.phase = "pending";
+    st.currentStage = req.current_stage ?? 0;
+
+    if (lastStageNotified !== st.currentStage) {
+      await opts.notify(opts.requestId, false);
+      lastStageNotified = st.currentStage;
+      nextReminderAt = Date.now() + reminderMs;
+    }
+
+    const now = Date.now();
+    const remaining = deadline - now;
+    if (remaining <= 0) {
+      await opts.expire(opts.requestId);
+      st.phase = "expired";
+      return st;
+    }
+
+    const waitMs = Math.min(maxPollMs, Math.max(1, nextReminderAt - now), remaining);
+    const seenSeq = decisionSeq;
+    const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
+
+    if (cancelled && !opts.reverifyCancel) {
+      st.phase = "cancelled";
+      return st;
+    }
+
+    req = await opts.fetch(opts.requestId);
+    if (req.status === "pending") {
+      if (cancelled) cancelled = false;
+      if (!woke && Date.now() >= nextReminderAt && Date.now() < deadline) {
+        await opts.notify(opts.requestId, true);
+        st.remindersSent += 1;
+        nextReminderAt = Date.now() + reminderMs;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (req.status === "declined" || req.status === "expired" || req.status === "cancelled") {
+    st.phase = req.status;
+    return st;
+  }
+  if (cancelled && !opts.reverifyCancel) {
+    st.phase = "cancelled";
+    return st;
+  }
+
+  // Optional scheduled future rollout wait (used by feature flag changes).
+  if (req.status === "scheduled" || (req.status === "approved" && req.scheduled_for)) {
+    const delay = (req.scheduled_for ? Date.parse(req.scheduled_for) : 0) - Date.now();
+    if (delay > 0) {
+      st.phase = "scheduled";
+      await condition(() => cancelled, delay);
+      if (cancelled) {
+        st.phase = "cancelled";
+        return st;
+      }
+      req = await opts.fetch(opts.requestId);
+      if (req.status === "cancelled") {
+        st.phase = "cancelled";
+        return st;
+      }
+    }
+  }
+
+  if (req.status !== "applied") {
+    req = await opts.apply(opts.requestId);
+  }
+  st.phase = "applied";
+
+  if (opts.revert && req.expires_at && !req.reverted_at) {
+    const ttlLeft = Date.parse(req.expires_at) - Date.now();
+    if (ttlLeft > 0) {
+      st.phase = "waiting_revert";
+      await sleep(ttlLeft);
+    }
+    await opts.revert(opts.requestId);
+    st.phase = "reverted";
+  }
+
+  return st;
+}
+
 // ---------------------------------------------------------------- feature flag approval workflow
 
 export type FeatureApprovalInput = {
@@ -296,147 +459,24 @@ export type FeatureApprovalInput = {
   ttlMs?: number;
 };
 
-export type FeatureApprovalState = {
-  requestId: string;
-  phase: "pending" | "scheduled" | "applied" | "waiting_revert" | "reverted" | "declined" | "expired" | "cancelled";
-  currentStage: number;
-  remindersSent: number;
-};
+export type FeatureApprovalState = StagedApprovalBaseState;
 
 export const featureDecisionSignal = defineSignal<[{ decidedBy?: string }]>("featureDecision");
 export const cancelFeatureRequest = defineSignal("cancelFeatureRequest");
 export const featureApprovalState = defineQuery<FeatureApprovalState>("featureApprovalState");
 
-/**
- * Durable multi-stage approval workflow for feature flag changes:
- * 1. Sleeps with zero workers held while waiting for each configured owner/role/compliance approval stage.
- * 2. Sends periodic SLA reminders and auto-expires unapproved requests after the configured TTL.
- * 3. Never trusts signal payloads blindly—always re-reads authoritative decision state from conclave-core.
- * 4. Supports scheduled future go-lives (`scheduled_for`) and time-boxed rollouts (`expires_at`) that auto-revert.
- */
-export async function featureChangeApproval(
-  input: FeatureApprovalInput,
-): Promise<FeatureApprovalState> {
-  let decisionSeq = 0;
-  let cancelled = false;
-  const st: FeatureApprovalState = {
-    requestId: input.requestId,
-    phase: "pending",
-    currentStage: 0,
-    remindersSent: 0,
-  };
-
-  setHandler(featureDecisionSignal, () => {
-    decisionSeq += 1;
+export async function featureChangeApproval(input: FeatureApprovalInput): Promise<FeatureApprovalState> {
+  return runStagedApproval({
+    ...input,
+    decisionSignal: featureDecisionSignal,
+    cancelSignal: cancelFeatureRequest,
+    stateQuery: featureApprovalState,
+    fetch: getFeatureRequest,
+    notify: notifyFeatureStage,
+    apply: applyFeatureRequest,
+    expire: expireFeatureRequest,
+    revert: revertFeatureRequest,
   });
-  setHandler(cancelFeatureRequest, () => {
-    cancelled = true;
-  });
-  setHandler(featureApprovalState, () => st);
-
-  let req = await getFeatureRequest(input.requestId);
-  st.currentStage = req.current_stage ?? 0;
-
-  const reminderMs =
-    input.reminderMs ?? Math.max(1, req.approval_policy?.reminder_hours ?? 24) * 60 * 60 * 1000;
-  const ttlMs =
-    input.ttlMs ?? Math.max(1, req.approval_policy?.ttl_hours ?? 168) * 60 * 60 * 1000;
-  const deadline = Date.now() + ttlMs;
-
-  // Stage-by-stage approval wait loop (only if request starts pending).
-  let lastStageNotified = -1;
-  while (req.status === "pending") {
-    if (cancelled) {
-      st.phase = "cancelled";
-      return st;
-    }
-    st.phase = "pending";
-    st.currentStage = req.current_stage ?? 0;
-
-    // Ensure current stage approvers have been notified (idempotent via dedupe_key in core).
-    if (lastStageNotified !== st.currentStage) {
-      await notifyFeatureStage(input.requestId, false);
-      lastStageNotified = st.currentStage;
-    }
-
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      await expireFeatureRequest(input.requestId);
-      st.phase = "expired";
-      return st;
-    }
-
-    const waitMs = Math.min(reminderMs, remaining);
-    const seenSeq = decisionSeq;
-    const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
-
-    if (cancelled) {
-      st.phase = "cancelled";
-      return st;
-    }
-
-    req = await getFeatureRequest(input.requestId);
-    if (req.status === "pending") {
-      if (!woke && Date.now() < deadline) {
-        await notifyFeatureStage(input.requestId, true);
-        st.remindersSent += 1;
-      }
-      continue;
-    }
-    break;
-  }
-
-  if (req.status === "declined") {
-    st.phase = "declined";
-    return st;
-  }
-  if (req.status === "expired") {
-    st.phase = "expired";
-    return st;
-  }
-  if (req.status === "cancelled" || cancelled) {
-    st.phase = "cancelled";
-    return st;
-  }
-
-  // Optional scheduled future rollout wait.
-  if (req.status === "scheduled" || (req.status === "approved" && req.scheduled_for)) {
-    const targetMs = req.scheduled_for ? Date.parse(req.scheduled_for) : 0;
-    const delay = targetMs - Date.now();
-    if (delay > 0) {
-      st.phase = "scheduled";
-      await condition(() => cancelled, delay);
-      if (cancelled) {
-        st.phase = "cancelled";
-        return st;
-      }
-      req = await getFeatureRequest(input.requestId);
-      if (req.status === "cancelled") {
-        st.phase = "cancelled";
-        return st;
-      }
-    }
-  }
-
-  // Apply the approved feature change (idempotent if already applied).
-  if (req.status !== "applied") {
-    req = await applyFeatureRequest(input.requestId);
-  }
-  st.phase = "applied";
-
-  // Optional time-boxed pilot auto-revert wait (always honors expiry once applied; newer manual edits are preserved by core version check).
-  if (req.expires_at && !req.reverted_at) {
-    const expMs = Date.parse(req.expires_at);
-    const ttlLeft = expMs - Date.now();
-    if (ttlLeft > 0) {
-      st.phase = "waiting_revert";
-      await sleep(ttlLeft);
-    }
-    await revertFeatureRequest(input.requestId);
-    st.phase = "reverted";
-  }
-
-  return st;
 }
 
 // ---------------------------------------------------------------- calculator promotion approval workflow
@@ -463,109 +503,20 @@ export const calculatorPromotionState = defineQuery<CalculatorPromotionState>(
   "calculatorPromotionState",
 );
 
-/**
- * Durable multi-stage approval workflow for calculator library promotions & shared discovery opt-in:
- * 1. Sleeps with zero workers held while awaiting each configured approval stage (SoD enforced in core).
- * 2. Sends periodic SLA reminders and auto-expires unapproved requests after the configured TTL.
- * 3. Re-reads authoritative state from conclave-core after every wakeup (never trusts signal payloads).
- * 4. Idempotently applies approved promotions even if core's inline apply was interrupted.
- */
 export async function calculatorPromotionApproval(
   input: CalculatorPromotionInput,
 ): Promise<CalculatorPromotionState> {
-  let decisionSeq = 0;
-  let cancelled = false;
-  const st: CalculatorPromotionState = {
-    requestId: input.requestId,
-    phase: "pending",
-    currentStage: 0,
-    remindersSent: 0,
-  };
-
-  setHandler(calculatorPromotionDecisionSignal, () => {
-    decisionSeq += 1;
-  });
-  setHandler(cancelCalculatorPromotionSignal, () => {
-    cancelled = true;
-  });
-  setHandler(calculatorPromotionState, () => st);
-
-  let req = await getCalculatorPromotion(input.requestId);
-  st.currentStage = req.current_stage ?? 0;
-
-  const reminderMs =
-    input.reminderMs ?? Math.max(1, req.reminder_hours ?? 24) * 60 * 60 * 1000;
-  const ttlMs =
-    input.ttlMs ?? Math.max(1, req.ttl_hours ?? 168) * 60 * 60 * 1000;
-  // Compute deadline from authoritative `created_at` when running on policy TTL (keep explicit test `ttlMs` relative to start).
-  const parsedCreated =
-    input.ttlMs === undefined && req.created_at ? Date.parse(req.created_at) : Number.NaN;
-  const deadline = Number.isFinite(parsedCreated) ? parsedCreated + ttlMs : Date.now() + ttlMs;
-  const maxPollMs = Math.min(reminderMs, 5 * 60 * 1000);
-  let nextReminderAt = Date.now() + reminderMs;
-
-  let lastStageNotified = -1;
-  while (req.status === "pending") {
-    if (cancelled) {
-      // Never trust a cancel signal blindly: re-read authoritative state from core first.
-      req = await getCalculatorPromotion(input.requestId);
-      if (req.status !== "pending") break;
-      cancelled = false;
-    }
-    st.phase = "pending";
-    st.currentStage = req.current_stage ?? 0;
-
-    if (lastStageNotified !== st.currentStage) {
-      await notifyCalculatorPromotionStage(input.requestId, false);
-      lastStageNotified = st.currentStage;
-      nextReminderAt = Date.now() + reminderMs;
-    }
-
-    const now = Date.now();
-    const remaining = deadline - now;
-    if (remaining <= 0) {
-      await expireCalculatorPromotion(input.requestId);
-      st.phase = "expired";
-      return st;
-    }
-
-    const untilReminder = Math.max(1, nextReminderAt - now);
-    const waitMs = Math.min(maxPollMs, untilReminder, remaining);
-    const seenSeq = decisionSeq;
-    const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
-
-    req = await getCalculatorPromotion(input.requestId);
-    if (req.status === "pending") {
-      if (cancelled) {
-        // Core is still pending despite cancel signal; ignore spurious cancel signal and keep watching.
-        cancelled = false;
-      }
-      if (!woke && Date.now() >= nextReminderAt && Date.now() < deadline) {
-        await notifyCalculatorPromotionStage(input.requestId, true);
-        st.remindersSent += 1;
-        nextReminderAt = Date.now() + reminderMs;
-      }
-      continue;
-    }
-    break;
-  }
-
-  if (req.status === "declined") {
-    st.phase = "declined";
-    return st;
-  }
-  if (req.status === "expired") {
-    st.phase = "expired";
-    return st;
-  }
-  if (req.status === "cancelled") {
-    st.phase = "cancelled";
-    return st;
-  }
-
-  if (req.status !== "applied") {
-    await applyCalculatorPromotion(input.requestId);
-  }
-  st.phase = "applied";
-  return st;
+  return (await runStagedApproval({
+    ...input,
+    decisionSignal: calculatorPromotionDecisionSignal,
+    cancelSignal: cancelCalculatorPromotionSignal,
+    stateQuery: calculatorPromotionState,
+    fetch: getCalculatorPromotion,
+    notify: notifyCalculatorPromotionStage,
+    apply: applyCalculatorPromotion,
+    expire: expireCalculatorPromotion,
+    reverifyCancel: true,
+    deadlineFromCreatedAt: true,
+    maxPollMs: 5 * 60 * 1000,
+  })) as CalculatorPromotionState;
 }

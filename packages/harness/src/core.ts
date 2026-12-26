@@ -230,12 +230,13 @@ export class CoreClient {
     method: string,
     url: string,
     body?: unknown,
+    timeoutMs = 30_000,
   ): Promise<{ status: number; data: T }> {
     const r = await fetch(url, {
       method,
       headers: { "content-type": "application/json", ...this.headers() },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await r.text();
     let data: T;
@@ -251,11 +252,13 @@ export class CoreClient {
     method: string,
     path: string,
     body?: unknown,
+    timeoutMs = 30_000,
   ): Promise<T> {
     const { status, data } = await this.request<T>(
       method,
       `${this.sessionUrl}${path}`,
       body,
+      timeoutMs,
     );
     if (status >= 300) {
       const detail = (data as { detail?: unknown } | undefined)?.detail ?? data;
@@ -922,6 +925,11 @@ export class CoreClient {
       input: opts.input ?? "",
       ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
     });
+  }
+
+  /** Fetch the canonical core-served agent feature tool manifest (short timeout so fallback stays fast). */
+  async getAgentToolsManifest(): Promise<{ version: number; tools: Record<string, unknown>[] }> {
+    return this.ok("GET", "/v1/agent-tools/manifest", undefined, 5_000);
   }
 
   /** A 5-minute token for one tool on one server, for this task only. */

@@ -141,6 +141,7 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "scenarios.update",
   "diagrams.create",
   "diagrams.update",
+  "events.emit",
 ]);
 
 /** Tools whose MCP server enforces a content-bound declarative approval gate directly (e.g. hashing file bytes). */
@@ -1046,233 +1047,80 @@ async function handleCore409(
 }
 
 function roomFileTools(deps: Deps): ToolRegistration[] {
-  const searchParams = obj({
-    query: opt(str({ description: "Search terms (empty lists recent uploaded passages)" })),
-    artifact_id: opt(str({ description: "Optional artifact_id to restrict search to one uploaded file" })),
-    k: opt(int({ description: "Max passages to return (1-20)" })),
-  });
-  const searchTool = defineTool<typeof searchParams, JsonValue, { approvalId: string }>({
-    name: piToolName("room_files", "search"),
-    description:
-      "Search PDFs, Excel workbooks, CSVs, and notes uploaded directly to this room (current epoch only). Records live Click-to-Verify citations.",
-    parameters: searchParams,
-    replay: "safe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const argsPreview = summarizeArgs("room_files.search", args);
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "room_files.search",
-            label: "Search uploaded room files",
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "room_files.search",
-            label: "Search uploaded room files",
-            replaySafe: true,
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "room_files.search",
-        args as Record<string, unknown>,
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.searchRoomFiles(task.taskId, {
-          query: args.query ?? "",
-          artifact_id: args.artifact_id,
-          k: args.k ?? 8,
+  const specs: FeatureTool[] = [
+    {
+      name: "room_files.search",
+      description:
+        "Search PDFs, Excel workbooks, CSVs, and notes uploaded directly to this room (current epoch only). Records live Click-to-Verify citations.",
+      parameters: obj({
+        query: opt(str({ description: "Search terms (empty lists recent uploaded passages)" })),
+        artifact_id: opt(str({ description: "Optional artifact_id to restrict search to one uploaded file" })),
+        k: opt(int({ description: "Max passages to return (1-20)" })),
+      }),
+      replay: "safe",
+      label: () => "Search uploaded room files",
+      run: async ({ core, task }, args) => {
+        const res = await core.searchRoomFiles(task.taskId, {
+          query: typeof args.query === "string" ? args.query : "",
+          artifact_id: typeof args.artifact_id === "string" ? args.artifact_id : undefined,
+          k: typeof args.k === "number" ? args.k : 8,
         });
-        await push("done", { detail: `${res.items?.length ?? 0} passages` });
-        return { output: text(JSON.stringify(res)) };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+        return { value: res as unknown as JsonValue, detail: `${res.items?.length ?? 0} passages` };
+      },
     },
-  });
-
-  const readParams = obj({
-    artifact_id: str({ description: "The artifact_id of the uploaded room file" }),
-    page: opt(int({ description: "Optional 1-indexed starting PDF page, slide, or sheet number (e.g. 900)" })),
-    to_page: opt(int({ description: "Optional 1-indexed ending page (inclusive) to read a page range" })),
-    sheet: opt(str({ description: "Optional Excel worksheet name to read" })),
-    from_section: opt(int({ description: "Optional 0-based section offset (use next_section from the previous read to continue)" })),
-  });
-  const readTool = defineTool<typeof readParams, JsonValue, { approvalId: string }>({
-    name: piToolName("room_files", "read"),
-    description:
-      "Read up to 40 sections of an uploaded room file by artifact_id, optionally jumping to a page or page range (page..to_page), a named Excel sheet, or continuing from from_section. Records live Click-to-Verify citations.",
-    parameters: readParams,
-    replay: "safe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const argsPreview = summarizeArgs("room_files.read", args);
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "room_files.read",
-            label: "Read uploaded room file",
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "room_files.read",
-            label: "Read uploaded room file",
-            replaySafe: true,
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "room_files.read",
-        args as Record<string, unknown>,
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.readRoomFile(task.taskId, {
-          artifact_id: args.artifact_id,
-          ...(args.page !== undefined ? { page: args.page } : {}),
-          ...(args.to_page !== undefined ? { to_page: args.to_page } : {}),
-          ...(args.sheet !== undefined ? { sheet: args.sheet } : {}),
-          ...(args.from_section !== undefined ? { from_section: args.from_section } : {}),
+    {
+      name: "room_files.read",
+      description:
+        "Read up to 40 sections of an uploaded room file by artifact_id, optionally jumping to a page or page range (page..to_page), a named Excel sheet, or continuing from from_section. Records live Click-to-Verify citations.",
+      parameters: obj({
+        artifact_id: str({ description: "The artifact_id of the uploaded room file" }),
+        page: opt(int({ description: "Optional 1-indexed starting PDF page, slide, or sheet number (e.g. 900)" })),
+        to_page: opt(int({ description: "Optional 1-indexed ending page (inclusive) to read a page range" })),
+        sheet: opt(str({ description: "Optional Excel worksheet name to read" })),
+        from_section: opt(int({ description: "Optional 0-based section offset (use next_section from the previous read to continue)" })),
+      }),
+      replay: "safe",
+      label: () => "Read uploaded room file",
+      run: async ({ core, task }, args) => {
+        const res = await core.readRoomFile(task.taskId, {
+          artifact_id: String(args.artifact_id ?? ""),
+          ...(typeof args.page === "number" ? { page: args.page } : {}),
+          ...(typeof args.to_page === "number" ? { to_page: args.to_page } : {}),
+          ...(typeof args.sheet === "string" ? { sheet: args.sheet } : {}),
+          ...(typeof args.from_section === "number" ? { from_section: args.from_section } : {}),
         });
         const chunks = Array.isArray((res as { chunks?: unknown[] }).chunks)
           ? `${(res as { chunks: unknown[] }).chunks.length} sections`
           : undefined;
-        await push("done", { detail: chunks });
-        return { output: text(JSON.stringify(res)) };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+        return { value: res as unknown as JsonValue, detail: chunks };
+      },
     },
-  });
-
-  return [searchTool, readTool];
+  ];
+  return specs.map((s) => featureTool(s, deps, { forceEager: true }));
 }
 
 function skillTools(deps: Deps): ToolRegistration[] {
-  const loadParams = obj({
-    slug: str({ description: "Skill slug (without leading slash)" }),
-  });
-  const loadTool = defineTool<typeof loadParams, JsonValue, { approvalId: string }>({
-    name: piToolName("skills", "load"),
-    description:
-      "Load the full procedural instructions and checklist for an available Conclave skill by slug (e.g. 'ic-memo', 'covenant-check').",
-    parameters: loadParams,
-    replay: "safe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const cleanSlug = args.slug.trim().toLowerCase().replace(/^\/+/, "");
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "skills.load",
-            label: `Load skill /${cleanSlug}`,
-            role: task.role,
-            status,
-            args_preview: `slug=${cleanSlug}`,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "skills.load",
-            label: `Load skill /${cleanSlug}`,
-            replaySafe: true,
-            status,
-            argsPreview: `slug=${cleanSlug}`,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      // H4: Always evaluate platform kill-switches, division enabled_tools & approval policies before loading a skill!
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "skills.load",
-        { slug: cleanSlug },
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.loadTaskSkill(task.taskId, { slug: cleanSlug });
-        await push("done");
-        return { output: text(JSON.stringify(res)) };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
-    },
-  });
-  return [loadTool];
+  const clean = (raw: unknown) => String(raw ?? "").trim().toLowerCase().replace(/^\/+/, "");
+  return [
+    featureTool(
+      {
+        name: "skills.load",
+        description:
+          "Load the full procedural instructions and checklist for an available Conclave skill by slug (e.g. 'ic-memo', 'covenant-check').",
+        parameters: obj({ slug: str({ description: "Skill slug (without leading slash)" }) }),
+        replay: "safe",
+        label: (a) => `Load skill /${clean(a.slug)}`,
+        argsPreview: (a) => `slug=${clean(a.slug)}`,
+        gateArgs: (a) => ({ slug: clean(a.slug) }),
+        run: async ({ core, task }, args) => {
+          const res = await core.loadTaskSkill(task.taskId, { slug: clean(args.slug) });
+          return { value: res as unknown as JsonValue };
+        },
+      },
+      deps,
+      { forceEager: true },
+    ),
+  ];
 }
 
 function memoryTools(deps: Deps): ToolRegistration {
@@ -1318,319 +1166,144 @@ function submitResultTool(schema: Record<string, unknown>): ToolRegistration {
 }
 
 function artifactTools(deps: Deps): ToolRegistration[] {
-  const readParams = obj({
-    artifact_id: str({ description: "The artifact_id of the room artifact to read before revising or analyzing" }),
-  });
-  const readTool = defineTool<typeof readParams, JsonValue, { approvalId: string }>({
-    name: piToolName("artifacts", "read"),
-    description:
-      "Read an existing room artifact's exact inline content (chart JSON, HTML, SVG, Mermaid, Markdown) and open anchored review comments by artifact_id. Always call this before artifacts__revise so edits target the exact current text.",
-    parameters: readParams,
-    replay: "safe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const label = `Read artifact ${args.artifact_id}`;
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "artifacts.read",
-            label,
-            role: task.role,
-            status,
-            args_preview: `artifact=${args.artifact_id}`,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "artifacts.read",
-            label,
-            replaySafe: true,
-            status,
-            argsPreview: `artifact=${args.artifact_id}`,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "artifacts.read",
-        { artifact_id: args.artifact_id },
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.readTaskArtifact(task.taskId, args.artifact_id);
-        await api.commit(async (tx) => {
-          const seen = await tx.doc(ConclaveSeen, api.conversationId);
-          for (const id of res.label_ids ?? [])
-            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
-        }, context);
-        await push("done", { detail: res.name || undefined });
-        return { output: text(JSON.stringify(res)) };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
-    },
-  });
-
-  const createParams = obj({
-    render_mode: oneOf(["chart", "html", "svg", "mermaid", "markdown"] as [
-      "chart",
-      "html",
-      "svg",
-      "mermaid",
-      "markdown",
-    ]),
-    title: str({ description: "Short human-readable title shown in the room and Artifact Drawer" }),
-    content: str({
+  const specs: FeatureTool[] = [
+    {
+      name: "artifacts.read",
       description:
-        "Full artifact content. For render_mode='chart', a JSON object string with {type, title, subtitle?, xKey?, yLabel?, valuePrefix?, valueSuffix?, series: [{key, label, color?}], data: [{...}]} where type is one of bar|grouped_bar|stacked_bar|line|area|waterfall|scatter|donut.",
-    }),
-    name: opt(str({ description: "Optional filename override (e.g. leverage-bridge.chart.json)" })),
-    series_id: opt(str({ description: "Optional existing series_id to append a new version to" })),
-    parent_artifact_id: opt(str({ description: "Optional parent artifact_id when superseding an earlier version" })),
-    summary: opt(str({ description: "Optional short note describing this version" })),
-  });
-  const createTool = defineTool<typeof createParams, JsonValue, { approvalId: string }>({
-    name: piToolName("artifacts", "create"),
-    description:
-      "Create a versioned room artifact (interactive financial chart, sandboxed HTML/SVG brief, structured Markdown memo, or static Mermaid snippet). For whiteboards, diagrams, flowcharts, architecture maps, or entity charts, prefer diagrams__create (interactive collaborative Excalidraw canvas) instead of render_mode='mermaid'. Inherits this task's IFC taint labels and undergoes DLP scanning.",
-    parameters: createParams,
-    replay: "unsafe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const label = `Create ${args.render_mode} artifact: ${args.title.slice(0, 48)}`;
-      const argsPreview = summarizeArgs("artifacts.create", args);
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "artifacts.create",
-            label,
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "artifacts.create",
-            label,
-            replaySafe: false,
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      const contentHash =
-        "sha256:" + createHash("sha256").update(args.content ?? "", "utf8").digest("hex");
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "artifacts.create",
-        {
-          render_mode: args.render_mode,
-          title: args.title,
-          name: args.name,
-          series_id: args.series_id,
-          parent_artifact_id: args.parent_artifact_id,
-          summary: args.summary,
-          content_sha256: contentHash,
-          size_bytes: Buffer.byteLength(args.content ?? "", "utf8"),
-        },
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.createTaskArtifact(task.taskId, {
-          render_mode: args.render_mode,
-          title: args.title,
-          content: args.content,
-          name: args.name,
-          series_id: args.series_id,
-          parent_artifact_id: args.parent_artifact_id,
-          summary: args.summary,
-        });
-        await api.commit(async (tx) => {
-          const seen = await tx.doc(ConclaveSeen, api.conversationId);
-          for (const id of res.label_ids ?? [])
-            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
-          if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
-            seen.artifacts.push(res.artifact_id);
-        }, context);
-        await push("done", { detail: `${res.name} (v${res.version})` });
-        return {
-          output: text(JSON.stringify(res)),
-          details: {
-            labels: res.label_ids ?? [],
-            artifacts: [res.artifact_id],
-            status: "ok",
-          },
-        };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+        "Read an existing room artifact's exact inline content (chart JSON, HTML, SVG, Mermaid, Markdown) and open anchored review comments by artifact_id. Always call this before artifacts__revise so edits target the exact current text.",
+      parameters: obj({
+        artifact_id: str({ description: "The artifact_id of the room artifact to read before revising or analyzing" }),
+      }),
+      replay: "safe",
+      label: (a) => `Read artifact ${String(a.artifact_id ?? "")}`,
+      argsPreview: (a) => `artifact=${String(a.artifact_id ?? "")}`,
+      gateArgs: (a) => ({ artifact_id: a.artifact_id }),
+      run: async ({ core, task }, args) => {
+        const res = await core.readTaskArtifact(task.taskId, String(args.artifact_id ?? ""));
+        return { value: res as unknown as JsonValue, detail: res.name || undefined, labelIds: res.label_ids ?? [] };
+      },
     },
-  });
-
-  const reviseParams = obj({
-    artifact_id: str({ description: "Existing artifact_id to revise into the next version" }),
-    edits: opt(
-      arr(
-        obj({
-          find: str({ description: "Exact substring to locate in the parent artifact's inline content" }),
-          replace: str({ description: "Replacement substring" }),
+    {
+      name: "artifacts.create",
+      description:
+        "Create a versioned room artifact (interactive financial chart, sandboxed HTML/SVG brief, structured Markdown memo, or static Mermaid snippet). For whiteboards, diagrams, flowcharts, architecture maps, or entity charts, prefer diagrams__create (interactive collaborative Excalidraw canvas) instead of render_mode='mermaid'. Inherits this task's IFC taint labels and undergoes DLP scanning.",
+      parameters: obj({
+        render_mode: oneOf(["chart", "html", "svg", "mermaid", "markdown"] as [
+          "chart",
+          "html",
+          "svg",
+          "mermaid",
+          "markdown",
+        ]),
+        title: str({ description: "Short human-readable title shown in the room and Artifact Drawer" }),
+        content: str({
+          description:
+            "Full artifact content. For render_mode='chart', a JSON object string with {type, title, subtitle?, xKey?, yLabel?, valuePrefix?, valueSuffix?, series: [{key, label, color?}], data: [{...}]} where type is one of bar|grouped_bar|stacked_bar|line|area|waterfall|scatter|donut.",
         }),
-      ),
-    ),
-    content: opt(str({ description: "Full replacement content (use only when surgical edits are impractical)" })),
-    title: opt(str({ description: "Optional updated title" })),
-    summary: opt(str({ description: "Short summary of what changed in this revision" })),
-  });
-  const reviseTool = defineTool<typeof reviseParams, JsonValue, { approvalId: string }>({
-    name: piToolName("artifacts", "revise"),
-    description:
-      "Revise an existing interactive artifact (chart, HTML, SVG, Mermaid, or Markdown) into a new version (v2, v3...) using surgical find/replace edits or full content while monotonically preserving parent IFC taint labels and version diffs.",
-    parameters: reviseParams,
-    replay: "unsafe",
-    execute: async (args, api, context) => {
-      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const label = `Revise artifact ${args.artifact_id}`;
-      const argsPreview = summarizeArgs("artifacts.revise", args);
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const rootId = task.rootTaskId || task.taskId;
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: "artifacts.revise",
-            label,
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: "artifacts.revise",
-            label,
-            replaySafe: false,
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
-      const revPayload =
-        args.content !== undefined ? args.content : JSON.stringify(args.edits ?? []);
-      const revHash =
-        "sha256:" + createHash("sha256").update(revPayload, "utf8").digest("hex");
-      const gated = await checkCoreToolGate(
-        deps,
-        task,
-        "artifacts.revise",
-        {
-          artifact_id: args.artifact_id,
-          title: args.title,
-          summary: args.summary,
-          content_sha256: revHash,
-          size_bytes: Buffer.byteLength(revPayload, "utf8"),
-        },
-        api as never,
-        context,
-        push,
-      );
-      if (!gated.proceed) return gated.result;
-      await push("running");
-      try {
-        const res = await deps.core.reviseTaskArtifact(task.taskId, args.artifact_id, {
-          edits: args.edits,
-          content: args.content,
-          title: args.title,
-          summary: args.summary,
-        });
-        await api.commit(async (tx) => {
-          const seen = await tx.doc(ConclaveSeen, api.conversationId);
-          for (const id of res.label_ids ?? [])
-            if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
-          if (res.artifact_id && !seen.artifacts.includes(res.artifact_id))
-            seen.artifacts.push(res.artifact_id);
-        }, context);
-        await push("done", { detail: `${res.name} (v${res.version})` });
+        name: opt(str({ description: "Optional filename override (e.g. leverage-bridge.chart.json)" })),
+        series_id: opt(str({ description: "Optional existing series_id to append a new version to" })),
+        parent_artifact_id: opt(str({ description: "Optional parent artifact_id when superseding an earlier version" })),
+        summary: opt(str({ description: "Optional short note describing this version" })),
+      }),
+      replay: "unsafe",
+      label: (a) => `Create ${String(a.render_mode ?? "")} artifact: ${String(a.title ?? "").slice(0, 48)}`,
+      gateArgs: (a) => {
+        const content = typeof a.content === "string" ? a.content : "";
         return {
-          output: text(JSON.stringify(res)),
-          details: {
-            labels: res.label_ids ?? [],
-            artifacts: [res.artifact_id],
-            status: "ok",
-          },
+          render_mode: a.render_mode,
+          title: a.title,
+          name: a.name,
+          series_id: a.series_id,
+          parent_artifact_id: a.parent_artifact_id,
+          summary: a.summary,
+          content_sha256: "sha256:" + createHash("sha256").update(content, "utf8").digest("hex"),
+          size_bytes: Buffer.byteLength(content, "utf8"),
         };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+      },
+      run: async ({ core, task }, args) => {
+        const res = await core.createTaskArtifact(task.taskId, {
+          render_mode: args.render_mode as "chart" | "html" | "svg" | "mermaid" | "markdown",
+          title: String(args.title ?? ""),
+          content: String(args.content ?? ""),
+          name: typeof args.name === "string" ? args.name : undefined,
+          series_id: typeof args.series_id === "string" ? args.series_id : undefined,
+          parent_artifact_id: typeof args.parent_artifact_id === "string" ? args.parent_artifact_id : undefined,
+          summary: typeof args.summary === "string" ? args.summary : undefined,
+        });
+        return {
+          value: res as unknown as JsonValue,
+          detail: `${res.name} (v${res.version})`,
+          labelIds: res.label_ids ?? [],
+          artifactIds: res.artifact_id ? [res.artifact_id] : [],
+        };
+      },
     },
-  });
-
-  return [readTool, createTool, reviseTool];
+    {
+      name: "artifacts.revise",
+      description:
+        "Revise an existing interactive artifact (chart, HTML, SVG, Mermaid, or Markdown) into a new version (v2, v3...) using surgical find/replace edits or full content while monotonically preserving parent IFC taint labels and version diffs.",
+      parameters: obj({
+        artifact_id: str({ description: "Existing artifact_id to revise into the next version" }),
+        edits: opt(
+          arr(
+            obj({
+              find: str({ description: "Exact substring to locate in the parent artifact's inline content" }),
+              replace: str({ description: "Replacement substring" }),
+            }),
+          ),
+        ),
+        content: opt(str({ description: "Full replacement content (use only when surgical edits are impractical)" })),
+        title: opt(str({ description: "Optional updated title" })),
+        summary: opt(str({ description: "Short summary of what changed in this revision" })),
+      }),
+      replay: "unsafe",
+      label: (a) => `Revise artifact ${String(a.artifact_id ?? "")}`,
+      gateArgs: (a) => {
+        const payload = a.content !== undefined ? String(a.content) : JSON.stringify(a.edits ?? []);
+        return {
+          artifact_id: a.artifact_id,
+          title: a.title,
+          summary: a.summary,
+          content_sha256: "sha256:" + createHash("sha256").update(payload, "utf8").digest("hex"),
+          size_bytes: Buffer.byteLength(payload, "utf8"),
+        };
+      },
+      run: async ({ core, task }, args) => {
+        const res = await core.reviseTaskArtifact(task.taskId, String(args.artifact_id ?? ""), {
+          edits: args.edits as { find: string; replace: string }[] | undefined,
+          content: typeof args.content === "string" ? args.content : undefined,
+          title: typeof args.title === "string" ? args.title : undefined,
+          summary: typeof args.summary === "string" ? args.summary : undefined,
+        });
+        return {
+          value: res as unknown as JsonValue,
+          detail: `${res.name} (v${res.version})`,
+          labelIds: res.label_ids ?? [],
+          artifactIds: res.artifact_id ? [res.artifact_id] : [],
+        };
+      },
+    },
+  ];
+  return specs.map((s) => featureTool(s, deps, { forceEager: true }));
 }
 
 /** Runs one feature's tool the way every core-backed tool runs: task, gate, activity log, labels, stop handling. */
-function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
+function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolean }): ToolRegistration {
   const name = piToolName(...(spec.name.split(".") as [string, string]));
+  // Dynamic manifests can never override NEVER_REPLAY_SAFE_TOOLS or mark actions.* replay-safe.
+  const effectiveReplay: "safe" | "unsafe" =
+    spec.replay === "safe" && !spec.name.startsWith("actions.") && !NEVER_REPLAY_SAFE_TOOLS.has(spec.name)
+      ? "safe"
+      : "unsafe";
   const eagerCalculatorTool =
     Boolean(deps.hasDiscoverableCalculators) &&
     (name === "scenarios__list" || name === "scenarios__run");
-  const deferred = Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name) && !eagerCalculatorTool);
+  const deferred = !opts?.forceEager && Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name) && !eagerCalculatorTool);
   return defineTool<object, JsonValue, { approvalId: string }>({
     name,
     description: spec.description,
     parameters: spec.parameters as McpTool["inputSchema"],
-    replay: spec.replay,
+    replay: effectiveReplay,
     ...(deferred ? { deferred: true } : {}),
     execute: async (rawArgs, api, context) => {
       const args = rawArgs as Record<string, unknown>;
@@ -1639,7 +1312,7 @@ function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
       const rootId = task.rootTaskId || task.taskId;
       const stepId = `${rootId}:${String(api.taskId)}`;
       const label = clipLog(spec.label(args), 120);
-      const argsPreview = summarizeArgs(spec.name, args);
+      const argsPreview = spec.argsPreview ? spec.argsPreview(args) : summarizeArgs(spec.name, args);
       const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
         const ap = info.argsPreview ?? argsPreview;
         void deps.core
@@ -1663,7 +1336,7 @@ function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
             role: task.role,
             tool: spec.name,
             label,
-            replaySafe: spec.replay === "safe",
+            replaySafe: effectiveReplay === "safe",
             status,
             ...(ap ? { argsPreview: ap } : {}),
             ...(info.detail ? { detail: info.detail } : {}),
@@ -1671,7 +1344,8 @@ function featureTool(spec: FeatureTool, deps: Deps): ToolRegistration {
           })
           .catch(() => undefined);
       };
-      const gated = await checkCoreToolGate(deps, task, spec.name, args, api as never, context, push);
+      const gateArgs = spec.gateArgs ? spec.gateArgs(args) : args;
+      const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api as never, context, push);
       if (!gated.proceed) return gated.result;
       await push("running");
       try {
@@ -1715,7 +1389,9 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   if (artRead) byName.set("artifacts.read", maybeDefer(artRead));
   if (artCreate) byName.set("artifacts.create", maybeDefer(artCreate));
   if (artRevise) byName.set("artifacts.revise", maybeDefer(artRevise));
-  for (const spec of deps.featureTools ?? FEATURE_TOOLS) byName.set(spec.name, featureTool(spec, deps));
+  for (const spec of deps.featureTools ?? FEATURE_TOOLS) {
+    if (!byName.has(spec.name)) byName.set(spec.name, featureTool(spec, deps));
+  }
   const memRead = memoryTools(deps);
   const delegates = new Map<string, ToolRegistration>();
   const dynamicServerIds = new Set(deps.dynamicServers?.keys() ?? []);

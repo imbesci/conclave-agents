@@ -53,5 +53,5 @@ export {
   type TaskSteer,
   type TaskStep,
 } from "./state.ts";
-export { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
+export { buildFeatureTools, FEATURE_TOOLS, loadFeatureTools, type AgentToolManifestEntry, type FeatureTool } from "./tools/index.ts";
 export { otelTelemetry } from "./telemetry.ts";

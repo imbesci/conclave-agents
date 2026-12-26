@@ -37,6 +37,7 @@ import {
   ConclaveTask,
   conclaveExtension,
 } from "./extension.ts";
+import { loadFeatureTools } from "./tools/index.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
   clampThinkingLevel,
@@ -826,6 +827,7 @@ export async function runHarness(
     if (typeof custom === "string" && custom.trim()) return custom;
     return agent(role).instructions;
   };
+  const featureTools = await loadFeatureTools(deps.core);
   let recordUsage: (key: string, usage: Usage) => Promise<void> = async () => {};
   const conclave = conclaveExtension(tools, {
     core: deps.core,
@@ -833,6 +835,7 @@ export async function runHarness(
     parks: deps.parks,
     steps: deps.steps,
     workflowId: input.workflowId,
+    featureTools,
     modelForRole: resolveModelForRole,
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,

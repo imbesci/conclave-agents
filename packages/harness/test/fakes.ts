@@ -11,6 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { AGENTS, toolMatches } from "@conclave/agent-defs";
+import { CORE_TOOL_MANIFEST } from "../src/tools/index.ts";
 
 type Task = {
   task_id: string;
@@ -292,6 +293,9 @@ export class FakeCore {
         approval_id: gate.approvalId,
         reason: gate.reason,
       });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/agent-tools/manifest") {
+      return send(res, 200, { version: 1, tools: CORE_TOOL_MANIFEST });
     }
     if (req.method === "GET" && url.pathname === "/v1/config/runtime") {
       return send(res, 200, {
