@@ -83,7 +83,7 @@ export async function startTask(
   client: Client,
   rootTaskId: string,
   prompt: string,
-  opts?: { modelId?: string; thinkingLevel?: TaskThinkingLevel; mode?: string },
+  opts?: { modelId?: string; thinkingLevel?: TaskThinkingLevel; mode?: string; budgetMs?: number },
 ): Promise<string> {
   const workflowId = workflowIdFor(rootTaskId);
   const arg: TaskInput = {
@@ -92,6 +92,7 @@ export async function startTask(
     ...(opts?.modelId ? { modelId: opts.modelId } : {}),
     ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
     ...(opts?.mode ? { mode: opts.mode } : {}),
+    ...(typeof opts?.budgetMs === "number" && opts.budgetMs > 0 ? { budgetMs: opts.budgetMs } : {}),
   };
   await client.workflow.start(agentTask, {
     taskQueue: TASK_QUEUE,

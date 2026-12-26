@@ -43,6 +43,8 @@ export type TaskInput = {
   thinkingLevel?: TaskThinkingLevel;
   /** What the person asked the agent to focus on: sandbox, research or audit. */
   mode?: string;
+  /** Optional wall-clock ceiling (ms) for bounded background runs such as claim-verification batches. */
+  budgetMs?: number;
 };
 export type ScheduledPlaybookInput = {
   playbookId: string;
@@ -231,7 +233,10 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
           decisions: decisions.splice(0),
           steers: pendingSteers.splice(0),
           cancel,
-          budgetMs: remainingMs,
+          budgetMs:
+            typeof input.budgetMs === "number" && input.budgetMs > 0
+              ? Math.min(remainingMs, input.budgetMs)
+              : remainingMs,
           ...(input.modelId ? { modelId: input.modelId } : {}),
           ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
           ...(input.mode ? { mode: input.mode } : {}),

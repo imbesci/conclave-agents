@@ -227,6 +227,20 @@ export function createApi(deps: Deps) {
             return send(res, 400, { detail: modelErr });
           }
         }
+        let sourceTaintLabelIds: number[] | undefined;
+        if (b.source_taint_label_ids !== undefined && b.source_taint_label_ids !== null) {
+          if (
+            !Array.isArray(b.source_taint_label_ids) ||
+            !b.source_taint_label_ids.every(
+              (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0,
+            )
+          ) {
+            return send(res, 400, {
+              detail: "source_taint_label_ids must be an array of non-negative integers",
+            });
+          }
+          sourceTaintLabelIds = b.source_taint_label_ids;
+        }
         const task = await deps.core.createTask(
           b.space_id,
           b.requested_by,
@@ -237,6 +251,7 @@ export function createApi(deps: Deps) {
             ? b.source_artifact_ids.filter((x: unknown): x is string => typeof x === "string")
             : undefined,
           b.check_answer === true,
+          sourceTaintLabelIds,
         );
         let workflowId: string;
         try {

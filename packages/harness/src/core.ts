@@ -108,6 +108,7 @@ export type LaunchSpec = {
   prompt: string;
   model_id?: string | null;
   thinking_level?: string | null;
+  budget_ms?: number | null;
 };
 
 export type PlaybookRecord = {
@@ -279,6 +280,7 @@ export class CoreClient {
     allowedTools?: string[],
     sourceArtifactIds?: string[],
     checkAnswer?: boolean,
+    sourceTaintLabelIds?: number[],
   ): Promise<TaskRecord> {
     const body: Record<string, unknown> = {
       space_id: spaceId,
@@ -289,6 +291,8 @@ export class CoreClient {
     if (allowedTools && allowedTools.length) body.allowed_tools = allowedTools;
     if (sourceArtifactIds && sourceArtifactIds.length)
       body.source_artifact_ids = sourceArtifactIds;
+    if (sourceTaintLabelIds && sourceTaintLabelIds.length)
+      body.source_taint_label_ids = sourceTaintLabelIds;
     if (checkAnswer) body.check_answer = true;
     return this.ok("POST", "/v1/tasks", body);
   }
@@ -610,6 +614,8 @@ export class CoreClient {
       applied?: boolean;
       mode?: "steer" | "follow_up";
       lines?: number;
+      chars?: number;
+      preview?: string;
     },
   ): Promise<void> {
     try {

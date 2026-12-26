@@ -237,6 +237,8 @@ type Deps = {
   skillsSummary?: string;
   calculatorsSummary?: string;
   hasDiscoverableCalculators?: boolean;
+  /** When true (e.g. revising an Excalidraw diagram), expose diagrams__* tools eagerly on Turn 1 to avoid tool_search cache busts. */
+  eagerDiagramTools?: boolean;
   conversationHistorySummary?: string;
   earlierThreadMessagesHidden?: boolean;
   /** Data servers that remained unreachable after retrying; told to the model on interactive runs. */
@@ -1298,7 +1300,16 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
   const eagerCalculatorTool =
     Boolean(deps.hasDiscoverableCalculators) &&
     (name === "scenarios__list" || name === "scenarios__run");
-  const deferred = !opts?.forceEager && Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name) && !eagerCalculatorTool);
+  const eagerDiagramTool =
+    Boolean(deps.eagerDiagramTools) && name.startsWith("diagrams__");
+  const deferred =
+    !opts?.forceEager &&
+    Boolean(
+      deps.deferTools &&
+        !EAGER_LEAD_TOOLS.has(name) &&
+        !eagerCalculatorTool &&
+        !eagerDiagramTool,
+    );
   return defineTool<object, JsonValue, { approvalId: string }>({
     name,
     description: spec.description,
@@ -1503,6 +1514,23 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
         const parts: string[] = [
           `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`,
         ];
+        const enabledNames = new Set([
+          ...input.agent.tools.map((t) => t.name),
+          ...(input.agent.deferred ?? []).map((t) => t.name),
+        ]);
+        if (!deps.isBackground && !deps.resultSchema && task.role === "lead") {
+          const guideLines = [
+            "<workspace_guidelines>",
+            "- Cite exact source ids inline in backticks beside figures, dates, quotes, and table rows on the first pass (e.g. `art_abc123#2`, `doc-123`, `rec-42`, `cell-...`).",
+          ];
+          if (enabledNames.has("sandbox__python") || enabledNames.has("sandbox__load_data")) {
+            guideLines.push(
+              "- When using the Python sandbox, load uploaded files via `sandbox__load_data` so outputs keep data lineage, inspect schemas once with `import conclave_helpers as ch; ch.inspect_files()`, and write 2-3 cohesive scripts using `conclave_helpers` (`ch.ExcelReport`, `ch.write_excel`, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall`, `ch.save_fig`) instead of long repetitive boilerplate.",
+            );
+          }
+          guideLines.push("</workspace_guidelines>");
+          parts.push(guideLines.join("\n"));
+        }
         if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
           parts.push(
             "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
@@ -1535,10 +1563,6 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
           lines.push("</available_tools>");
           parts.push(lines.join("\n"));
         }
-        const enabledNames = new Set([
-          ...input.agent.tools.map((t) => t.name),
-          ...(input.agent.deferred ?? []).map((t) => t.name),
-        ]);
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||
           enabledNames.has("room_files__read") ||

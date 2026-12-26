@@ -280,4 +280,104 @@ describe("collaborative diagram agent tools", () => {
       expect(out.artifacts.some((id) => id.startsWith("art_dg_"))).toBe(true);
     }
   });
+
+  it("eagerly loads diagrams tools on turn 1 when revising an existing diagram scene", async () => {
+    const d = deps({ toolDiscovery: "deferred" });
+    const turnTools: string[][] = [];
+    // Seed a diagram in FakeCore so update succeeds directly on turn 1
+    core.diagrams.set("art_dg_seed", {
+      diagram_id: "art_dg_seed",
+      artifact_id: "art_dg_seed",
+      series_id: "art_dg_seed",
+      version: 1,
+      title: "Seed Architecture",
+      summary: {
+        node_count: 1,
+        edge_count: 0,
+        nodes: [{ id: "api", type: "rectangle", label: "API" }],
+        edges: [],
+      },
+    } as never);
+    d.models.faux!.setResponses([
+      (ctx) => {
+        turnTools.push(offeredToolNames(ctx));
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("diagrams__update", {
+              diagram_id: "art_dg_seed",
+              expected_version: 1,
+              add_nodes: [{ id: "cache", type: "rectangle", label: "Cache" }],
+              note: "Added cache",
+            }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      },
+      () => fauxAssistantMessage([fauxText("Added Cache to v2.")]),
+    ]);
+
+    const task = core.root("lead");
+    const out = await runHarness(
+      {
+        rootTaskId: task.task_id,
+        prompt:
+          'Revise "Seed Architecture" (artifact_id=art_dg_seed, render_mode=diagram).\n<current_diagram_scene>{"version":1}</current_diagram_scene>',
+        workflowId: "wf-dg-eager",
+      },
+      d,
+    );
+    expect(out.kind).toBe("done");
+    expect(turnTools[0]).toContain("diagrams__update");
+    expect(turnTools[0]).toContain("diagrams__read");
+  });
+
+  it("clamps thinkingLevel 'off' to 'low' for Gemini models on OpenRouter that lack reasoning effort 'none'", async () => {
+    const { clampThinkingLevel } = await import("@earendil-works/pi-ai");
+    const { listAvailableModels } = await import("../src/models.ts");
+    const models = createConclaveModels("openrouter");
+    const gemini =
+      models.models.getModel("openrouter", "google/gemini-3.1-pro-preview") ??
+      models.models.getModel("openrouter", "google/gemini-4-neon");
+    expect(gemini).toBeDefined();
+    expect(clampThinkingLevel(gemini!, "off")).toBe("low");
+    const dynamicGemini = models.ensureOpenRouterModel?.("google/gemini-9.9-future-pro", true);
+    expect(dynamicGemini).toBeDefined();
+    expect(clampThinkingLevel(dynamicGemini!, "off")).toBe("low");
+    expect(clampThinkingLevel(dynamicGemini!, "low")).toBe("low");
+    const catalog = listAvailableModels("openrouter", "google/gemini-9.9-future-pro");
+    const dynOpt = catalog.models.find((m) => m.id === "google/gemini-9.9-future-pro");
+    expect(dynOpt?.thinking_levels).toEqual(["low", "medium", "high", "xhigh"]);
+  });
+
+  it("injects workspace_guidelines only for interactive lead runs (not background or specialist runs)", async () => {
+    const seenPrompts: string[] = [];
+    const runWithPrompt = async (role: "lead" | "analyst", isBackground: boolean) => {
+      const d = deps();
+      d.models.faux!.setResponses([
+        (ctx) => {
+          seenPrompts.push(JSON.stringify(ctx.messages));
+          return fauxAssistantMessage([fauxText("ok")]);
+        },
+      ]);
+      const task = core.root(role);
+      if (isBackground) {
+        task.purpose = "grid";
+        task.result_schema = { type: "object", properties: { ok: { type: "boolean" } } };
+      }
+      await runHarness(
+        {
+          rootTaskId: task.task_id,
+          prompt: "Check leverage",
+          workflowId: `wf-guide-${role}-${isBackground}`,
+        },
+        d,
+      );
+    };
+    await runWithPrompt("lead", false);
+    await runWithPrompt("analyst", false);
+    await runWithPrompt("lead", true);
+    expect(seenPrompts[0]).toContain("<workspace_guidelines>");
+    expect(seenPrompts[1]).not.toContain("<workspace_guidelines>");
+    expect(seenPrompts[2]).not.toContain("<workspace_guidelines>");
+  });
 });

@@ -24,6 +24,7 @@ async function start(core: CoreClient, temporal: Client, run: LaunchSpec): Promi
     await startTask(temporal, run.task_id, run.prompt, {
       ...(run.model_id ? { modelId: run.model_id } : {}),
       ...(thinking && isValidThinkingLevel(thinking) ? { thinkingLevel: thinking } : {}),
+      ...(typeof run.budget_ms === "number" && run.budget_ms > 0 ? { budgetMs: run.budget_ms } : {}),
     });
   } catch (err) {
     if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {

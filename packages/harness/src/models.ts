@@ -178,6 +178,22 @@ function optionFromStaticModel(
   };
 }
 
+const DYNAMIC_GEMINI_RE = /^google\/gemini-/i;
+const DYNAMIC_GEMINI_THINKING_LEVEL_MAP = {
+  off: null,
+  minimal: null,
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  max: null,
+} as const;
+const DYNAMIC_GEMINI_THINKING_LEVELS: ThinkingLevel[] = Object.entries(
+  DYNAMIC_GEMINI_THINKING_LEVEL_MAP,
+)
+  .filter(([, mapped]) => mapped !== null)
+  .map(([level]) => level) as ThinkingLevel[];
+
 export function listAvailableModels(
   provider: "openrouter" | "bedrock" | "scripted",
   defaultModel?: string,
@@ -229,7 +245,9 @@ export function listAvailableModels(
         name: id,
         group: modelGroupFromId(id),
         reasoning: true,
-        thinking_levels: ["off", "minimal", "low", "medium", "high"],
+        thinking_levels: DYNAMIC_GEMINI_RE.test(id)
+          ? [...DYNAMIC_GEMINI_THINKING_LEVELS]
+          : ["off", "minimal", "low", "medium", "high"],
       });
     }
   };
@@ -376,6 +394,7 @@ function createConclaveOpenRouterProvider() {
     if (!id || !OPENROUTER_MODEL_ID_RE.test(id)) return undefined;
     const existing = base.getModels().find((m) => m.id === id);
     if (existing) return applyBase(existing);
+    const isDynamicGemini = DYNAMIC_GEMINI_RE.test(id);
     let dyn = dynamicModels.get(id);
     if (!dyn) {
       dyn = {
@@ -384,7 +403,17 @@ function createConclaveOpenRouterProvider() {
         api: "openai-completions",
         provider: "openrouter",
         baseUrl: effectiveBaseUrl,
-        reasoning: enableReasoning,
+        reasoning: enableReasoning || isDynamicGemini,
+        ...(isDynamicGemini
+          ? {
+              thinkingLevelMap: { ...DYNAMIC_GEMINI_THINKING_LEVEL_MAP },
+              compat: {
+                thinkingFormat: "openrouter",
+                supportsStrictMode: true,
+                sendSessionAffinityHeaders: true,
+              },
+            }
+          : {}),
         input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
