@@ -19,7 +19,8 @@ export async function launchOnce(core: CoreClient, temporal: Client): Promise<nu
     // the default model: nobody is there to pick another.
     const rtCfg = await core.runtimeConfig().catch(() => undefined);
     for (const run of claimed) {
-      if (!run.model_id || (rtCfg && isEnabledModel(run.model_id, rtCfg))) continue;
+      // When the list can't be read, the run keeps its model.
+      if (!rtCfg || !run.model_id || isEnabledModel(run.model_id, rtCfg)) continue;
       console.warn(`launcher: ${run.model_id} isn't enabled; ${run.launch_id} runs on the default model`);
       run.model_id = undefined;
     }

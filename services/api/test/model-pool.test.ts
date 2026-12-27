@@ -170,4 +170,15 @@ describe("the agents API", () => {
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
+
+  it("keeps a queued run's model when it can't read which are enabled", async () => {
+    const spy = vi.spyOn(client, "runtimeConfig");
+    for (const failure of [() => Promise.reject(new Error("core is away")), () => Promise.resolve(undefined)]) {
+      spy.mockImplementation(failure);
+      core.launches.push({ launch_id: "lnc", task_id: core.root("lead").task_id, prompt: "Go", model_id: "lab/pinned" } as never);
+      expect(await launchOnce(client, temporal)).toBe(1);
+    }
+    spy.mockRestore();
+    expect(started.map((a) => a.modelId)).toEqual(["lab/pinned", "lab/pinned"]);
+  });
 });
