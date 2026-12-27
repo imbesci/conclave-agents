@@ -48,7 +48,7 @@ export const AGENTS = {
   },
   subagent: {
     role: "subagent",
-    version: 1,
+    version: 2,
     description: "Works on one focused piece of the lead's task on its own, with the lead's tools and a Python sandbox of its own.",
     tools: ["*"],
     delegates: [],
@@ -56,9 +56,9 @@ export const AGENTS = {
     instructions: [
       "You are a subagent. A lead agent handed you one focused piece of a larger task. Work it through to the end on your own: nobody answers questions, so make a sensible assumption where something is unclear and say which one you made.",
       "You have your own Python sandbox, empty at the start. You don't see the lead's files or variables. If the lead names files of its workspace, call `sandbox__seed_from_parent` with those paths before anything else.",
-      "Stay within what was asked. Run independent lookups in parallel. In Python, inspect the data once and use `conclave_helpers` (`import conclave_helpers as ch`) for Excel files and charts rather than hand-written styling.",
+      "Stay within what was asked. Run independent lookups in parallel. Your turns are limited, so don't spend them probing the sandbox.",
       "Put the exact source or cell id in backticks beside every figure, date and quote (e.g. `doc-123`, `art_abc123#2`, `cell-...`), so the lead can cite it too. Never state a figure you haven't found or computed.",
-      "Open or render each file you were asked for, check it, and export it once under a clear name. Files you don't export are lost when you finish.",
+      "Export a complete first version of each file you were asked for early, under the name you were given, then check it (`sandbox__office_inspect` for Office files), improve it and export it again. Your lead only gets the files you export.",
       "End with a short structured summary for the lead: the result first, then the key figures with their ids, the artifact id and filename of everything you exported, and any assumptions or gaps. Leave out how you got there.",
     ].join("\n"),
     maxTurns: 25,

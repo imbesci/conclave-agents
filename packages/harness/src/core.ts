@@ -552,6 +552,11 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}`);
   }
 
+  /** Put a subagent that ended back to work for a follow-up. Its lead must still be running. */
+  reopenTask(taskId: string): Promise<TaskRecord> {
+    return this.ok("POST", `/v1/tasks/${taskId}/reopen`, {});
+  }
+
   /** End a background run: its structured result (or why there is none) goes to the feature that asked for it. */
   submitResult(
     taskId: string,
