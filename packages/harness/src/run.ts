@@ -46,6 +46,7 @@ import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
+  enabledModelPool,
   failureReason,
   isOpenRouterModelId,
   isValidThinkingLevel,
@@ -935,8 +936,16 @@ export async function runHarness(
     return { kind: "failed", reason: invalidModelReason };
   }
 
-  // Until core says which models leads may pick, these are the ones this run already uses.
-  const configuredPool = (Array.isArray(cfg.enabled_models) ? cfg.enabled_models : []).flatMap((m): PoolModel[] => {
+  // The models an admin enabled for the provider in use: `enabledModelPool` knows which list that is, and leaves out what
+  // can't run here. A provider it doesn't know (a test's) gets the list as core sent it. With none to be had, the pool
+  // is the models this run already uses.
+  const served: { provider?: string; id?: string; name?: string; note?: string }[] =
+    rtCfg && (effectiveProvider === "openrouter" || effectiveProvider === "amazon-bedrock")
+      ? enabledModelPool(rtCfg)
+      : Array.isArray(cfg.enabled_models)
+        ? cfg.enabled_models
+        : [];
+  const configuredPool = served.flatMap((m): PoolModel[] => {
     const id = typeof m?.id === "string" ? m.id.trim() : "";
     const provider = m?.provider === "bedrock" ? "amazon-bedrock" : m?.provider;
     if (!id || (provider && provider !== effectiveProvider)) return [];

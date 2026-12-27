@@ -21,8 +21,9 @@ export type SubagentSize = "small" | "medium" | "large";
 
 /** The turns for a piece of work of `size`, never more than `cap`. `medium` is what the subagent's definition says. */
 export function turnsFor(size: SubagentSize | undefined, medium: number, cap?: number): number {
-  const wanted = size === "small" ? 12 : size === "large" ? 40 : medium;
   const most = typeof cap === "number" && Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : MAX_SUBAGENT_TURNS;
+  // `large` is as much as the platform allows, so an admin who raises the limit raises it.
+  const wanted = size === "small" ? 12 : size === "large" ? most : medium;
   return Math.min(wanted, most);
 }
 

@@ -248,9 +248,11 @@ describe("the size of the work", () => {
     expect(await limits()).toEqual([20, 12, 20, 20]);
   });
 
-  it("falls back to 40 when the platform's limit makes no sense", () => {
+  it("falls back to 40 when the platform's limit makes no sense, and gives large work all the platform allows", () => {
     for (const cap of [undefined, 0, -3, Number.NaN]) expect(turnsFor("large", 25, cap)).toBe(40);
-    expect(turnsFor("large", 25, 100)).toBe(40);
+    expect(turnsFor("large", 25, 60)).toBe(60);
+    expect(turnsFor("large", 25, 30)).toBe(30);
+    expect(turnsFor(undefined, 25, 60)).toBe(25);
     expect(turnsFor("small", 25, 7.9)).toBe(7);
   });
 
