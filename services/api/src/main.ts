@@ -23,6 +23,7 @@ import { agent, chatRun, MODES } from "@conclave/agent-defs";
 import {
   CoreClient,
   CoreHttpError,
+  isEnabledModel,
   isValidThinkingLevel,
   MAX_TITLE_PROMPT_CHARS,
   type ParkStore,
@@ -31,7 +32,6 @@ import {
   type SteerStore,
   type StepStore,
   type ThinkingLevel,
-  validateModelOverride,
 } from "@conclave/harness";
 import {
   cancel,
@@ -223,10 +223,13 @@ export function createApi(deps: Deps) {
         }
         if (modelId) {
           const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
-          const catalog = resolveEffectiveModelsCatalog(rtCfg);
-          const modelErr = validateModelOverride(catalog.provider, modelId);
-          if (modelErr) {
-            return send(res, 400, { detail: modelErr });
+          if (!rtCfg) {
+            return send(res, 503, { detail: "Couldn't check which models are enabled. Try again in a moment." });
+          }
+          if (!isEnabledModel(modelId, rtCfg)) {
+            return send(res, 400, {
+              detail: `The model "${modelId}" isn't enabled here. Pick one of the models in the list, or use the default.`,
+            });
           }
         }
         let sourceTaintLabelIds: number[] | undefined;

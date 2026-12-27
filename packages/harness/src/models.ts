@@ -1,11 +1,16 @@
 /**
  * Models. Supports:
  * - Amazon Bedrock (IAM role on AWS, no API keys)
- * - OpenRouter (API key via OPENROUTER_API_KEY or admin-stored encrypted secret + any free-text model ID)
+ * - OpenRouter (API key via OPENROUTER_API_KEY or admin-stored encrypted secret)
  * - Scripted local planner (deterministic offline demo / CI)
  *
  * All three real providers are registered on non-test runtimes so platform admins can switch between
  * scripted, OpenRouter, and Bedrock live from Admin -> Platform without restarting worker pods.
+ *
+ * People and agents pick only from the pool of models an admin enabled for the provider in use (`enabledModelPool`).
+ * CONCLAVE_MODEL_ID and CONCLAVE_SPECIALIST_MODEL_ID name defaults, not choices: they apply where Admin -> Platform
+ * leaves the provider or a model blank. A default in force is always in the pool, even when no admin listed it, so a
+ * deployment or a test that sets one keeps working. Once an admin picks a lead model, CONCLAVE_MODEL_ID adds nothing.
  */
 import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/pi-ai";
 import {
@@ -51,15 +56,30 @@ export type ModelOption = {
   id: string;
   name: string;
   group: string;
+  /** One line from an admin: what it is good for, and how fast and expensive it is next to the others. */
+  note: string;
   reasoning: boolean;
   thinking_levels: ThinkingLevel[];
 };
 
+export type ModelProvider = "openrouter" | "bedrock" | "scripted";
+
+/** A model an admin enabled, as core serves it. */
+export type EnabledModel = { provider: ModelProvider; id: string; name: string; note: string };
+
+/** The part of core's runtime config that decides which models may be used. */
+export type RuntimeModelConfig = {
+  model_provider?: string;
+  lead_model?: string;
+  specialist_model?: string;
+  enabled_models?: { provider: string; id: string; name: string; note: string }[];
+  model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+};
+
 export type ModelsCatalog = {
-  provider: "openrouter" | "bedrock" | "scripted";
+  provider: ModelProvider;
   default_model: string;
   specialist_model: string;
-  allow_custom: boolean;
   models: ModelOption[];
 };
 
@@ -92,6 +112,7 @@ export function isOpenRouterModelId(id: string | undefined): boolean {
   return Boolean(id && OPENROUTER_MODEL_ID_RE.test(id.trim()));
 }
 
+// What each provider offers when core serves no pool (a core from before pools). Also says which group a model is shown in.
 const CURATED_OPENROUTER: ReadonlyArray<{
   id: string;
   name: string;
@@ -167,12 +188,14 @@ function optionFromStaticModel(
   m: Model<Api>,
   displayName?: string,
   group?: string,
+  note = "",
 ): ModelOption {
   const levels = getSupportedThinkingLevels(m) as ThinkingLevel[];
   return {
     id: m.id,
     name: displayName ?? m.name.replace(/^[A-Za-z0-9._-]+:\s*/, ""),
     group: group ?? modelGroupFromId(m.id),
+    note,
     reasoning: Boolean(m.reasoning),
     thinking_levels: levels.length ? levels : ["off"],
   };
@@ -194,22 +217,64 @@ const DYNAMIC_GEMINI_THINKING_LEVELS: ThinkingLevel[] = Object.entries(
   .filter(([, mapped]) => mapped !== null)
   .map(([level]) => level) as ThinkingLevel[];
 
+const SCRIPTED_MODEL: EnabledModel = {
+  provider: "scripted",
+  id: "planner",
+  name: "Offline Demo Planner",
+  note: "Scripted demo that needs no model. It is the only choice while the demo provider is on.",
+};
+
+function curatedFor(provider: "openrouter" | "bedrock") {
+  return provider === "openrouter" ? CURATED_OPENROUTER : CURATED_BEDROCK;
+}
+
+function catalogFor(provider: "openrouter" | "bedrock"): Map<string, Model<Api>> {
+  return provider === "openrouter" ? openrouterCatalogMap() : bedrockCatalogMap();
+}
+
+/** OpenRouter takes any well-formed id. Bedrock takes only the ids this version knows how to call. */
+function canRun(provider: "openrouter" | "bedrock", id: string): boolean {
+  return catalogFor(provider).has(id) || (provider === "openrouter" && isOpenRouterModelId(id));
+}
+
+/** The pool without models that can't run here, and with the defaults in force first if nobody listed them. */
+function usablePool(
+  provider: "openrouter" | "bedrock",
+  pool: readonly { id: string; name: string; note?: string }[],
+  defaults: readonly string[],
+): EnabledModel[] {
+  const listed = pool.filter((m) => canRun(provider, m.id));
+  const missing = [...new Set(defaults)].filter(
+    (id) => canRun(provider, id) && !listed.some((m) => m.id === id),
+  );
+  return [
+    ...missing.map((id) => ({
+      id,
+      name: curatedFor(provider).find((c) => c.id === id)?.name ?? catalogFor(provider).get(id)?.name ?? id,
+      note: "",
+    })),
+    ...listed,
+  ].map((m) => ({ provider, id: m.id, name: m.name, note: m.note ?? "" }));
+}
+
+/** The catalog people pick from: `pool` (the curated list when none is given) and the defaults in force. */
 export function listAvailableModels(
-  provider: "openrouter" | "bedrock" | "scripted",
+  provider: ModelProvider,
   defaultModel?: string,
   specialistModel?: string,
+  pool?: readonly { id: string; name: string; note?: string }[],
 ): ModelsCatalog {
   if (provider === "scripted") {
     return {
       provider: "scripted",
-      default_model: "planner",
-      specialist_model: "planner",
-      allow_custom: false,
+      default_model: SCRIPTED_MODEL.id,
+      specialist_model: SCRIPTED_MODEL.id,
       models: [
         {
-          id: "planner",
-          name: "Offline Demo Planner",
+          id: SCRIPTED_MODEL.id,
+          name: SCRIPTED_MODEL.name,
           group: "Demo",
+          note: SCRIPTED_MODEL.note,
           reasoning: false,
           thinking_levels: ["off"],
         },
@@ -217,81 +282,42 @@ export function listAvailableModels(
     };
   }
 
-  const byId =
-    provider === "openrouter" ? openrouterCatalogMap() : bedrockCatalogMap();
-  const curated =
-    provider === "openrouter" ? CURATED_OPENROUTER : CURATED_BEDROCK;
-  const fallbackDefault =
-    provider === "openrouter"
-      ? DEFAULT_OPENROUTER_MODEL_ID
-      : DEFAULT_BEDROCK_MODEL_ID;
-  const effDefault = defaultModel?.trim() || fallbackDefault;
+  const effDefault =
+    defaultModel?.trim() ||
+    (provider === "openrouter" ? DEFAULT_OPENROUTER_MODEL_ID : DEFAULT_BEDROCK_MODEL_ID);
   const effSpec = specialistModel?.trim() || effDefault;
+  const curated = curatedFor(provider);
+  const byId = catalogFor(provider);
 
-  const seen = new Set<string>();
-  const options: ModelOption[] = [];
+  const models = usablePool(provider, pool ?? curated, [effDefault, effSpec]).map((m): ModelOption => {
+    const group = curated.find((c) => c.id === m.id)?.group ?? modelGroupFromId(m.id);
+    const known = byId.get(m.id);
+    if (known) return optionFromStaticModel(known, m.name, group, m.note);
+    return {
+      id: m.id,
+      name: m.name,
+      group,
+      note: m.note,
+      reasoning: true,
+      thinking_levels: DYNAMIC_GEMINI_RE.test(m.id)
+        ? [...DYNAMIC_GEMINI_THINKING_LEVELS]
+        : ["off", "minimal", "low", "medium", "high"],
+    };
+  });
 
-  const pushExtra = (id: string) => {
-    if (!id || seen.has(id)) return;
-    if (curated.some((c) => c.id === id)) return;
-    const mod = byId.get(id);
-    if (mod) {
-      seen.add(id);
-      options.push(optionFromStaticModel(mod));
-    } else if (provider === "openrouter" && isOpenRouterModelId(id)) {
-      seen.add(id);
-      options.push({
-        id,
-        name: id,
-        group: modelGroupFromId(id),
-        reasoning: true,
-        thinking_levels: DYNAMIC_GEMINI_RE.test(id)
-          ? [...DYNAMIC_GEMINI_THINKING_LEVELS]
-          : ["off", "minimal", "low", "medium", "high"],
-      });
-    }
-  };
-
-  pushExtra(effDefault);
-  pushExtra(effSpec);
-
-  for (const item of curated) {
-    if (seen.has(item.id)) continue;
-    const mod = byId.get(item.id);
-    if (!mod) continue;
-    seen.add(item.id);
-    options.push(optionFromStaticModel(mod, item.name, item.group));
-  }
-
-  return {
-    provider,
-    default_model: effDefault,
-    specialist_model: effSpec,
-    allow_custom: provider === "openrouter",
-    models: options,
-  };
+  return { provider, default_model: effDefault, specialist_model: effSpec, models };
 }
 
-export function resolveEffectiveModelsCatalog(rtCfg?: {
-  model_provider?: string;
-  lead_model?: string;
-  specialist_model?: string;
-}): ModelsCatalog {
-  const envRaw = (process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted").trim();
-  const envProvider: "openrouter" | "bedrock" | "scripted" =
-    envRaw === "openrouter"
-      ? "openrouter"
-      : envRaw === "bedrock"
-        ? "bedrock"
-        : "scripted";
+/** The provider in use and the models that run when nobody picks one. */
+function defaultsInForce(rtCfg: RuntimeModelConfig | undefined): {
+  provider: ModelProvider;
+  lead?: string;
+  specialist?: string;
+} {
   const cfgProvider = rtCfg?.model_provider?.trim() ?? "";
-  const provider: "openrouter" | "bedrock" | "scripted" = cfgProvider
-    ? cfgProvider === "openrouter"
-      ? "openrouter"
-      : cfgProvider === "bedrock"
-        ? "bedrock"
-        : "scripted"
-    : envProvider;
+  const wanted = cfgProvider || (process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted").trim();
+  const provider: ModelProvider =
+    wanted === "openrouter" ? "openrouter" : wanted === "bedrock" ? "bedrock" : "scripted";
 
   if (provider === "openrouter") {
     const rawEnvLead = process.env.CONCLAVE_MODEL_ID?.trim();
@@ -303,16 +329,16 @@ export function resolveEffectiveModelsCatalog(rtCfg?: {
     const envSpec =
       rawEnvSpec && isOpenRouterModelId(rawEnvSpec) ? rawEnvSpec : envLead;
     const rawCfgLead = rtCfg?.lead_model?.trim();
-    const defaultModel =
+    const lead =
       !rawCfgLead || (!cfgProvider && !isOpenRouterModelId(rawCfgLead))
         ? envLead
         : rawCfgLead;
     const rawCfgSpec = (rtCfg?.specialist_model || rtCfg?.lead_model)?.trim();
-    const specialistModel =
+    const specialist =
       !rawCfgSpec || (!cfgProvider && !isOpenRouterModelId(rawCfgSpec))
         ? envSpec
         : rawCfgSpec;
-    return listAvailableModels("openrouter", defaultModel, specialistModel);
+    return { provider, lead, specialist };
   }
 
   if (provider === "bedrock") {
@@ -323,35 +349,38 @@ export function resolveEffectiveModelsCatalog(rtCfg?: {
       process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim() || envLead;
     const cfgLead = rtCfg?.lead_model?.trim();
     const cfgSpec = rtCfg?.specialist_model?.trim();
-    const defaultModel =
-      cfgLead && byId.has(cfgLead) ? cfgLead : envLead;
-    const specialistModel =
-      cfgSpec && byId.has(cfgSpec) ? cfgSpec : envSpec;
-    return listAvailableModels("bedrock", defaultModel, specialistModel);
+    return {
+      provider,
+      lead: cfgLead && byId.has(cfgLead) ? cfgLead : envLead,
+      specialist: cfgSpec && byId.has(cfgSpec) ? cfgSpec : envSpec,
+    };
   }
 
-  return listAvailableModels("scripted");
+  return { provider };
 }
 
-/** Validate a user-supplied per-run model override against the active provider. Returns an error string if invalid. */
-export function validateModelOverride(
-  provider: "openrouter" | "bedrock" | "scripted",
-  modelId: string | undefined,
-): string | undefined {
-  const id = modelId?.trim();
-  if (!id) return undefined;
-  if (id.length > 200) return "model_id must be 200 characters or fewer";
-  if (provider === "scripted") return undefined;
-  if (provider === "openrouter") {
-    if (!isOpenRouterModelId(id)) {
-      return `Invalid OpenRouter model ID "${id}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-5.4".`;
-    }
-    return undefined;
-  }
-  if (!bedrockCatalogMap().has(id)) {
-    return `Unrecognized Amazon Bedrock model ID "${id}". Choose a model from the available Bedrock catalog.`;
-  }
-  return undefined;
+/**
+ * The models that may be used now, for the provider in use. `rtCfg` is what `CoreClient.runtimeConfig` returned.
+ *
+ * With no provider chosen in Admin -> Platform, CONCLAVE_MODEL_PROVIDER chooses it. Core may not know that setting, so
+ * its `enabled_models` can be for another provider; `model_pools` has every provider's list.
+ */
+export function enabledModelPool(rtCfg: RuntimeModelConfig | undefined): EnabledModel[] {
+  const { provider, lead, specialist } = defaultsInForce(rtCfg);
+  if (provider === "scripted") return [{ ...SCRIPTED_MODEL }];
+  const served = rtCfg?.enabled_models?.filter((m) => m.provider === provider) ?? [];
+  const pool = served.length ? served : (rtCfg?.model_pools?.[provider] ?? curatedFor(provider));
+  return usablePool(provider, pool, [lead!, specialist!]);
+}
+
+/** Whether a run or a subagent may name this model. */
+export function isEnabledModel(id: string, rtCfg: RuntimeModelConfig | undefined): boolean {
+  return enabledModelPool(rtCfg).some((m) => m.id === id.trim());
+}
+
+export function resolveEffectiveModelsCatalog(rtCfg?: RuntimeModelConfig): ModelsCatalog {
+  const { provider, lead, specialist } = defaultsInForce(rtCfg);
+  return listAvailableModels(provider, lead, specialist, enabledModelPool(rtCfg));
 }
 
 export { clampThinkingLevel };

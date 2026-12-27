@@ -360,6 +360,13 @@ export class CoreClient {
         disabled_feature_tools?: string[];
         replay_safe_tools?: string[];
         system_prompts?: Record<string, string>;
+        /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
+        enabled_models?: { provider: string; id: string; name: string; note: string }[];
+        model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+        max_subagent_turns?: number;
+        max_concurrent_subagents?: number;
+        lead_thinking_level?: string;
+        subagent_thinking_level?: string;
         connectors?: RuntimeConnectorConfig[];
       }
     | undefined
@@ -374,6 +381,13 @@ export class CoreClient {
       disabled_feature_tools?: string[];
       replay_safe_tools?: string[];
       system_prompts?: Record<string, string>;
+      /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
+      enabled_models?: { provider: string; id: string; name: string; note: string }[];
+      model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+      max_subagent_turns?: number;
+      max_concurrent_subagents?: number;
+      lead_thinking_level?: string;
+      subagent_thinking_level?: string;
       connectors?: RuntimeConnectorConfig[];
     }>("GET", `${this.sessionUrl}/v1/config/runtime`, undefined, timeoutMs);
     return status === 200 ? data : undefined;

@@ -74,6 +74,11 @@ draws. Attributes carry ids and metadata only, never content.
 tool it has, emails when asked, and answers from what it found, so the stack runs end to end without a model. It says
 so in every answer, and the example charts and files it makes are titled "DEMO DATA, not real figures". Tests script exact turns with pi-ai's faux provider.
 
+Which models people and agents may use is set in Admin → Platform: up to 10 per provider, served by core with each run's
+settings. `GET /v1/models` returns the list for the provider in use and `POST /v1/runs` refuses any other `model_id`.
+`CONCLAVE_MODEL_ID` and `CONCLAVE_SPECIALIST_MODEL_ID` name the defaults where the admin page leaves them blank; a default
+in force can always be used. A queued background run whose model was turned off since uses the default model.
+
 ## Run
 
 ```sh

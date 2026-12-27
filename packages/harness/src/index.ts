@@ -16,6 +16,8 @@ export { assertSafeConnectorUrl, BUILTIN_MCP_SERVERS, McpBridge, parseServers, r
 export {
   clampThinkingLevel,
   createConclaveModels,
+  enabledModelPool,
+  isEnabledModel,
   isOpenRouterModelId,
   isValidThinkingLevel,
   keywords,
@@ -23,8 +25,8 @@ export {
   planner,
   resolveEffectiveModelsCatalog,
   THINKING_LEVELS,
-  validateModelOverride,
   type ConclaveModels,
+  type EnabledModel,
   type ModelOption,
   type ModelsCatalog,
   type ThinkingLevel,

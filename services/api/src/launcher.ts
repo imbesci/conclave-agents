@@ -5,7 +5,7 @@
  * workflow for the same task.
  */
 import { WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
-import { type CoreClient, isValidThinkingLevel, type LaunchSpec, type ParkStore } from "@conclave/harness";
+import { type CoreClient, isEnabledModel, isValidThinkingLevel, type LaunchSpec, type ParkStore } from "@conclave/harness";
 
 import { decide, startTask } from "@conclave/worker";
 
@@ -14,6 +14,16 @@ const BATCH = 4;
 
 export async function launchOnce(core: CoreClient, temporal: Client): Promise<number> {
   const claimed = await core.claimLaunches(BATCH);
+  if (claimed.some((run) => run.model_id)) {
+    // An admin may have turned a model off, or changed provider, after a workflow was saved with it. Its runs go on with
+    // the default model: nobody is there to pick another.
+    const rtCfg = await core.runtimeConfig().catch(() => undefined);
+    for (const run of claimed) {
+      if (!run.model_id || (rtCfg && isEnabledModel(run.model_id, rtCfg))) continue;
+      console.warn(`launcher: ${run.model_id} isn't enabled; ${run.launch_id} runs on the default model`);
+      run.model_id = undefined;
+    }
+  }
   await Promise.all(claimed.map((run) => start(core, temporal, run)));
   return claimed.length;
 }

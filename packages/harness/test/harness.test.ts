@@ -1464,13 +1464,11 @@ describe("runHarness", () => {
     const {
       listAvailableModels,
       resolveEffectiveModelsCatalog,
-      validateModelOverride,
     } = await import("../src/models.ts");
 
     // 1. Catalog listing for OpenRouter, Bedrock, and Scripted.
     const orCat = listAvailableModels("openrouter", "custom-lab/my-default");
     expect(orCat.provider).toBe("openrouter");
-    expect(orCat.allow_custom).toBe(true);
     expect(orCat.default_model).toBe("custom-lab/my-default");
     expect(orCat.models[0]!.id).toBe("custom-lab/my-default");
     expect(orCat.models.some((m) => m.id === "anthropic/claude-opus-4.6" && m.thinking_levels.includes("max"))).toBe(true);
@@ -1478,20 +1476,12 @@ describe("runHarness", () => {
 
     const brCat = listAvailableModels("bedrock");
     expect(brCat.provider).toBe("bedrock");
-    expect(brCat.allow_custom).toBe(false);
     expect(brCat.models.some((m) => m.id === "us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toBe(true);
 
     const scCat = resolveEffectiveModelsCatalog({ model_provider: "scripted" });
     expect(scCat.provider).toBe("scripted");
-    expect(scCat.allow_custom).toBe(false);
 
-    // 2. Override validation.
-    expect(validateModelOverride("openrouter", "openai/gpt-5.4")).toBeUndefined();
-    expect(validateModelOverride("openrouter", "not valid")).toBeTruthy();
-    expect(validateModelOverride("bedrock", "us.anthropic.claude-opus-4-6-v1")).toBeUndefined();
-    expect(validateModelOverride("bedrock", "anthropic/claude-opus-4.6")).toBeTruthy();
-
-    // 3. End-to-end OpenRouter per-run modelId + thinkingLevel forwarding & clamping.
+    // 2. End-to-end OpenRouter per-run modelId + thinkingLevel forwarding & clamping.
     const { createServer } = await import("node:http");
     const seenPayloads: Record<string, unknown>[] = [];
     const mockOr = createServer(async (req, res) => {
