@@ -38,6 +38,7 @@ import {
   conclaveExtension,
   forRun,
 } from "./extension.ts";
+import { DEFAULT_THINKING_LEVEL, type PoolModel } from "./delegation.ts";
 import { settleSlots, SubagentSlots, subagentLimit } from "./slots.ts";
 import { loadFeatureTools } from "./tools/index.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
@@ -159,6 +160,19 @@ export class ServerUnavailable extends Error {
     super(`${server} could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     this.server = server;
   }
+}
+
+/** What an admin sets for delegation, as core sends it. Read apart from the client's own type, and every field may be missing. */
+type DelegationConfig = {
+  lead_thinking_level?: unknown;
+  subagent_thinking_level?: unknown;
+  max_subagent_turns?: unknown;
+  max_concurrent_subagents?: unknown;
+  enabled_models?: { provider?: string; id?: string; name?: string; note?: string }[];
+};
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : undefined;
 }
 
 const PROBE: Record<string, string> = { sandbox: "sandbox.list_files" };
@@ -815,13 +829,19 @@ export async function runHarness(
     }
   }
 
+  const cfg = (rtCfg ?? {}) as DelegationConfig;
   const requestedModelId = input.modelId?.trim() || undefined;
   const requestedThinking = isValidThinkingLevel(input.thinkingLevel)
     ? input.thinkingLevel
     : undefined;
-  const enableDynamicReasoning = Boolean(
-    requestedThinking && requestedThinking !== "off",
-  );
+  const configuredThinking = (role: string): ThinkingLevel | undefined => {
+    const level = role === "lead" ? cfg.lead_thinking_level : role === "subagent" ? cfg.subagent_thinking_level : undefined;
+    return isValidThinkingLevel(level) ? level : undefined;
+  };
+  // Somebody has to have asked for it: a model the catalog doesn't know may not take a reasoning level at all.
+  const enableDynamicReasoning = (
+    requestedThinking ? [requestedThinking] : [configuredThinking(def.role), configuredThinking("subagent")]
+  ).some((level) => level && level !== "off");
 
   let invalidModelReason: string | undefined;
   const resolveModelForRole = (role: string): ModelRef =>
@@ -900,13 +920,13 @@ export async function runHarness(
     return base;
   };
   const resolveThinkingLevelForRole = (
-    _role: string,
+    role: string,
     ref: ModelRef,
   ): ThinkingLevel | undefined => {
-    if (!requestedThinking) return undefined;
+    const wanted = requestedThinking ?? configuredThinking(role) ?? DEFAULT_THINKING_LEVEL;
     const modelObj = activeModels.models.getModel(ref.provider, ref.modelId);
-    if (!modelObj) return requestedThinking === "off" ? "off" : undefined;
-    return clampThinkingLevel(modelObj, requestedThinking) as ThinkingLevel;
+    if (!modelObj) return wanted === "off" ? "off" : undefined;
+    return clampThinkingLevel(modelObj, wanted) as ThinkingLevel;
   };
   const precheckedRootModel = resolveModelForRole(def.role);
   // On approval resume, the conversation keeps its persisted model from activation #1; only fail
@@ -914,6 +934,34 @@ export async function runHarness(
   if (invalidModelReason && !isResume) {
     return { kind: "failed", reason: invalidModelReason };
   }
+
+  // Until core says which models leads may pick, these are the ones this run already uses.
+  const configuredPool = (Array.isArray(cfg.enabled_models) ? cfg.enabled_models : []).flatMap((m): PoolModel[] => {
+    const id = typeof m?.id === "string" ? m.id.trim() : "";
+    const provider = m?.provider === "bedrock" ? "amazon-bedrock" : m?.provider;
+    if (!id || (provider && provider !== effectiveProvider)) return [];
+    if (effectiveProvider === "openrouter") activeModels.ensureOpenRouterModel?.(id, enableDynamicReasoning);
+    const known = activeModels.models.getModel(effectiveProvider, id);
+    return known ? [{ provider: effectiveProvider, id, name: m.name || known.name, note: m.note ?? "" }] : [];
+  });
+  const ownPool = (): PoolModel[] => {
+    const lead = precheckedRootModel;
+    const fast = resolveModelForTier("specialist");
+    const named = (ref: ModelRef, note: string): PoolModel => ({
+      provider: ref.provider,
+      id: ref.modelId,
+      name: activeModels.models.getModel(ref.provider, ref.modelId)?.name ?? ref.modelId,
+      note,
+    });
+    return [
+      named(lead, "the model you run on"),
+      ...(fast.modelId === lead.modelId && fast.provider === lead.provider
+        ? []
+        : [named(fast, "quicker and cheaper, for simple lookups and mechanical work")]),
+    ];
+  };
+  const pool = configuredPool.length ? configuredPool : ownPool();
+  const maxSubagents = subagentLimit(positiveInt(cfg.max_concurrent_subagents) ?? deps.maxConcurrentSubagents);
 
   const stopping = new AbortController();
   const isFauxTestModel = !activeModels.liveSwitchable && Boolean(activeModels.faux);
@@ -944,6 +992,10 @@ export async function runHarness(
     modelForTier: resolveModelForTier,
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
+    requestedThinking,
+    enabledModels: () => pool,
+    isEnabledModel: (id) => pool.some((m) => m.id === id),
+    maxSubagentTurns: positiveInt(cfg.max_subagent_turns),
     extraReplaySafe,
     disabledToolPatterns: rtCfg?.disabled_feature_tools ?? [],
     dynamicServers,
@@ -962,7 +1014,7 @@ export async function runHarness(
     isBackground,
     stopping: stopping.signal,
     recordUsage: (key, usage) => recordUsage(key, usage),
-    maxConcurrentSubagents: subagentLimit(deps.maxConcurrentSubagents),
+    maxConcurrentSubagents: maxSubagents,
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
@@ -1399,7 +1451,7 @@ export async function runHarness(
     const freeSlots = async (): Promise<boolean> => {
       const slots = await harness.snapshot(SubagentSlots, context);
       if (!slots?.waiting.length) return false;
-      return (await root.commit((tx) => settleSlots(tx, subagentLimit(deps.maxConcurrentSubagents)), context)) > 0;
+      return (await root.commit((tx) => settleSlots(tx, maxSubagents), context)) > 0;
     };
     await freeSlots();
     harness.resume();

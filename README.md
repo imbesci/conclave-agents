@@ -44,15 +44,32 @@ workflow waits. When the requester decides in the edge, core records it and the 
 workflow, and the next activation delivers the Pi signal. The call wakes, makes the same request, and the server
 sends or refuses.
 
-**Delegation never widens.** `delegate(title, task, seed_paths?, allowed_tools?, model_tier?)` creates a child Conclave
-task for a generic `subagent`, a child conversation owned by the call, and parks until the child's answer settles. The
-subagent gets the lead's whole scope, or the part of it `allowed_tools` names (core intersects both; naming a
-tool the lead doesn't have starts nothing and tells the lead so), and the lead's model, or the specialist one with `model_tier: "fast"`. `seed_paths` tells it which of the lead's sandbox files to copy
-first. Shortly before its turns run out it is told to finish and answer. A subagent's labels always come
-back to the lead. Its files come back only if it finished; otherwise the lead is told they were withheld. Each subagent
-has its own sandbox, copies files from the lead's with `sandbox.seed_from_parent`, and can't delegate further. At most
-`CONCLAVE_MAX_CONCURRENT_SUBAGENTS` (3 by default) of them work at once in a run; the others wait their turn, and one that has
-nothing to do but wait for an approval lets the next go ahead. The count is part of the stored history, so it survives a restart.
+**Delegation never widens.** `delegate(title, task, …)` creates a child Conclave task for a generic `subagent`, a child
+conversation owned by the call, and parks until the child's answer settles. The subagent gets the lead's whole scope, or
+the part of it `allowed_tools` names (core intersects both; naming a tool the lead doesn't have starts nothing and tells
+the lead so). `seed_paths` tells it which of the lead's sandbox files to copy first. A subagent's labels always come back
+to the lead. Its files come back if it finished or merely ran out of turns; otherwise the lead is told they were withheld.
+Each subagent has its own sandbox, copies files from the lead's with `sandbox.seed_from_parent`, and can't delegate further.
+At most `max_concurrent_subagents` of the runtime config, else `CONCLAVE_MAX_CONCURRENT_SUBAGENTS` (3 by default), work at
+once in a run; the others wait their turn, and one that has nothing to do but wait for an approval lets the next go ahead.
+The count is part of the stored history, so it survives a restart.
+
+**A lead suggests, the harness decides.** Everything else a lead may ask for is optional and held to what the run allows
+(`delegation.ts`); a value that isn't allowed is replaced and noted, never an error:
+
+| Parameter | Default | Held to |
+|---|---|---|
+| `effort` low, medium, high | the person's level, else `subagent_thinking_level`, else medium | the person's level if they set one, and what the model supports |
+| `size` small, medium, large: 12, 25, 40 turns | medium | `max_subagent_turns`, else 40 |
+| `model` | the lead's | the enabled pool, listed in the tool's description |
+| `preload_tools` | what the lead has loaded with `tool_search` | the subagent's scope |
+| `deliverables` | none | 20 file names |
+
+Each result ends with a `<subagent_status>`: turns used, time, effort and model, the files exported, the deliverables that
+are missing, and notes. A subagent is reminded of missing deliverables before its turns run out, and one it saved but never
+exported is exported for it when it ends. With `continue` a lead gives a finished subagent a follow-up, in a copy of its
+conversation and with its task, tools and sandbox; with `sandbox.copy_from_subagent` it takes a file out of that sandbox.
+Both work until the lead's own answer is finished. `model_tier: "fast"`, which `model` replaced, is still accepted.
 
 **Stopped tasks stop.** If the broker refuses a token because the task was cancelled or its epoch revoked, the tool
 result tells the model to finish and ends the round.

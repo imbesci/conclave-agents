@@ -106,6 +106,7 @@ export class FakeCore {
   >();
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string }[] = [];
+  reopened: string[] = [];
   autoTitleSpaces = new Set<string>();
   autoTitleCalls: { task: string; title: string }[] = [];
   autoTitleUpdated = true;
@@ -1037,6 +1038,16 @@ export class FakeCore {
       if (req.method === "GET" && parts[4] === "feedback") {
         return send(res, 200, { feedback: [] });
       }
+    }
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "reopen") {
+      const t = this.tasks.get(parts[2]!);
+      if (!t?.parent_task_id) return send(res, 400, { detail: "only a subagent can be put back to work" });
+      if (this.tasks.get(t.parent_task_id)?.status !== "running")
+        return send(res, 409, { detail: "parent task is not running" });
+      if (t.status === "cancelled") return send(res, 409, { detail: "this subagent was stopped" });
+      t.status = "running";
+      this.reopened.push(t.task_id);
+      return send(res, 200, t);
     }
     if (
       req.method === "POST" &&
