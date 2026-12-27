@@ -99,6 +99,7 @@ export type TaskRecord = {
   workflow_instructions?: string | null;
   workflow_write_policy?: string | null;
   workflow_output_mode?: string | null;
+  auto_title?: boolean;
 };
 
 /** A background run core has queued for a feature, with its task already created. */
@@ -348,7 +349,7 @@ export class CoreClient {
   }
 
   /** Live runtime configuration snapshot (dynamic replay-safe tools, connectors, model routing, system prompts, limits). */
-  async runtimeConfig(): Promise<
+  async runtimeConfig(timeoutMs = 30_000): Promise<
     | {
         model_provider?: string;
         lead_model?: string;
@@ -374,7 +375,7 @@ export class CoreClient {
       replay_safe_tools?: string[];
       system_prompts?: Record<string, string>;
       connectors?: RuntimeConnectorConfig[];
-    }>("GET", `${this.sessionUrl}/v1/config/runtime`);
+    }>("GET", `${this.sessionUrl}/v1/config/runtime`, undefined, timeoutMs);
     return status === 200 ? data : undefined;
   }
 
@@ -455,10 +456,13 @@ export class CoreClient {
   /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */
   async getInternalProviderSecret(
     provider: "openrouter",
+    timeoutMs = 30_000,
   ): Promise<{ configured: boolean; api_key: string }> {
     return this.ok(
       "GET",
       `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+      undefined,
+      timeoutMs,
     );
   }
 
@@ -517,10 +521,16 @@ export class CoreClient {
   }
 
   /** A child's scope is its role's tools within the parent's, worked out by core. */
-  createChildTask(parentTaskId: string, role: string): Promise<TaskRecord> {
+  createChildTask(
+    parentTaskId: string,
+    role: string,
+    opts: { title?: string; allowedTools?: string[] } = {},
+  ): Promise<TaskRecord> {
     return this.ok("POST", "/v1/tasks", {
       parent_task_id: parentTaskId,
       agent_role: role,
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.allowedTools ? { allowed_tools: opts.allowedTools } : {}),
     });
   }
 
@@ -572,6 +582,20 @@ export class CoreClient {
     });
   }
 
+  /** Apply a solo-LLM-generated title to an untitled personal session (never overwrites manual renames). */
+  setAutoTitle(
+    taskId: string,
+    title: string,
+    timeoutMs = 30_000,
+  ): Promise<{ updated: boolean; space_id: string; name: string }> {
+    return this.ok(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/auto-title`,
+      { title },
+      timeoutMs,
+    );
+  }
+
   deliver(
     taskId: string,
     body: Record<string, unknown>,
@@ -598,6 +622,13 @@ export class CoreClient {
       kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
       seq?: number;
       role?: string;
+      /** On a `delegate` step of the lead: the subagent's task, so its steps can be shown under it. */
+      child_task_id?: string;
+      /** On a `delegate` step: what the lead calls the work. */
+      title?: string;
+      /** When the step began and ended, as ISO times. */
+      started_at?: string;
+      ended_at?: string;
       text?: string;
       delta?: string;
       thinking?: string;

@@ -7,12 +7,14 @@
  *   action tools are `replay: "unsafe"` so after a crash the model is told the outcome is unknown and checks state
  *   first (action tools remain idempotent server-side via the outbox's approval key).
  * - A write that needs approval parks the call on a signal keyed by the approval id.
- * - `delegate` creates a child Conclave task (core narrows its scope) and a child conversation owned by the call, then
- *   propagates the child's seen labels and exported artifacts back into the parent conversation.
+ * - `delegate` hands work to a generic subagent: a child Conclave task with the lead's scope, or part of it (core works
+ *   that out), and a child conversation owned by the call. It then
+ *   propagates the child's seen labels and exported artifacts back into the parent conversation. How many children work
+ *   at once is limited (`slots.ts`): the rest queue, and a child waiting for an approval lends its slot to the next one.
  */
 import { createHash } from "node:crypto";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   CompactionTask,
@@ -22,12 +24,17 @@ import {
   defineSignal,
   defineTool,
   type Extension,
+  GenerationTask,
   hook,
+  LiveDoc,
   type ModelRef,
   section,
   SubmissionSettled,
+  type TaskId,
+  type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
@@ -37,7 +44,8 @@ import type { CoreClient, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import type { ThinkingLevel } from "./models.ts";
-import type { ParkStore, StepStore } from "./state.ts";
+import type { ParkStore, StepStore, TaskStep } from "./state.ts";
+import { acquireSlot, finishTool, parkSlot, releaseSlot, SlotGranted, startTool, subagentLimit } from "./slots.ts";
 import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
 
 export type ConclaveTaskDoc = {
@@ -46,6 +54,14 @@ export type ConclaveTaskDoc = {
   role: string;
   spaceId: string;
   requestedBy: string;
+  /** Subagents only: the lead's Conclave task, and the Pi task of the `delegate` call that owns this conversation. */
+  parentTaskId?: string;
+  delegateTaskId?: string;
+  /** Subagents only: what the lead calls the work, the start of what it was asked, and since when it is at it, all as
+   * shown on the lead's step for it. */
+  title?: string;
+  brief?: string;
+  startedAt?: string;
 };
 
 export const ConclaveTask = defineDoc<ConclaveTaskDoc>({
@@ -125,6 +141,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
 export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "sandbox.acquire",
   "sandbox.load_data",
+  "sandbox.seed_from_parent",
   "sandbox.exec",
   "sandbox.python",
   "sandbox.write_file",
@@ -143,6 +160,20 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "diagrams.update",
   "events.emit",
 ]);
+
+/** A subagent's sandbox ends with its task, so it can't reset or release one. Core and the sandbox refuse these too. */
+const CHILD_DENIED_TOOLS = new Set([piToolName("sandbox", "reset"), piToolName("sandbox", "release")]);
+
+const SEED_TOOL = piToolName("sandbox", "seed_from_parent");
+const MEMORY_READ = piToolName("memory", "read");
+/** Tools that only mean something to a subagent: a root run has no lead to copy from. */
+const CHILD_ONLY_TOOLS = new Set([SEED_TOOL]);
+
+/** The tools a run is offered, given whether it's a root run or a subagent. */
+export function forRun(tools: readonly ToolRegistration[], kind: "root" | "child"): ToolRegistration[] {
+  const hidden = kind === "child" ? CHILD_DENIED_TOOLS : CHILD_ONLY_TOOLS;
+  return tools.filter((t) => !hidden.has(t.name));
+}
 
 /** Tools whose MCP server enforces a content-bound declarative approval gate directly (e.g. hashing file bytes). */
 const SERVER_GATED_TOOLS = new Set([
@@ -180,6 +211,7 @@ export function piToolName(server: string, tool: string): string {
 /** Small core toolset offered eagerly on interactive lead runs; everything else loads on demand via `tool_search`. */
 export const EAGER_LEAD_TOOLS = new Set([
   "tool_search",
+  "delegate",
   "skills__load",
   "room_files__search",
   "room_files__read",
@@ -203,7 +235,6 @@ const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
   monitors: "Automated figure monitors and breach watchlists",
   grids: "Data room review grids across uploaded files",
   actions: "Outbound actions such as sending email (requires approval)",
-  delegate: "Delegate focused research or claim verification to specialist roles",
   workflow_state: "Persistent cross-run JSON state for autonomous workflow agents",
   digest: "Daily Digest news feed publishing and user feedback signals",
   events: "Emit canonical events onto the Conclave Event Bus to chain downstream workflows",
@@ -215,7 +246,7 @@ type Deps = {
   parks: ParkStore;
   steps?: StepStore;
   workflowId: string;
-  modelForRole?: (role: string) => ModelRef;
+  modelForTier?: (tier: "lead" | "specialist") => ModelRef;
   instructionsForRole?: (role: string) => string;
   /** Defaults to every feature's tools; tests pass their own. */
   featureTools?: FeatureTool[];
@@ -250,6 +281,8 @@ type Deps = {
   stopping?: AbortSignal;
   /** Counts model use that Pi doesn't see towards the run's usage and its token limit. */
   recordUsage?: (key: string, usage: Usage) => Promise<void>;
+  /** Subagents of one run that may work at once; the others wait their turn. */
+  maxConcurrentSubagents?: number;
 };
 
 function text(s: string) {
@@ -394,6 +427,7 @@ function stepLabel(full: string): string {
     "actions.email_send": "Send email (approval required)",
     "sandbox.acquire": "Claim sandbox from warm pool",
     "sandbox.load_data": "Load data into sandbox",
+    "sandbox.seed_from_parent": "Copy files from the lead's sandbox",
     "sandbox.exec": "Run command in sandbox",
     "sandbox.python": "Run Python analysis in sandbox",
     "sandbox.export": "Export artifact from sandbox",
@@ -414,85 +448,236 @@ function stepLabel(full: string): string {
   return labels[full] ?? full;
 }
 
+/** What a tool call sleeps with: when its step began, its approval, the decision once there is one, and how often it
+ * waited for a slot. */
+type GateCheckpoint = {
+  startedAt?: string;
+  approvalId?: string;
+  decision?: string;
+  slotAttempt?: number;
+};
+
+type GatedExecute = ToolRegistration<object, JsonValue, GateCheckpoint>["execute"];
+
+type StepStatus = TaskStep["status"];
+
+const WAITING_FOR_SLOT = "Waiting for an available subagent slot";
+const WAITING_FOR_APPROVAL = "Waiting for approval decision";
+
+/** How the approval this call slept on was decided; "expired" when nobody did, undefined when it slept on none. */
+async function approvalDecision(
+  api: {
+    checkpoint: GateCheckpoint | undefined;
+    readSignal: ToolExecutionApi<JsonValue, GateCheckpoint>["readSignal"];
+  },
+  context: Parameters<GatedExecute>[2],
+): Promise<string | undefined> {
+  const checkpoint = api.checkpoint;
+  if (!checkpoint?.approvalId) return undefined;
+  if (checkpoint.decision) return checkpoint.decision;
+  const signal = await api.readSignal(ApprovalDecided, checkpoint.approvalId, context);
+  return signal?.kind === "value" ? signal.value.status : signal?.kind;
+}
+
+/** When the step of this call began: the first time it ran, however often it slept since. */
+function stepStart(api: { checkpoint: GateCheckpoint | undefined; now(): number }): string {
+  return api.checkpoint?.startedAt ?? new Date(api.now()).toISOString();
+}
+
+type StepShown = Pick<
+  TaskStep,
+  "stepId" | "tool" | "label" | "replaySafe" | "title" | "argsPreview" | "childTaskId" | "startedAt"
+>;
+
+/** Shows how one step of `task` stands on the open pages, and saves it. */
+function reportStep(
+  deps: Deps,
+  task: Pick<ConclaveTaskDoc, "taskId" | "rootTaskId" | "role">,
+  step: StepShown,
+  status: StepStatus,
+  info: StepLogInfo = {},
+): { pushed: Promise<void> | undefined; saved: Promise<void> | undefined } {
+  const argsPreview = info.argsPreview ?? step.argsPreview;
+  const endedAt = status === "done" || status === "failed" ? new Date().toISOString() : undefined;
+  const pushed = deps.core
+    .pushStream?.(task.taskId, {
+      kind: "activity",
+      step_id: step.stepId,
+      tool: step.tool,
+      label: step.label,
+      role: task.role,
+      status,
+      ...(step.title ? { title: step.title } : {}),
+      ...(step.startedAt ? { started_at: step.startedAt } : {}),
+      ...(endedAt ? { ended_at: endedAt } : {}),
+      ...(step.childTaskId ? { child_task_id: step.childTaskId } : {}),
+      ...(argsPreview ? { args_preview: argsPreview } : {}),
+      ...(info.detail ? { detail: info.detail } : {}),
+      ...(info.error ? { error: info.error } : {}),
+    })
+    ?.catch?.(() => undefined);
+  const saved = deps.steps
+    ?.upsertStep({
+      stepId: step.stepId,
+      rootTaskId: task.rootTaskId || task.taskId,
+      taskId: task.taskId,
+      role: task.role,
+      tool: step.tool,
+      label: step.label,
+      replaySafe: step.replaySafe,
+      status,
+      ...(step.title ? { title: step.title } : {}),
+      ...(step.startedAt ? { startedAt: step.startedAt } : {}),
+      ...(endedAt ? { endedAt } : {}),
+      ...(step.childTaskId ? { childTaskId: step.childTaskId } : {}),
+      ...(argsPreview ? { argsPreview } : {}),
+      ...(info.detail ? { detail: info.detail } : {}),
+      ...(info.error ? { error: info.error } : {}),
+    })
+    .catch(() => undefined);
+  return { pushed, saved };
+}
+
+/** Shows and saves how a `delegate` call stands, on the lead's task. */
+function recordDelegateStep(
+  deps: Deps,
+  lead: ConclaveTaskDoc,
+  call: { piTaskId: string; role: string } & Pick<StepShown, "title" | "childTaskId" | "argsPreview" | "startedAt">,
+  status: StepStatus,
+  info: StepLogInfo = {},
+): ReturnType<typeof reportStep> {
+  const { piTaskId, role, ...shown } = call;
+  const step = {
+    ...shown,
+    stepId: `${lead.rootTaskId || lead.taskId}:delegate:${piTaskId}`,
+    tool: `delegate.${role}`,
+    label: call.title || `Delegate to ${role}`,
+    replaySafe: true,
+  };
+  return reportStep(deps, lead, step, status, info);
+}
+
+/**
+ * Lends a subagent's slot out while all its unfinished calls wait for an approval, and takes one again before a call goes
+ * on, whatever was decided: declined or not, the subagent's model works again afterwards. Calls of the lead pass through.
+ */
+function lendingSlot(deps: Deps, execute: GatedExecute): GatedExecute {
+  return async (args, api, context) => {
+    const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+    const delegateId = task?.delegateTaskId;
+    if (!delegateId) return execute(args, api, context);
+    const max = subagentLimit(deps.maxConcurrentSubagents);
+    const me = String(api.taskId);
+    const showDelegate = async (status: StepStatus, info?: StepLogInfo) => {
+      const call = await api.getTask(Number(delegateId) as TaskId, context).catch(() => undefined);
+      const lead = call && (await api.snapshot(ConclaveTask, call.conversationId, context).catch(() => undefined));
+      if (!lead?.taskId) return;
+      await recordDelegateStep(
+        deps,
+        lead,
+        {
+          piTaskId: delegateId,
+          role: task.role,
+          title: task.title,
+          childTaskId: task.taskId,
+          argsPreview: task.brief,
+          startedAt: task.startedAt,
+        },
+        status,
+        info,
+      ).saved;
+    };
+
+    const approvalId = api.checkpoint?.approvalId;
+    const decision = await approvalDecision(api, context);
+    const slotAttempt = (api.checkpoint?.slotAttempt ?? 0) + 1;
+    const wantedKey = `${approvalId ? `resume:${approvalId}` : "start"}:${slotAttempt}`;
+    const signalKey = await api.commit((tx) => startTool(tx, max, delegateId, me, wantedKey), context);
+    if (signalKey) {
+      await showDelegate("queued", { detail: WAITING_FOR_SLOT });
+      return {
+        kind: "sleep" as const,
+        signals: [SlotGranted.key(signalKey)],
+        checkpoint: {
+          ...(api.checkpoint?.startedAt ? { startedAt: api.checkpoint.startedAt } : {}),
+          ...(approvalId ? { approvalId } : {}),
+          ...(decision ? { decision } : {}),
+          slotAttempt,
+        },
+      };
+    }
+    // A call that never slept found its subagent at work, which is what the lead's step already says.
+    if (api.checkpoint) await showDelegate("running");
+
+    const giveBack = async () => {
+      if (await api.commit((tx) => finishTool(tx, max, delegateId, me), context)) {
+        await showDelegate("waiting", { detail: WAITING_FOR_APPROVAL });
+      }
+    };
+    let result: Awaited<ReturnType<GatedExecute>>;
+    try {
+      result = await execute(args, api, context);
+    } catch (err) {
+      await giveBack().catch(() => undefined);
+      throw err;
+    }
+    if ("kind" in result && result.kind === "sleep") {
+      if (await api.commit((tx) => parkSlot(tx, max, delegateId, me), context)) {
+        await showDelegate("waiting", { detail: WAITING_FOR_APPROVAL });
+      }
+    } else {
+      await giveBack();
+    }
+    return result;
+  };
+}
+
 function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
   const full = `${t.server}.${t.name}`;
   const name = piToolName(t.server, t.name);
   const replaySafe = isReplaySafe(full, deps.extraReplaySafe);
-  const deferred = Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name));
-  return defineTool<object, JsonValue, { approvalId: string }>({
+  // A subagent given files copies them first, so it doesn't have to search for the tool. A lead is never offered it.
+  const deferred = Boolean(deps.deferTools && !EAGER_LEAD_TOOLS.has(name) && !CHILD_ONLY_TOOLS.has(name));
+  return defineTool<object, JsonValue, GateCheckpoint>({
     name,
     description: t.description || full,
     parameters: t.inputSchema,
     replay: replaySafe ? "safe" : "unsafe",
     ...(deferred ? { deferred: true } : {}),
-    execute: async (args, api, context) => {
+    execute: lendingSlot(deps, async (args, api, context) => {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId)
         return {
           output: text("This conversation has no Conclave task."),
           isError: true,
         };
-      const stepId = `${task.rootTaskId || task.taskId}:${String(api.taskId)}`;
-      const argsPreview = summarizeArgs(full, args);
-      const recordStep = (
-        status: "running" | "waiting" | "done" | "failed",
-        info: StepLogInfo = {},
-      ) => {
-        const rootId = task.rootTaskId || task.taskId;
-        const label = stepLabel(full);
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: full,
-            label,
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: full,
-            label,
-            replaySafe,
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
+      const startedAt = stepStart(api);
+      const step = {
+        stepId: `${task.rootTaskId || task.taskId}:${String(api.taskId)}`,
+        tool: full,
+        label: stepLabel(full),
+        replaySafe,
+        argsPreview: summarizeArgs(full, args),
+        startedAt,
       };
+      const recordStep = (status: StepStatus, info?: StepLogInfo) => reportStep(deps, task, step, status, info).saved;
 
-      if (api.checkpoint?.approvalId) {
-        const decision = await api.readSignal(
-          ApprovalDecided,
-          api.checkpoint.approvalId,
-          context,
-        );
-        if (decision?.kind === "expired") {
-          await recordStep("failed", { error: "Approval request expired before a decision was made." });
-          return {
-            output: text(
-              "No decision on the approval in time; nothing was sent.",
-            ),
-            isError: true,
-          };
-        }
-        if (decision?.kind === "value" && decision.value.status !== "approved") {
-          await recordStep("failed", { error: "This action was declined by an approver." });
-          return {
-            output: text("This action was declined."),
-            isError: true,
-          };
-        }
+      const decision = await approvalDecision(api, context);
+      if (decision === "expired") {
+        await recordStep("failed", { error: "Approval request expired before a decision was made." });
+        return {
+          output: text(
+            "No decision on the approval in time; nothing was sent.",
+          ),
+          isError: true,
+        };
+      }
+      if (decision && decision !== "approved") {
+        await recordStep("failed", { error: "This action was declined by an approver." });
+        return {
+          output: text("This action was declined."),
+          isError: true,
+        };
       }
       await recordStep("running");
       return tracer.startActiveSpan(`execute_tool ${full}`, async (span) => {
@@ -554,12 +739,12 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
                 { approval: { id: gate.approval_id, status: "pending" } },
                 context,
               );
-              await recordStep("waiting", { detail: "Waiting for approval decision" });
+              await recordStep("waiting", { detail: WAITING_FOR_APPROVAL });
               return {
                 kind: "sleep" as const,
                 signals: [ApprovalDecided.key(gate.approval_id)],
                 until: api.now() + APPROVAL_WAIT_MS,
-                checkpoint: { approvalId: gate.approval_id },
+                checkpoint: { startedAt, approvalId: gate.approval_id },
               };
             }
             if (gate.status === "approved" && gate.approval_id) {
@@ -631,12 +816,12 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               { approval: { id: meta.approval_id, status: "pending" } },
               context,
             );
-            await recordStep("waiting", { detail: "Waiting for approval decision" });
+            await recordStep("waiting", { detail: WAITING_FOR_APPROVAL });
             return {
               kind: "sleep" as const,
               signals: [ApprovalDecided.key(meta.approval_id)],
               until: api.now() + APPROVAL_WAIT_MS,
-              checkpoint: { approvalId: meta.approval_id },
+              checkpoint: { startedAt, approvalId: meta.approval_id },
             };
           }
           const summary = summarizeBridgeResult(full, result.text, result.isError);
@@ -660,7 +845,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           span.end();
         }
       });
-    },
+    }),
   });
 }
 
@@ -675,72 +860,107 @@ function assistantText(message: unknown): string {
     .trim();
 }
 
+/** A `delegate` call sleeps in line for a slot, or, once its subagent is started, on that subagent's answer. */
+type DelegateCheckpoint =
+  | { phase: "queued"; slotKey: string; attempt: number }
+  | { childTaskId: string; conversationId: string; startedAt?: string };
+
+/** The subagent's task as core made it. Kept as one, so a call that runs again never knows the task without its scope. */
+type DelegateChild = { taskId: string; scope: string[] };
+
+/** The one role a lead delegates to. */
+const SUBAGENT = "subagent";
+/** A subagent with more tools than this finds the less common ones with `tool_search`, as its lead does. */
+const MAX_EAGER_CHILD_TOOLS = 15;
+
+/** What a card shows for a subagent: one short line. */
+function shortTitle(raw: string | undefined): string {
+  const line = Buffer.from(raw ?? "", "utf8").toString("utf8").replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+  return [...line].slice(0, 80).join("").trim() || "Subtask";
+}
+
+/** A tool as a lead names it, as core's pattern. A model knows its tools as `store1__search` and may name a whole server `sandbox`. */
+function toolPattern(named: string, fullNames: ReadonlyMap<string, string>): string {
+  const isServer = [...fullNames.values()].some((full) => full.startsWith(`${named}.`));
+  return fullNames.get(named) ?? (isServer ? `${named}.*` : named.includes(".") ? named : named.replace("__", "."));
+}
+
+/** What a subagent is asked, with the lead's files it starts from. */
+function subagentPrompt(task: string, seedPaths: readonly string[], canSeed: boolean): string {
+  if (!seedPaths.length) return task;
+  return [
+    "<lead_workspace_files>",
+    canSeed
+      ? `Your lead saved these files for you in its own Python sandbox. Before anything else, call \`${SEED_TOOL}\` with exactly these paths to copy them into yours:`
+      : "Your lead pointed to these files in its own Python sandbox, but you have no tool to open them. Say so in your answer if you needed them:",
+    JSON.stringify(seedPaths),
+    "</lead_workspace_files>",
+    "",
+    task,
+  ].join("\n");
+}
+
 function delegateTool(
-  roles: readonly string[],
   deps: Deps,
   toolsFor: (role: string, scope?: readonly string[]) => ToolRegistration[],
+  /** Every tool there is, by the name the model knows it by. */
+  fullNames: ReadonlyMap<string, string>,
 ): ToolRegistration {
   const params = obj({
-    role: oneOf(roles as [string, ...string[]]),
-    task: str(),
+    title: str({ description: 'What this piece of work is, in 2 to 6 words, as people see it on its card, e.g. "Build Q4 Credit Deck"' }),
+    task: str({
+      description:
+        "Everything the subagent needs, as it sees none of this conversation: the goal, the context, the facts and source ids found so far, and what to give back in which format",
+    }),
+    seed_paths: opt(
+      arr(str(), { description: "Paths of files saved in your Python sandbox that the subagent should start with a copy of" }),
+    ),
+    allowed_tools: opt(
+      arr(str(), {
+        description: 'Only to limit the subagent: the tools it may use, e.g. ["store1.*", "sandbox.python"]. Leave out to give it all of yours',
+      }),
+    ),
+    model_tier: opt(
+      oneOf(["lead", "fast"], {
+        description: '"lead" (the default) is the model you run on. "fast" is a quicker, cheaper one for simple read-only lookups',
+      }),
+    ),
   });
-  return defineTool<
-    typeof params,
-    JsonValue,
-    { childTaskId: string; conversationId: string }
-  >({
+  const max = subagentLimit(deps.maxConcurrentSubagents);
+  return defineTool<typeof params, JsonValue, DelegateCheckpoint>({
     name: "delegate",
     description:
-      "Hand a self-contained piece of work to a specialist and get its answer back. " +
-      roles.map((r) => `${r}: ${agent(r).description}`).join(" "),
+      "Hand a self-contained piece of work to a subagent and get its answer and exported files back. It has your tools and a Python sandbox of its own, but sees nothing of this conversation. Call this several times in one turn to have pieces worked on in parallel.",
     parameters: params,
     replay: "safe",
-    ...(deps.deferTools ? { deferred: true } : {}),
     execute: async (args, api, context) => {
       const parent = await api.snapshot(ConclaveTask, api.conversationId, context);
-      const stepId = `${parent?.rootTaskId || parent?.taskId || "root"}:delegate:${String(api.taskId)}`;
-      const delegatePreview = clipLog(args.task, 200);
-      const recordStep = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        if (!parent?.taskId) return undefined;
-        const rootId = parent.rootTaskId || parent.taskId;
-        const label = `Delegate to ${args.role}`;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: `delegate.${args.role}`,
-            label,
-            role: parent.role,
-            status,
-            args_preview: delegatePreview,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: parent.taskId,
-            role: parent.role,
-            tool: `delegate.${args.role}`,
-            label,
-            replaySafe: true,
-            status,
-            argsPreview: delegatePreview,
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
-      };
+      const delegateId = String(api.taskId);
+      const queued = api.checkpoint && "phase" in api.checkpoint ? api.checkpoint : undefined;
+      const started = api.checkpoint && "childTaskId" in api.checkpoint ? api.checkpoint : undefined;
+      let childTaskId = started?.childTaskId;
+      let startedAt = started?.startedAt;
+      const title = shortTitle(args.title);
+      const argsPreview = clipLog(args.task, 200);
+      const recordStep = (status: StepStatus, info: StepLogInfo = {}) =>
+        parent?.taskId
+          ? recordDelegateStep(
+              deps,
+              parent,
+              { piTaskId: delegateId, role: SUBAGENT, title, childTaskId, argsPreview, startedAt },
+              status,
+              info,
+            )
+          : undefined;
 
-      if (api.checkpoint) {
+      if (started) {
         const settled = await api.readSignal(
           SubmissionSettled,
           "answered",
           context,
         );
         if (settled?.kind === "value") {
+          await api.commit((tx) => releaseSlot(tx, max, delegateId), context);
           const record = settled.value as {
             status: string;
             answer?: unknown;
@@ -757,40 +977,47 @@ function delegateTool(
               (entry as { model?: unknown[] } | undefined)?.model?.[0],
             );
           }
-          // Propagate labels & exported artifacts produced by the specialist back into the parent's ConclaveSeen!
           const childConvId = Number(
-            api.checkpoint.conversationId,
+            started.conversationId,
           ) as typeof api.conversationId;
           const childSeen = await api
             .snapshot(ConclaveSeen, childConvId, context)
             .catch(() => undefined);
-          if (
-            childSeen &&
-            (childSeen.labelIds.length || childSeen.artifacts.length)
-          ) {
+          // Labels always come back: a failed run still read what it read. Its files come back only if it finished.
+          const childLabels = childSeen?.labelIds ?? [];
+          const childArtifacts = childSeen?.artifacts ?? [];
+          const passedOn = ok ? childArtifacts : [];
+          const withheld = childArtifacts.length - passedOn.length;
+          if (childLabels.length || passedOn.length) {
             await api.commit(async (tx) => {
               const seen = await tx.doc(ConclaveSeen, api.conversationId);
-              for (const id of childSeen.labelIds)
+              for (const id of childLabels)
                 if (!seen.labelIds.includes(id)) seen.labelIds.push(id);
-              for (const id of childSeen.artifacts)
+              for (const id of passedOn)
                 if (!seen.artifacts.includes(id)) seen.artifacts.push(id);
             }, context);
           }
+          const step = recordStep(ok ? "done" : "failed");
+          // Core refuses steps of a task that has ended, so the subagent's last ones have to be in first.
+          await step?.pushed;
           await deps.core
-            .setStatus(api.checkpoint.childTaskId, ok ? "done" : "failed")
+            .setStatus(started.childTaskId, ok ? "done" : "failed")
             .catch(() => undefined);
-          await recordStep(ok ? "done" : "failed");
+          await step?.saved;
           return {
             output: text(
               ok
                 ? answer || "(no answer)"
-                : `The ${args.role} could not finish: ${record.reason ?? record.status}`,
+                : `The subagent could not finish: ${record.reason ?? record.status}` +
+                    (withheld
+                      ? `. ${withheld === 1 ? "1 partial file was" : `${withheld} partial files were`} withheld because the subagent did not finish cleanly.`
+                      : ""),
             ),
             isError: !ok,
             details: {
-              childTaskId: api.checkpoint.childTaskId,
-              conversationId: api.checkpoint.conversationId,
-              artifacts: childSeen?.artifacts ?? [],
+              childTaskId: started.childTaskId,
+              conversationId: started.conversationId,
+              artifacts: passedOn,
             },
           };
         }
@@ -800,83 +1027,202 @@ function delegateTool(
           output: text("This conversation has no Conclave task."),
           isError: true,
         };
-      await recordStep("running");
-      const def = agent(args.role);
-      let childTaskId = await api.memo<string>("conclave.delegate.task", context);
-      let childScope = await api.memo<string[]>("conclave.delegate.scope", context);
-      if (!childTaskId) {
-        const child = await deps.core.createChildTask(parent.taskId, args.role);
-        childTaskId = await api.memo(
-          "conclave.delegate.task",
-          child.task_id,
-          context,
-        );
-        childScope = await api.memo(
-          "conclave.delegate.scope",
-          child.scope,
-          context,
-        );
-      }
-      const childModel = deps.modelForRole?.(args.role);
-      const childThinking =
-        childModel && deps.thinkingLevelForRole
-          ? deps.thinkingLevelForRole(args.role, childModel)
-          : undefined;
-      const conversationId = await api.commit(async (tx) => {
-        const existing = (
-          await tx.scanConversations({ ownerTaskId: api.taskId }, 1)
-        ).items[0];
-        if (existing !== undefined) return existing.id;
-        const created = await tx.createConversation({
-          ownership: { kind: "task", taskId: api.taskId },
-        });
-        Object.assign(await tx.doc(ConclaveTask, created.id), {
-          ...parent,
-          taskId: childTaskId,
-          rootTaskId: parent.rootTaskId || parent.taskId,
-          role: args.role,
-        });
-        const childInstructions = (
-          deps.instructionsForRole ? deps.instructionsForRole(args.role) : def.instructions
-        ).trim();
-        const childTools = toolsFor(args.role, childScope);
-        await configure(tx, created.id, {
-          ...(childModel ? { model: childModel } : {}),
-          ...(childThinking ? { thinkingLevel: childThinking } : {}),
-          tools: childTools,
-          // Child specialist runs have narrow fixed toolsets; offer them eagerly even when root defers tools.
-          ...(deps.deferTools ? { modelTools: childTools } : {}),
-          ...(childInstructions ? { instructions: childInstructions } : {}),
-          maxTurns: def.maxTurns,
-        });
-        return created.id;
-      }, context);
-      await api.details(
-        { childTaskId, conversationId: String(conversationId) },
-        context,
-      );
-      const child = await api.conversation(conversationId, context);
-      if (!child)
-        return {
-          output: text("Could not open the delegate's conversation."),
-          isError: true,
-        };
-      await child.submit(
-        {
-          type: "input",
-          content: args.task,
-          requestId: `delegate:${api.taskId}`,
-          notify: { taskId: api.taskId, key: "answered" },
-        },
-        context,
-      );
-      return {
-        kind: "sleep" as const,
-        signals: [SubmissionSettled.key("answered")],
-        checkpoint: { childTaskId, conversationId: String(conversationId) },
+
+      const seedPaths = [...new Set((args.seed_paths ?? []).map((p) => p.trim()).filter(Boolean))];
+      // Naming none leaves the subagent everything the lead has.
+      const named = [...new Set((args.allowed_tools ?? []).map((n) => n.trim()).filter(Boolean))];
+      const allowedTools = named.length ? [...new Set(named.map((n) => toolPattern(n, fullNames)))] : undefined;
+      const allows = (tool: string) => !allowedTools || allowedTools.some((p) => toolMatches(p, tool));
+
+      /** Ends the call before a subagent is at work, and with it the task it may have by now. */
+      const refuse = async (error: string, advice: string) => {
+        await api.commit((tx) => releaseSlot(tx, max, delegateId), context);
+        const step = recordStep("failed", { error });
+        await step?.pushed;
+        if (childTaskId) await deps.core.setStatus(childTaskId, "failed").catch(() => undefined);
+        await step?.saved;
+        return { output: text(`${error} ${advice}`), isError: true };
       };
+
+      let child = await api.memo<DelegateChild>("conclave.delegate.child", context);
+      // Runs from before the two were kept as one have only the task, or its scope apart from it.
+      const olderTaskId = child ? undefined : await api.memo<string>("conclave.delegate.task", context);
+      childTaskId = child?.taskId ?? olderTaskId;
+      if (named.length && !childTaskId) {
+        const enabled = (await api.snapshot(AgentDoc, api.conversationId, context))?.tools;
+        const has = new Set((Array.isArray(enabled) ? enabled : []).map((name) => fullNames.get(name) ?? name));
+        // A lead has no use for this one itself, but whoever has a sandbox may let a subagent copy from it.
+        if ([...has].some((tool) => tool.startsWith("sandbox."))) has.add("sandbox.seed_from_parent");
+        const unavailable = named.filter((n) => ![...has].some((tool) => toolMatches(toolPattern(n, fullNames), tool)));
+        if (unavailable.length) {
+          return refuse(
+            `allowed_tools names tools you don't have: ${clipLog(unavailable.join(", "), 300)}.`,
+            "No subagent was started. Name only tools of your own, like store1.search or sandbox.*, or leave allowed_tools out.",
+          );
+        }
+      }
+      // Limited to some sandbox tools and given files, it needs the one that copies them too. Core never gives it more
+      // than the lead has.
+      if (seedPaths.length && allowedTools?.some((p) => p.startsWith("sandbox.")) && !allows("sandbox.seed_from_parent")) {
+        allowedTools.push("sandbox.seed_from_parent");
+      }
+
+      const attempt = (queued?.attempt ?? 0) + 1;
+      const slotKey = await api.commit(
+        (tx) => acquireSlot(tx, max, { taskId: delegateId, signalKey: `slot:${attempt}`, delegateId }),
+        context,
+      );
+      if (slotKey) {
+        await recordStep("queued", { detail: WAITING_FOR_SLOT })?.saved;
+        return {
+          kind: "sleep" as const,
+          signals: [SlotGranted.key(slotKey)],
+          checkpoint: { phase: "queued" as const, slotKey, attempt },
+        };
+      }
+
+      try {
+        const def = agent(SUBAGENT);
+        startedAt = await api.memo("conclave.delegate.started_at", new Date(api.now()).toISOString(), context);
+        if (!child) {
+          const made = olderTaskId
+            ? await deps.core.getTask(olderTaskId)
+            : await deps.core.createChildTask(parent.taskId, SUBAGENT, { title, allowedTools });
+          child = await api.memo<DelegateChild>(
+            "conclave.delegate.child",
+            { taskId: made.task_id, scope: made.scope ?? [] },
+            context,
+          );
+        }
+        const childScope = child.scope;
+        childTaskId = child.taskId;
+        if (!childScope.length) {
+          return await refuse(
+            named.length
+              ? `allowed_tools left the subagent no permitted tools: ${clipLog(named.join(", "), 300)}.`
+              : "None of your tools may be used by a subagent.",
+            named.length ? "Name others of your tools, or leave allowed_tools out." : "Do this piece of work yourself.",
+          );
+        }
+        await recordStep("running")?.saved;
+        // A new conversation starts with its owner's model, so only the fast tier has to be set.
+        const childModel = args.model_tier === "fast" ? deps.modelForTier?.("specialist") : undefined;
+        const childThinking = childModel && deps.thinkingLevelForRole?.(SUBAGENT, childModel);
+        // A chat's pinned notes can be read whatever its scope says, so only this keeps a limited subagent from them.
+        const childTools = forRun(toolsFor(SUBAGENT, childScope), "child").filter(
+          (t) => t.name !== MEMORY_READ || allows("memory.read"),
+        );
+        const searches =
+          deps.deferTools && childTools.length > MAX_EAGER_CHILD_TOOLS && childTools.some((t) => t.deferred);
+        const conversationId = await api.commit(async (tx) => {
+          const existing = (
+            await tx.scanConversations({ ownerTaskId: api.taskId }, 1)
+          ).items[0];
+          if (existing !== undefined) return existing.id;
+          const created = await tx.createConversation({
+            ownership: { kind: "task", taskId: api.taskId },
+          });
+          Object.assign(await tx.doc(ConclaveTask, created.id), {
+            ...parent,
+            taskId: childTaskId,
+            rootTaskId: parent.rootTaskId || parent.taskId,
+            role: SUBAGENT,
+            parentTaskId: parent.taskId,
+            delegateTaskId: delegateId,
+            title,
+            brief: argsPreview,
+            startedAt,
+          });
+          const childInstructions = (
+            deps.instructionsForRole ? deps.instructionsForRole(SUBAGENT) : def.instructions
+          ).trim();
+          await configure(tx, created.id, {
+            ...(childModel ? { model: childModel } : {}),
+            ...(childThinking ? { thinkingLevel: childThinking } : {}),
+            tools: searches ? [...childTools, createToolSearchTool()] : childTools,
+            // Few tools are all offered at once, even when the lead has to search for its own. Of many, only the usual
+            // ones are; what the lead has loaded by now isn't carried over.
+            ...(deps.deferTools ? { modelTools: searches ? null : childTools } : {}),
+            ...(childInstructions ? { instructions: childInstructions } : {}),
+            maxTurns: def.maxTurns,
+          });
+          return created.id;
+        }, context);
+        await api.details(
+          { childTaskId, conversationId: String(conversationId) },
+          context,
+        );
+        const conversation = await api.conversation(conversationId, context);
+        if (!conversation) throw new Error("Could not open the delegate's conversation.");
+        await conversation.submit(
+          {
+            type: "input",
+            content: subagentPrompt(args.task, seedPaths, childTools.some((t) => t.name === SEED_TOOL)),
+            requestId: `delegate:${api.taskId}`,
+            notify: { taskId: api.taskId, key: "answered" },
+          },
+          context,
+        );
+        return {
+          kind: "sleep" as const,
+          signals: [SubmissionSettled.key("answered")],
+          checkpoint: { childTaskId, conversationId: String(conversationId), startedAt },
+        };
+      } catch (err) {
+        // Stopped or handed to another worker, the call is cleaned up by `cancel` or runs again; otherwise it ends here.
+        if (!context.abortSignal?.aborted) {
+          await api.commit((tx) => releaseSlot(tx, max, delegateId), context).catch(() => undefined);
+          await recordStep("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 400) })?.saved;
+        }
+        throw err;
+      }
+    },
+    /** Stopped while it slept, in line or with its subagent at work. */
+    cancel: async (args, api, context) => {
+      await api.commit((tx) => releaseSlot(tx, max, String(api.taskId)), context);
+      const lead = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!lead?.taskId) return;
+      const started = api.checkpoint && "childTaskId" in api.checkpoint ? api.checkpoint : undefined;
+      await recordDelegateStep(
+        deps,
+        lead,
+        {
+          piTaskId: String(api.taskId),
+          role: SUBAGENT,
+          title: shortTitle(args.title),
+          childTaskId: started?.childTaskId,
+          argsPreview: clipLog(args.task, 200),
+          startedAt: started?.startedAt,
+        },
+        "failed",
+        { error: "Stopped before it finished." },
+      ).saved;
     },
   });
+}
+
+const WRAP_UP_NOTICE =
+  "[Turn limit] You have one round of tool calls left before your final answer. Finish what is still open now, all in this one round: export the files you were asked for and run any last check.";
+const FINAL_TURN_NOTICE =
+  "[Turn limit] This is your last turn. Do NOT call any tool: a tool call now ends the run without an answer and your work is lost. Write your complete, concise final answer now, with every finding, its source ids, and the ids and names of the files you exported. Say what is unfinished.";
+
+/**
+ * `messages` with `notice` added to the last thing the model was told, which is a tool result as a rule. A message of its
+ * own would be a second user turn in a row there, and Bedrock wants the turns to alternate. System messages are looked
+ * past: one that brings new tools comes last, and Bedrock moves it to the front.
+ */
+export function withNotice(messages: readonly Message[], notice: string, timestamp: number): Message[] {
+  const at = messages.findLastIndex((m) => m.role !== "system");
+  const last = messages[at];
+  if (last?.role !== "toolResult" && last?.role !== "user") {
+    return [...messages, { role: "user", content: text(notice), timestamp }];
+  }
+  const added = `\n\n${notice}`;
+  const told: Message =
+    last.role === "user" && typeof last.content === "string"
+      ? { ...last, content: last.content + added }
+      : ({ ...last, content: [...last.content, ...text(added)] } as Message);
+  return messages.with(at, told);
 }
 
 export type ConclaveExtension = {
@@ -891,26 +1237,13 @@ async function checkCoreToolGate(
   task: { taskId: string; rootTaskId?: string; role: string },
   fullTool: string,
   args: Record<string, unknown>,
-  api: {
-    taskId: unknown;
-    checkpoint?: { approvalId?: string };
-    readSignal: (
-      sig: typeof ApprovalDecided,
-      key: string,
-      ctx: unknown,
-    ) => Promise<
-      | { kind: "expired" }
-      | { kind: "value"; value: { status: string } }
-      | undefined
-    >;
-    details: (d: Record<string, unknown>, ctx: unknown) => Promise<void>;
-    now: () => number;
-  },
-  context: unknown,
+  api: ToolExecutionApi<JsonValue, GateCheckpoint>,
+  context: Parameters<GatedExecute>[2],
   recordStep: (
-    status: "running" | "waiting" | "done" | "failed",
+    status: StepStatus,
     info?: StepLogInfo,
   ) => Promise<unknown> | void,
+  startedAt: string,
 ): Promise<
   | { proceed: true }
   | {
@@ -921,33 +1254,27 @@ async function checkCoreToolGate(
             kind: "sleep";
             signals: ReturnType<typeof ApprovalDecided.key>[];
             until: number;
-            checkpoint: { approvalId: string };
+            checkpoint: GateCheckpoint;
           };
     }
 > {
-  if (api.checkpoint?.approvalId) {
-    const decision = await api.readSignal(
-      ApprovalDecided,
-      api.checkpoint.approvalId,
-      context,
-    );
-    if (decision?.kind === "expired") {
-      await recordStep("failed", { error: "Approval request expired before a decision was made." });
-      return {
-        proceed: false,
-        result: {
-          output: text("No decision on the approval in time; nothing was run."),
-          isError: true,
-        },
-      };
-    }
-    if (decision?.kind === "value" && decision.value.status !== "approved") {
-      await recordStep("failed", { error: "This action was declined by an approver." });
-      return {
-        proceed: false,
-        result: { output: text("This action was declined."), isError: true },
-      };
-    }
+  const decision = await approvalDecision(api, context);
+  if (decision === "expired") {
+    await recordStep("failed", { error: "Approval request expired before a decision was made." });
+    return {
+      proceed: false,
+      result: {
+        output: text("No decision on the approval in time; nothing was run."),
+        isError: true,
+      },
+    };
+  }
+  if (decision && decision !== "approved") {
+    await recordStep("failed", { error: "This action was declined by an approver." });
+    return {
+      proceed: false,
+      result: { output: text("This action was declined."), isError: true },
+    };
   }
   let gate: Awaited<ReturnType<CoreClient["checkToolApproval"]>>;
   try {
@@ -1003,14 +1330,14 @@ async function checkCoreToolGate(
       { approval: { id: gate.approval_id, status: "pending" } },
       context,
     );
-    await recordStep("waiting", { detail: "Waiting for approval decision" });
+    await recordStep("waiting", { detail: WAITING_FOR_APPROVAL });
     return {
       proceed: false,
       result: {
         kind: "sleep" as const,
         signals: [ApprovalDecided.key(gate.approval_id)],
         until: api.now() + APPROVAL_WAIT_MS,
-        checkpoint: { approvalId: gate.approval_id },
+        checkpoint: { startedAt, approvalId: gate.approval_id },
       },
     };
   }
@@ -1126,24 +1453,37 @@ function skillTools(deps: Deps): ToolRegistration[] {
 }
 
 function memoryTools(deps: Deps): ToolRegistration {
-  return defineTool({
-    name: piToolName("memory", "read"),
+  return defineTool<object, JsonValue, GateCheckpoint>({
+    name: MEMORY_READ,
     description:
       "Read the complete, unclipped text of a pinned room context note by memory_id when its summary was truncated.",
     parameters: obj({
       memory_id: str({ description: "The memory_id of the pinned room note" }),
-    }),
+    }) as unknown as McpTool["inputSchema"],
     replay: "safe",
-    execute: async (args, api, context) => {
+    execute: lendingSlot(deps, async (args, api, context) => {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const memoryId = (args as { memory_id: string }).memory_id.trim();
+      const step = {
+        stepId: `${task.rootTaskId || task.taskId}:${String(api.taskId)}`,
+        tool: "memory.read",
+        label: "Read pinned note",
+        replaySafe: true,
+        argsPreview: clipLog(`note=${memoryId}`, 120),
+        startedAt: stepStart(api),
+      };
+      await reportStep(deps, task, step, "running").saved;
       try {
-        const res = await deps.core.readTaskMemory(task.taskId, args.memory_id.trim());
+        const res = await deps.core.readTaskMemory(task.taskId, memoryId);
+        await reportStep(deps, task, step, "done").saved;
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
+        const error = clipLog(err instanceof Error ? err.message : String(err), 600);
+        await reportStep(deps, task, step, "failed", { error }).saved;
         return await handleCore409(deps, task.taskId, err);
       }
-    },
+    }),
   });
 }
 
@@ -1310,13 +1650,13 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         !eagerCalculatorTool &&
         !eagerDiagramTool,
     );
-  return defineTool<object, JsonValue, { approvalId: string }>({
+  return defineTool<object, JsonValue, GateCheckpoint>({
     name,
     description: spec.description,
     parameters: spec.parameters as McpTool["inputSchema"],
     replay: effectiveReplay,
     ...(deferred ? { deferred: true } : {}),
-    execute: async (rawArgs, api, context) => {
+    execute: lendingSlot(deps, async (rawArgs, api, context) => {
       const args = rawArgs as Record<string, unknown>;
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
       if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
@@ -1324,39 +1664,18 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
       const stepId = `${rootId}:${String(api.taskId)}`;
       const label = clipLog(spec.label(args), 120);
       const argsPreview = spec.argsPreview ? spec.argsPreview(args) : summarizeArgs(spec.name, args);
-      const push = (status: "running" | "waiting" | "done" | "failed", info: StepLogInfo = {}) => {
-        const ap = info.argsPreview ?? argsPreview;
-        void deps.core
-          .pushStream?.(rootId, {
-            kind: "activity",
-            step_id: stepId,
-            tool: spec.name,
-            label,
-            role: task.role,
-            status,
-            ...(ap ? { args_preview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          ?.catch?.(() => undefined);
-        return deps.steps
-          ?.upsertStep({
-            stepId,
-            rootTaskId: rootId,
-            taskId: task.taskId,
-            role: task.role,
-            tool: spec.name,
-            label,
-            replaySafe: effectiveReplay === "safe",
-            status,
-            ...(ap ? { argsPreview: ap } : {}),
-            ...(info.detail ? { detail: info.detail } : {}),
-            ...(info.error ? { error: info.error } : {}),
-          })
-          .catch(() => undefined);
+      const startedAt = stepStart(api);
+      const step = {
+        stepId,
+        tool: spec.name,
+        label,
+        replaySafe: effectiveReplay === "safe",
+        argsPreview,
+        startedAt,
       };
+      const push = (status: StepStatus, info?: StepLogInfo) => reportStep(deps, task, step, status, info).saved;
       const gateArgs = spec.gateArgs ? spec.gateArgs(args) : args;
-      const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api as never, context, push);
+      const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api, context, push, startedAt);
       if (!gated.proceed) return gated.result;
       await push("running");
       try {
@@ -1380,7 +1699,7 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
         return await handleCore409(deps, task.taskId, err);
       }
-    },
+    }),
   });
 }
 
@@ -1404,27 +1723,12 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     if (!byName.has(spec.name)) byName.set(spec.name, featureTool(spec, deps));
   }
   const memRead = memoryTools(deps);
-  const delegates = new Map<string, ToolRegistration>();
   const dynamicServerIds = new Set(deps.dynamicServers?.keys() ?? []);
 
   const patternMatchesAny = (
     patterns: readonly string[],
     fullTool: string,
   ): boolean => patterns.some((p) => toolMatches(p, fullTool));
-
-  const roleHasScopeOverlap = (
-    targetRole: string,
-    scope: readonly string[],
-  ): boolean => {
-    const targetDef = agent(targetRole);
-    return targetDef.tools.some((t) =>
-      scope.some(
-        (p) =>
-          toolMatches(p, t) ||
-          (t.endsWith(".*") && toolMatches(t, p)),
-      ),
-    );
-  };
 
   const WORKFLOW_FEATURE_DOMAINS = new Set(["workflow_state", "digest", "events"]);
   const disabledTools = deps.disabledToolPatterns ?? [];
@@ -1434,6 +1738,8 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   ): ToolRegistration[] => {
     const def: AgentDefinition = agent(role);
     const exposed = def.directTools ?? def.tools;
+    // "*" is whatever the lead has. Without a scope from core to say what that is, it is nothing rather than everything.
+    if (exposed.includes("*") && !scope) return [];
     const out = [...byName.entries()]
       .filter(([full]) => {
         if (disabledTools.length && patternMatchesAny(disabledTools, full)) return false;
@@ -1450,19 +1756,12 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     ) {
       out.push(memRead);
     }
-    if (def.delegates.length) {
-      const allowedDelegates = scope
-        ? def.delegates.filter((r) => roleHasScopeOverlap(r, scope))
-        : [...def.delegates];
-      if (allowedDelegates.length) {
-        const key = allowedDelegates.join(",");
-        if (!delegates.has(key))
-          delegates.set(key, delegateTool(allowedDelegates, deps, toolsFor));
-        out.push(delegates.get(key)!);
-      }
-    }
+    // Without a tool of its own a lead has nothing to hand on.
+    if (def.delegates.includes(SUBAGENT) && (!scope || scope.length)) out.push(delegate);
     return out;
   };
+  const fullNames = new Map([...byName].map(([full, tool]) => [tool.name, full]));
+  const delegate = delegateTool(deps, toolsFor, fullNames.set(memRead.name, "memory.read"));
 
   // Register every possible tool with the extension up front; each conversation enables only its role's.
   const all = new Map<string, ToolRegistration>();
@@ -1499,10 +1798,24 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     },
   });
 
+  // A subagent that calls a tool on its last turn ends without an answer and its work is lost. It is told in time, in
+  // what is sent to the model only: the notices are never part of its history.
+  const wrapUpHook = hook(GenerationTask, {
+    async beforeRequest(request, api, context) {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.delegateTaskId) return undefined;
+      const maxTurns = (await api.snapshot(AgentDoc, api.conversationId, context))?.maxTurns;
+      const turns = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.turns;
+      if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number" || turns < maxTurns - 2) return undefined;
+      const notice = turns >= maxTurns - 1 ? FINAL_TURN_NOTICE : WRAP_UP_NOTICE;
+      return { messages: withNotice(request.messages, notice, api.now()) };
+    },
+  });
+
   const extension = defineExtension({
     name: "conclave",
     tools: [...all.values()],
-    hooks: [compactionHook],
+    hooks: [compactionHook, wrapUpHook],
     sections: [
       section("conclave-context", async (input, context) => {
         const task = await input.read.snapshot(
@@ -1526,6 +1839,13 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
           if (enabledNames.has("sandbox__python") || enabledNames.has("sandbox__load_data")) {
             guideLines.push(
               "- When using the Python sandbox, load uploaded files via `sandbox__load_data` so outputs keep data lineage, inspect schemas once with `import conclave_helpers as ch; ch.inspect_files()`, and write 2-3 cohesive scripts using `conclave_helpers` (`ch.ExcelReport`, `ch.write_excel`, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall`, `ch.save_fig`) instead of long repetitive boilerplate.",
+            );
+          }
+          if (enabledNames.has("delegate")) {
+            guideLines.push(
+              "- Use `delegate` when a request has several deliverables (e.g. a deck, a workbook and a PDF), independent questions across many sources, or a heavy analysis worth isolating. Gather what the pieces share once, save it in your sandbox if it is data, then call `delegate` for all pieces in the same turn so they run in parallel, each with a short `title`, a self-contained `task`, and `seed_paths` for the sandbox files it needs.",
+              "- Answer quick lookups and single-step questions yourself, without delegating.",
+              "- Each subagent works in its own Python sandbox with the same tools as you. You get its answer and exported files back; check that the pieces agree and write the final answer yourself.",
             );
           }
           guideLines.push("</workspace_guidelines>");

@@ -23,7 +23,7 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 
-import type { RunOutcome } from "@conclave/harness";
+import type { RunOutcome, SessionTitleOutcome } from "@conclave/harness";
 
 import type * as activities from "./activities.ts";
 
@@ -109,6 +109,25 @@ const {
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
 });
+
+const { titleSession } = proxyActivities<typeof activities>({
+  scheduleToCloseTimeout: "60 seconds",
+  startToCloseTimeout: "30 seconds",
+  retry: { maximumAttempts: 1 },
+});
+
+export type SessionTitleWorkflowInput = {
+  rootTaskId: string;
+  prompt: string;
+  modelId?: string;
+};
+
+/** Best-effort solo LLM call to name a newly created personal session from its opening prompt. */
+export async function sessionTitle(
+  input: SessionTitleWorkflowInput,
+): Promise<SessionTitleOutcome> {
+  return titleSession(input);
+}
 
 /** The longest the workflow sleeps without checking in, even when Pi reports no deadline. */
 const MAX_SLEEP_MS = 24 * 60 * 60 * 1000;

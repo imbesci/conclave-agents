@@ -4,12 +4,15 @@ import {
   type CoreClient,
   CoreHttpError,
   type FeatureRequestRecord,
+  generateSessionTitle,
   type PlaybookTriggerResult,
   type RunDeps,
   type RunInput,
   type RunOutcome,
   runHarness,
   ServerUnavailable,
+  type SessionTitleInput,
+  type SessionTitleOutcome,
 } from "@conclave/harness";
 
 let deps: RunDeps | undefined;
@@ -252,4 +255,16 @@ export async function applyCalculatorPromotion(requestId: string): Promise<Calcu
 export async function expireCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
   const { core } = need();
   return orStop(core.expireCalculatorPromotion(requestId));
+}
+
+// ---------------------------------------------------------------- solo LLM session auto-titling
+
+export async function titleSession(input: SessionTitleInput): Promise<SessionTitleOutcome> {
+  const { core, models } = need();
+  const ctx = Context.current();
+  return generateSessionTitle(input, {
+    core,
+    models,
+    signal: ctx.cancellationSignal,
+  });
 }

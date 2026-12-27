@@ -146,13 +146,13 @@ describe("division token budget enforcement", () => {
     const d = deps();
     let subagentSecondTurn = false;
     let rootSecondTurn = false;
-    // Root turn 1 uses a small prompt (~400-600 tokens) and delegates to researcher.
-    // Researcher turn 1 produces a large output (~2,000 tokens) pushing total past the 1,500 budget.
+    // Root turn 1 uses a small prompt (~400-600 tokens) and delegates to a subagent.
+    // The subagent's turn 1 produces a large output (~2,000 tokens) pushing total past the 1,500 budget.
     d.models.faux!.setResponses([
       fauxAssistantMessage(
         [
           fauxToolCall("delegate", {
-            role: "researcher",
+            title: "Northwind exposure",
             task: "Search Northwind exposure",
           }),
         ],
@@ -167,7 +167,7 @@ describe("division token budget enforcement", () => {
       ),
       () => {
         subagentSecondTurn = true;
-        return fauxAssistantMessage([fauxText("Researcher final answer")]);
+        return fauxAssistantMessage([fauxText("Subagent final answer")]);
       },
       () => {
         rootSecondTurn = true;

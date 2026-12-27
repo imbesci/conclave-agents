@@ -21,6 +21,7 @@ type Task = {
   agent_role: string;
   agent_version: number;
   parent_task_id: string | null;
+  title?: string;
   root_task_id: string;
   scope: string[];
   status: string;
@@ -32,6 +33,7 @@ type Task = {
   workflow_instructions?: string | null;
   workflow_write_policy?: string | null;
   workflow_output_mode?: string | null;
+  auto_title?: boolean;
 };
 
 async function body(req: IncomingMessage): Promise<any> {
@@ -59,7 +61,7 @@ function intersect(
   for (const c of child)
     for (const p of parent) {
       if (toolMatches(p, c) || p === c) out.add(c);
-      else if (c.endsWith(".*") && toolMatches(c, p)) out.add(p);
+      else if (c === "*" || (c.endsWith(".*") && toolMatches(c, p))) out.add(p);
     }
   return [...out].sort();
 }
@@ -74,6 +76,7 @@ export class FakeCore {
   launches: { launch_id: string; task_id: string; prompt: string }[] = [];
   launchEvents: string[] = [];
   streamed: string[] = [];
+  streamEvents: ({ task: string; kind: string } & Record<string, unknown>)[] = [];
   historyAsked: string[] = [];
   memoriesAsked: string[] = [];
   skillsAsked: string[] = [];
@@ -103,6 +106,10 @@ export class FakeCore {
   >();
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string }[] = [];
+  autoTitleSpaces = new Set<string>();
+  autoTitleCalls: { task: string; title: string }[] = [];
+  autoTitleUpdated = true;
+  autoTitleExistingName = "Existing Name";
   runtimeConfigOverride: Record<string, unknown> = {};
   providerSecrets = new Map<string, string>();
   connectorSecrets = new Map<string, string>();
@@ -382,21 +389,64 @@ export class FakeCore {
     }
     if (req.method === "POST" && url.pathname === "/v1/tasks") {
       const b = await body(req);
+      if (!b.parent_task_id) {
+        const id = `t_${++this.n}`;
+        const spaceId = String(b.space_id ?? "room");
+        const autoTitle = this.autoTitleSpaces.delete(spaceId);
+        const role = String(b.agent_role ?? "lead");
+        const t: Task = {
+          task_id: id,
+          space_id: spaceId,
+          epoch: 1,
+          requested_by: String(b.requested_by ?? "ana"),
+          agent_role: role,
+          agent_version: 1,
+          parent_task_id: null,
+          root_task_id: id,
+          scope: [...((AGENTS as any)[role]?.tools ?? [])],
+          status: "running",
+          purpose: "chat",
+          auto_title: autoTitle,
+        };
+        this.tasks.set(id, t);
+        return send(res, 200, t);
+      }
       const parent = this.tasks.get(b.parent_task_id)!;
       const id = `t_${++this.n}`;
+      let scope = intersect((AGENTS as any)[b.agent_role].tools, parent.scope);
+      if (b.allowed_tools) scope = intersect(b.allowed_tools, scope);
       const t: Task = {
         ...parent,
         task_id: id,
         agent_role: b.agent_role,
         parent_task_id: parent.task_id,
-        scope: intersect((AGENTS as any)[b.agent_role].tools, parent.scope),
+        title: b.title,
+        scope,
         status: "running",
       };
       this.tasks.set(id, t);
       return send(res, 200, t);
     }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "auto-title" &&
+      parts.length === 4
+    ) {
+      const b = await body(req);
+      const taskId = parts[2]!;
+      const task = this.tasks.get(taskId);
+      const title = String(b?.title ?? "").trim();
+      this.autoTitleCalls.push({ task: taskId, title });
+      return send(res, 200, {
+        updated: this.autoTitleUpdated,
+        space_id: task?.space_id ?? "ps_test",
+        name: this.autoTitleUpdated ? title : this.autoTitleExistingName,
+      });
+    }
     if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "stream") {
       this.streamed.push(parts[2]!);
+      this.streamEvents.push({ task: parts[2]!, ...(await body(req)) });
       return send(res, 200, { ok: true });
     }
     if (req.method === "POST" && url.pathname === "/v1/launches/claim") {

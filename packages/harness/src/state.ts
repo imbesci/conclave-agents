@@ -46,12 +46,17 @@ create table if not exists task_step (
   args_preview text not null default '',
   detail       text not null default '',
   error        text not null default '',
+  child_task_id text not null default '',
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
 alter table task_step add column if not exists args_preview text not null default '';
 alter table task_step add column if not exists detail text not null default '';
 alter table task_step add column if not exists error text not null default '';
+alter table task_step add column if not exists child_task_id text not null default '';
+alter table task_step add column if not exists title text not null default '';
+alter table task_step add column if not exists started_at timestamptz;
+alter table task_step add column if not exists ended_at timestamptz;
 create index if not exists task_step_root_idx on task_step (root_task_id, created_at);
 create table if not exists task_steer (
   steer_id     text primary key,
@@ -74,12 +79,24 @@ export type TaskStep = {
   tool: string;
   label: string;
   replaySafe: boolean;
-  status: "running" | "waiting" | "done" | "failed";
+  /** "waiting" is for a person's approval, "queued" for a free slot. */
+  status: "running" | "waiting" | "queued" | "done" | "failed";
   argsPreview?: string;
   detail?: string;
   error?: string;
+  /** On a `delegate` step: the subagent's task, whose own steps have it as their `taskId`. */
+  childTaskId?: string;
+  /** On a `delegate` step: what the lead calls the work. */
+  title?: string;
+  /** When the step was first heard of, in line for a slot or at work. */
   createdAt?: string;
+  /** When it first did something other than queue. Kept from the first time it is said, also across restarts. */
+  startedAt?: string;
+  endedAt?: string;
 };
+
+/** Statuses a step doesn't come back from. */
+const ENDED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
 
 export type TaskSteer = {
   steerId: string;
@@ -265,14 +282,23 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 
   async upsertStep(step: TaskStep): Promise<void> {
     await this.pool.query(
-      `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, child_task_id,
+                              title, started_at, ended_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+               coalesce($14::timestamptz, case when $8::text <> 'queued' then now() end),
+               case when $8::text in ('done', 'failed', 'cancelled') then coalesce($15::timestamptz, now()) end)
        on conflict (step_id) do update
          set status = excluded.status,
              label = excluded.label,
              args_preview = case when excluded.args_preview <> '' then excluded.args_preview else task_step.args_preview end,
-             detail = case when excluded.detail <> '' then excluded.detail else task_step.detail end,
+             detail = case when excluded.detail <> '' then excluded.detail
+                           when task_step.status in ('waiting', 'queued') and excluded.status <> task_step.status then ''
+                           else task_step.detail end,
              error = case when excluded.status = 'done' then '' when excluded.error <> '' then excluded.error else task_step.error end,
+             child_task_id = case when excluded.child_task_id <> '' then excluded.child_task_id else task_step.child_task_id end,
+             title = case when task_step.title <> '' then task_step.title else excluded.title end,
+             started_at = coalesce(task_step.started_at, excluded.started_at),
+             ended_at = case when excluded.ended_at is not null then coalesce(task_step.ended_at, excluded.ended_at) end,
              updated_at = now()`,
       [
         step.stepId,
@@ -286,13 +312,21 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
         (step.argsPreview ?? "").slice(0, 400),
         (step.detail ?? "").slice(0, 1200),
         (step.error ?? "").slice(0, 1200),
+        step.childTaskId ?? "",
+        step.title ?? "",
+        step.startedAt ?? null,
+        step.endedAt ?? null,
       ],
     );
   }
 
   async listSteps(rootTaskId: string): Promise<TaskStep[]> {
     const { rows } = await this.pool.query(
-      "select step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, created_at from task_step where root_task_id = $1 order by created_at",
+      // Steps from before the two times were kept have only when they were first and last heard of.
+      `select step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, child_task_id, title, created_at,
+              coalesce(started_at, case when status <> 'queued' then created_at end) as started_at,
+              coalesce(ended_at, case when status in ('done', 'failed', 'cancelled') then updated_at end) as ended_at
+       from task_step where root_task_id = $1 order by created_at`,
       [rootTaskId],
     );
     return rows.map((r) => ({
@@ -307,7 +341,11 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       ...(r.args_preview ? { argsPreview: String(r.args_preview) } : {}),
       ...(r.detail ? { detail: String(r.detail) } : {}),
       ...(r.error ? { error: String(r.error) } : {}),
+      ...(r.child_task_id ? { childTaskId: String(r.child_task_id) } : {}),
+      ...(r.title ? { title: String(r.title) } : {}),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      ...(r.started_at ? { startedAt: new Date(r.started_at).toISOString() } : {}),
+      ...(r.ended_at ? { endedAt: new Date(r.ended_at).toISOString() } : {}),
     }));
   }
 
@@ -370,7 +408,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore {
   private readonly leases = new Map<string, { holder: string; token: number; expiresAt: number }>();
   readonly parks = new Map<string, { workflowId: string; piTaskId: string }[]>();
-  readonly steps = new Map<string, TaskStep>();
+  readonly steps = new Map<string, TaskStep & { updatedAt?: string }>();
   readonly steers = new Map<string, TaskSteer>();
 
   async acquire(rootTaskId: string, holder: string): Promise<Lease> {
@@ -413,17 +451,32 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
 
   async upsertStep(step: TaskStep): Promise<void> {
     const prev = this.steps.get(step.stepId);
+    const now = new Date().toISOString();
     this.steps.set(step.stepId, {
       ...step,
       argsPreview: step.argsPreview || prev?.argsPreview,
-      detail: step.detail || prev?.detail,
+      // What a step was waiting for says nothing once it goes on.
+      detail:
+        step.detail ||
+        ((prev?.status === "waiting" || prev?.status === "queued") && step.status !== prev.status ? undefined : prev?.detail),
+      childTaskId: step.childTaskId || prev?.childTaskId,
       error: step.status === "done" ? undefined : step.error || prev?.error,
-      createdAt: prev?.createdAt ?? new Date().toISOString(),
+      title: prev?.title || step.title,
+      createdAt: prev?.createdAt ?? now,
+      updatedAt: now,
+      startedAt: prev?.startedAt ?? step.startedAt ?? (step.status === "queued" ? undefined : now),
+      endedAt: ENDED.has(step.status) ? (prev?.endedAt ?? step.endedAt ?? now) : undefined,
     });
   }
 
   async listSteps(rootTaskId: string): Promise<TaskStep[]> {
-    return [...this.steps.values()].filter((s) => s.rootTaskId === rootTaskId);
+    return [...this.steps.values()]
+      .filter((s) => s.rootTaskId === rootTaskId)
+      .map(({ updatedAt, ...s }) => ({
+        ...s,
+        startedAt: s.startedAt ?? (s.status === "queued" ? undefined : s.createdAt),
+        endedAt: s.endedAt ?? (ENDED.has(s.status) ? (updatedAt ?? s.createdAt) : undefined),
+      }));
   }
 
   async addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer> {

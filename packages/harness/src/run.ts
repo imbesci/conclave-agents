@@ -36,7 +36,9 @@ import {
   SUBMIT_RESULT,
   ConclaveTask,
   conclaveExtension,
+  forRun,
 } from "./extension.ts";
+import { settleSlots, SubagentSlots, subagentLimit } from "./slots.ts";
 import { loadFeatureTools } from "./tools/index.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
@@ -137,6 +139,8 @@ export type RunDeps = {
   allowPartialServers?: boolean;
   /** Tool discovery mode for interactive lead runs: 'deferred' uses `tool_search`, 'eager' exposes all tools upfront. */
   toolDiscovery?: "deferred" | "eager";
+  /** Subagents of one run that may work at once. Default: CONCLAVE_MAX_CONCURRENT_SUBAGENTS, else 3. */
+  maxConcurrentSubagents?: number;
   openStorage?: (dir: string) => Promise<Storage>;
 };
 
@@ -820,11 +824,16 @@ export async function runHarness(
   );
 
   let invalidModelReason: string | undefined;
-  const resolveModelForRole = (role: string): ModelRef => {
-    const isSpec = agent(role).modelTier === "specialist";
-    const base = activeModels.forRole
-      ? activeModels.forRole(role)
-      : activeModels.model;
+  const resolveModelForRole = (role: string): ModelRef =>
+    resolveModel(agent(role).modelTier, activeModels.forRole?.(role) ?? activeModels.model, `role "${role}"`);
+  const resolveModelForTier = (tier: "lead" | "specialist"): ModelRef =>
+    resolveModel(
+      tier,
+      (tier === "specialist" && activeModels.specialistModel) || activeModels.model,
+      `the ${tier} tier`,
+    );
+  const resolveModel = (tier: "lead" | "specialist", base: ModelRef, wanted: string): ModelRef => {
+    const isSpec = tier === "specialist";
     const provider = effectiveProvider;
 
     if (provider === "conclave-scripted") {
@@ -883,7 +892,7 @@ export async function runHarness(
         return { provider: "amazon-bedrock", modelId: candidate };
       }
       console.warn(
-        `ignoring unrecognized amazon-bedrock model override "${candidate}" for role "${role}"; falling back to "${baseModelId}"`,
+        `ignoring unrecognized amazon-bedrock model override "${candidate}" for ${wanted}; falling back to "${baseModelId}"`,
       );
       return { provider: "amazon-bedrock", modelId: baseModelId };
     }
@@ -932,7 +941,7 @@ export async function runHarness(
     steps: deps.steps,
     workflowId: input.workflowId,
     featureTools,
-    modelForRole: resolveModelForRole,
+    modelForTier: resolveModelForTier,
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
     extraReplaySafe,
@@ -953,6 +962,7 @@ export async function runHarness(
     isBackground,
     stopping: stopping.signal,
     recordUsage: (key, usage) => recordUsage(key, usage),
+    maxConcurrentSubagents: subagentLimit(deps.maxConcurrentSubagents),
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
@@ -1071,7 +1081,7 @@ export async function runHarness(
       isWorkflow && task.workflow_instructions?.trim() ? task.workflow_instructions.trim() : "",
       modeInstructions(input.mode, rtCfg?.system_prompts),
     ].filter(Boolean).join("\n\n");
-    const roleTools = conclave.toolsFor(def.role, task.scope);
+    const roleTools = forRun(conclave.toolsFor(def.role, task.scope), task.parent_task_id ? "child" : "root");
     const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
     const root = await harness.root(context, {
       agent: {
@@ -1385,6 +1395,13 @@ export async function runHarness(
       tokenBudgetTimer = setInterval(checkTokenBudget, 500);
     }
 
+    // A subagent that ended without giving its slot back (its last worker died on it) must not hold up those in line.
+    const freeSlots = async (): Promise<boolean> => {
+      const slots = await harness.snapshot(SubagentSlots, context);
+      if (!slots?.waiting.length) return false;
+      return (await root.commit((tx) => settleSlots(tx, subagentLimit(deps.maxConcurrentSubagents)), context)) > 0;
+    };
+    await freeSlots();
     harness.resume();
 
     const settled = await new Promise<
@@ -1402,7 +1419,11 @@ export async function runHarness(
       quiet = () => {
         clearTimeout(quietTimer);
         quietTimer = setTimeout(() => {
-          if (!harness.wake().active) resolve(undefined);
+          if (harness.wake().active) return;
+          freeSlots().then((woke) => {
+            if (woke) quiet();
+            else if (!harness.wake().active) resolve(undefined);
+          }, reject);
         }, 250);
       };
       if (!harness.wake().active) quiet();
@@ -1493,14 +1514,11 @@ export async function runHarness(
         }
       }
       const inspected = await harness.inspect(context);
-      const parks = inspected.tasks.filter((t) => {
-        if (t.state.kind !== "sleeping") return false;
-        const sigs = (t.state as { signals?: readonly { name?: string }[] }).signals;
-        if (Array.isArray(sigs) && sigs.length > 0) {
-          return sigs.some((s) => s?.name === ApprovalDecided.name);
-        }
-        return true;
-      }).length;
+      // Only calls waiting for a person: a lead asleep on its subagent, or a subagent in line for a slot, isn't one.
+      const parks = inspected.tasks.filter(
+        ({ record: { state } }) =>
+          state.status === "sleeping" && state.signals?.some((s) => s.signal === ApprovalDecided.name),
+      ).length;
       // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
       clearTimeout(streamFlushTimer);
       enqueueStream({ kind: "clear" });

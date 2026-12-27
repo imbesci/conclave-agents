@@ -18,7 +18,7 @@ edge ──POST /v1/runs──▶ agents-api ──▶ core: create task (pinned
 
 | Path | What it is |
 |---|---|
-| `packages/agent-defs` | Agents as code: `lead`, `analyst`, `researcher`, with tools, delegates, instructions and turn limits; registered with core at worker start |
+| `packages/agent-defs` | Agents as code: `lead`, the generic `subagent` it delegates to, and roles such as `researcher` for playbooks, with tools, delegates, instructions and turn limits; registered with core at worker start |
 | `packages/harness` | The Conclave extension for Pi Durable, the MCP bridge, models, leases and fencing, the run loop, the OpenTelemetry adapter |
 | `services/worker` | The Temporal workflow (`agentTask`), activities, and the worker process |
 | `services/api` | The agents API the edge calls |
@@ -44,9 +44,15 @@ workflow waits. When the requester decides in the edge, core records it and the 
 workflow, and the next activation delivers the Pi signal. The call wakes, makes the same request, and the server
 sends or refuses.
 
-**Delegation narrows.** `delegate(role, task)` creates a child Conclave task (core intersects the role's tools with the
-parent's), a child conversation owned by the call, and parks until the child's answer settles. Roles a delegate
-needs must be within the lead's scope, which is why the lead's tools include `sandbox.*`.
+**Delegation never widens.** `delegate(title, task, seed_paths?, allowed_tools?, model_tier?)` creates a child Conclave
+task for a generic `subagent`, a child conversation owned by the call, and parks until the child's answer settles. The
+subagent gets the lead's whole scope, or the part of it `allowed_tools` names (core intersects both; naming a
+tool the lead doesn't have starts nothing and tells the lead so), and the lead's model, or the specialist one with `model_tier: "fast"`. `seed_paths` tells it which of the lead's sandbox files to copy
+first. Shortly before its turns run out it is told to finish and answer. A subagent's labels always come
+back to the lead. Its files come back only if it finished; otherwise the lead is told they were withheld. Each subagent
+has its own sandbox, copies files from the lead's with `sandbox.seed_from_parent`, and can't delegate further. At most
+`CONCLAVE_MAX_CONCURRENT_SUBAGENTS` (3 by default) of them work at once in a run; the others wait their turn, and one that has
+nothing to do but wait for an approval lets the next go ahead. The count is part of the stored history, so it survives a restart.
 
 **Stopped tasks stop.** If the broker refuses a token because the task was cancelled or its epoch revoked, the tool
 result tells the model to finish and ends the round.

@@ -24,6 +24,7 @@ import {
   CoreClient,
   CoreHttpError,
   isValidThinkingLevel,
+  MAX_TITLE_PROMPT_CHARS,
   type ParkStore,
   PgState,
   resolveEffectiveModelsCatalog,
@@ -42,6 +43,7 @@ import {
   signalFeatureDecision,
   startCalculatorPromotion,
   startFeatureApproval,
+  startSessionTitle,
   startTask,
   state,
   steer,
@@ -254,17 +256,34 @@ export function createApi(deps: Deps) {
           sourceTaintLabelIds,
         );
         let workflowId: string;
+        const promptText = String(b.prompt ?? "");
         try {
           workflowId = await startTask(
             deps.temporal,
             task.task_id,
-            String(b.prompt ?? ""),
+            promptText,
             { modelId, thinkingLevel, mode },
           );
         } catch (err) {
           // Release concurrency slot cleanly if Temporal fails to start the workflow.
           await deps.core.setStatus(task.task_id, "failed").catch(() => undefined);
           throw err;
+        }
+        const rawTitlePrompt =
+          typeof b.title_prompt === "string" && b.title_prompt.trim()
+            ? b.title_prompt.trim()
+            : promptText.trim();
+        if (task.auto_title && rawTitlePrompt) {
+          void startSessionTitle(deps.temporal, {
+            rootTaskId: task.task_id,
+            prompt: rawTitlePrompt.slice(0, MAX_TITLE_PROMPT_CHARS),
+            ...(modelId ? { modelId } : {}),
+          }).catch((err) => {
+            console.warn(
+              `session title workflow failed to start for ${task.task_id}:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          });
         }
         return send(res, 201, {
           task_id: task.task_id,

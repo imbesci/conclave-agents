@@ -441,4 +441,95 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     expect(resCancel.phase).toBe("cancelled");
     expect(core.tasks.get(sleepTask.task_id)?.status).toBe("cancelled");
   }, 60_000);
+
+  it("runs a solo LLM title workflow in parallel on the first prompt of a new personal session", async () => {
+    const api = createApi({
+      core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+      temporal: client,
+      parks: memory,
+      checkCaller: async () => true,
+    });
+    const apiPort = await freePort();
+    await new Promise<void>((r) => api.listen(apiPort, "127.0.0.1", () => r()));
+    try {
+      core.autoTitleSpaces.add("ps_wf_title");
+      core.autoTitleCalls = [];
+      core.autoTitleUpdated = true;
+      let seenTitleUserPrompt = "";
+      const respond = (ctx: { messages: ReadonlyArray<{ role?: string; content?: unknown }> }) => {
+        models.faux!.appendResponses([respond]);
+        const isTitle = ctx.messages.some(
+          (m) =>
+            m.role === "system" &&
+            typeof m.content === "string" &&
+            m.content.includes("short, descriptive titles for chat sessions"),
+        );
+        if (isTitle) {
+          const userMsg = ctx.messages.find((m) => m.role === "user");
+          seenTitleUserPrompt = JSON.stringify(userMsg?.content ?? "");
+        }
+        return fauxAssistantMessage([
+          fauxText(isTitle ? "Northwind Covenant Headroom" : "Here is the analysis."),
+        ]);
+      };
+      models.faux!.setResponses([respond]);
+
+      const r1 = await fetch(`http://127.0.0.1:${apiPort}/v1/runs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          space_id: "ps_wf_title",
+          requested_by: "ana",
+          prompt: "LONG BOILERPLATE SKILL TEMPLATE\n" + "x".repeat(3000),
+          title_prompt: "/covenant-check (company=Northwind) — Q4 headroom",
+        }),
+      });
+      expect(r1.status).toBe(201);
+      const run1 = (await r1.json()) as { task_id: string; workflow_id: string };
+
+      const waitTitleResult = async () => {
+        for (let i = 0; i < 40; i++) {
+          try {
+            return await client.workflow.getHandle(`conclave-title-${run1.task_id}`).result();
+          } catch {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        return client.workflow.getHandle(`conclave-title-${run1.task_id}`).result();
+      };
+      const [taskRes, titleRes] = await Promise.all([
+        client.workflow.getHandle(run1.workflow_id).result(),
+        waitTitleResult(),
+      ]);
+      expect(taskRes.phase).toBe("done");
+      expect(titleRes).toEqual({
+        status: "updated",
+        title: "Northwind Covenant Headroom",
+      });
+      expect(seenTitleUserPrompt).toContain("/covenant-check (company=Northwind)");
+      expect(seenTitleUserPrompt).not.toContain("LONG BOILERPLATE SKILL TEMPLATE");
+      expect(core.autoTitleCalls).toEqual([
+        { task: run1.task_id, title: "Northwind Covenant Headroom" },
+      ]);
+
+      // Second prompt in the same session does not trigger another title call.
+      core.autoTitleCalls = [];
+      const r2 = await fetch(`http://127.0.0.1:${apiPort}/v1/runs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          space_id: "ps_wf_title",
+          requested_by: "ana",
+          prompt: "Now break it down by quarter",
+        }),
+      });
+      expect(r2.status).toBe(201);
+      const run2 = (await r2.json()) as { task_id: string; workflow_id: string };
+      const taskRes2 = await client.workflow.getHandle(run2.workflow_id).result();
+      expect(taskRes2.phase).toBe("done");
+      expect(core.autoTitleCalls).toEqual([]);
+    } finally {
+      api.close();
+    }
+  }, 60_000);
 });

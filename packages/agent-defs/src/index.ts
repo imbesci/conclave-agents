@@ -1,14 +1,16 @@
 /**
  * Agents as code. Each role declares the tools its job needs; core stores the definition (versioned, so a running
  * task keeps the version it started with) and the broker mints tokens only for tools the role declares. A subagent's
- * tools are its role's tools intersected with its parent's, so delegation can only narrow.
+ * tools are its role's tools intersected with its parent's, so delegation can only narrow. The generic `subagent` declares
+ * `*`: whatever its lead has, connectors added at run time included.
  */
 
 export type AgentDefinition = {
   readonly role: string;
   readonly version: number;
   readonly description: string;
-  /** Namespaced MCP tools forming the permission ceiling registered with core (`server.*` = all tools of server). */
+  /** Namespaced MCP tools forming the permission ceiling registered with core (`server.*` = all tools of server, `*` = all the
+   * lead has, for roles only a lead can start). */
   readonly tools: readonly string[];
   /** Optional subset exposed directly to this role's LLM (the rest are delegable-only, e.g. sandbox for analyst). */
   readonly directTools?: readonly string[];
@@ -23,7 +25,7 @@ export type AgentDefinition = {
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 13,
+    version: 14,
     description: "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, and actions.",
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
@@ -39,11 +41,29 @@ export const AGENTS = {
       "monitors.create", "monitors.list", "monitors.pause",
       "sandbox.*",
     ],
-    delegates: ["researcher", "reviewer"],
+    delegates: ["subagent"],
     modelTier: "lead",
     instructions: "",
     maxTurns: 30,
   },
+  subagent: {
+    role: "subagent",
+    version: 1,
+    description: "Works on one focused piece of the lead's task on its own, with the lead's tools and a Python sandbox of its own.",
+    tools: ["*"],
+    delegates: [],
+    modelTier: "lead",
+    instructions: [
+      "You are a subagent. A lead agent handed you one focused piece of a larger task. Work it through to the end on your own: nobody answers questions, so make a sensible assumption where something is unclear and say which one you made.",
+      "You have your own Python sandbox, empty at the start. You don't see the lead's files or variables. If the lead names files of its workspace, call `sandbox__seed_from_parent` with those paths before anything else.",
+      "Stay within what was asked. Run independent lookups in parallel. In Python, inspect the data once and use `conclave_helpers` (`import conclave_helpers as ch`) for Excel files and charts rather than hand-written styling.",
+      "Put the exact source or cell id in backticks beside every figure, date and quote (e.g. `doc-123`, `art_abc123#2`, `cell-...`), so the lead can cite it too. Never state a figure you haven't found or computed.",
+      "Open or render each file you were asked for, check it, and export it once under a clear name. Files you don't export are lost when you finish.",
+      "End with a short structured summary for the lead: the result first, then the key figures with their ids, the artifact id and filename of everything you exported, and any assumptions or gaps. Leave out how you got there.",
+    ].join("\n"),
+    maxTurns: 25,
+  },
+  // Chats that ask for one of the next three get the lead in that mode (`chatRun`). Leads no longer start them.
   analyst: {
     role: "analyst",
     version: 12,
@@ -231,11 +251,13 @@ export function agent(role: string): AgentDefinition {
 }
 
 export function toolMatches(pattern: string, tool: string): boolean {
+  if (pattern === "*") return true;
   return pattern.endsWith(".*") ? tool.startsWith(pattern.slice(0, -1)) : pattern === tool;
 }
 
+/** The servers a definition names. `*` names none: its servers are those of the lead. */
 export function serversOf(def: AgentDefinition): string[] {
-  return [...new Set(def.tools.map((t) => t.split(".")[0]!))];
+  return [...new Set(def.tools.filter((t) => t !== "*").map((t) => t.split(".")[0]!))];
 }
 
 /** Core's shape for /v1/agent-definitions. */

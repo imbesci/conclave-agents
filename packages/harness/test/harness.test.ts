@@ -2,19 +2,24 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   fauxAssistantMessage,
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { AGENTS, chatRun } from "@conclave/agent-defs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  ConclaveSeen,
   CoreClient,
   createConclaveModels,
   fenced,
+  forRun,
   isReplaySafe,
   LeaseLost,
   McpBridge,
@@ -35,13 +40,13 @@ beforeAll(async () => {
   store1 = await new FakeMcp("store1", {
     search: {
       schema: { query: z.string(), limit: z.number().optional() },
-      impl: () => ({
+      impl: ({ query }) => ({
         text: JSON.stringify({
           items: [
             { id: "exp-northwind", title: "Northwind exposure", label_id: 7 },
           ],
         }),
-        meta: { label_ids: [7] },
+        meta: query === "with files" ? { label_ids: [7, 9], artifact_ids: ["art_partial"] } : { label_ids: [7] },
       }),
     },
     export: {
@@ -233,13 +238,13 @@ describe("runHarness", () => {
     });
   });
 
-  it("delegates to a child task whose scope is narrowed by core", async () => {
+  it("delegates to a child task with the scope core gives it", async () => {
     const d = deps();
     d.models.faux!.setResponses([
       fauxAssistantMessage(
         [
           fauxToolCall("delegate", {
-            role: "researcher",
+            title: "Find Northwind exposure",
             task: "Find Northwind exposure",
           }),
         ],
@@ -250,7 +255,7 @@ describe("runHarness", () => {
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage([fauxText("15,000,000")]),
-      fauxAssistantMessage([fauxText("The researcher found 15,000,000.")]),
+      fauxAssistantMessage([fauxText("The subagent found 15,000,000.")]),
     ]);
     const task = core.root("lead");
     const out = await runHarness(
@@ -263,15 +268,14 @@ describe("runHarness", () => {
     );
     expect(out).toMatchObject({
       kind: "done",
-      text: "The researcher found 15,000,000.",
+      text: "The subagent found 15,000,000.",
     });
     const child = [...core.tasks.values()].find(
       (t) => t.parent_task_id === task.task_id,
     )!;
-    expect(child.agent_role).toBe("researcher");
+    expect(child.agent_role).toBe("subagent");
     expect(child.scope).toContain("store1.search");
-    expect(child.scope).not.toContain("actions.email_send");
-    expect(child.scope).not.toContain("sandbox.*");
+    expect(child.scope).toEqual([...task.scope].sort());
     expect(core.mints).toContainEqual({
       task: child.task_id,
       tool: "store1.search",
@@ -281,6 +285,67 @@ describe("runHarness", () => {
       status: "done",
     });
     expect((await d.state.listSteps(task.task_id)).length).toBeGreaterThan(0);
+  });
+
+  /** A lead that delegates to a subagent that produces a file, then either answers or breaks. */
+  async function delegatedFile(workflowId: string, finish: ReturnType<typeof fauxAssistantMessage>) {
+    const d = deps();
+    let toLead = "";
+    d.models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("delegate", { title: "Find it", task: "Find it" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("store1__search", { query: "with files" })], { stopReason: "toolUse" }),
+      finish,
+      (ctx) => {
+        toLead = JSON.stringify(ctx.messages.at(-1));
+        return fauxAssistantMessage([fauxText("Lead's answer.")]);
+      },
+    ]);
+    const task = core.root("lead");
+    const out = await runHarness({ rootTaskId: task.task_id, prompt: "Go", workflowId }, d);
+    const child = [...core.tasks.values()].find((t) => t.parent_task_id === task.task_id)!;
+    const storage = await openNodeJsonlStorage(join(d.harnessDir, task.task_id), BACKGROUND_CONTEXT, { readOnly: true });
+    const reader = await Harness.open(
+      storage,
+      { models: d.models.models, registry: createRegistry(), readOnly: true },
+      BACKGROUND_CONTEXT,
+    );
+    try {
+      const lead = await reader.root(BACKGROUND_CONTEXT);
+      const seen = await reader.snapshot(ConclaveSeen, lead.id, BACKGROUND_CONTEXT);
+      return { out, toLead, labels: seen?.labelIds, child };
+    } finally {
+      await reader.close(BACKGROUND_CONTEXT);
+    }
+  }
+
+  it("passes a finished subagent's labels and files back to the lead", async () => {
+    const { out, toLead, labels, child } = await delegatedFile("wf-sub-ok", fauxAssistantMessage([fauxText("Found it.")]));
+    expect(out).toMatchObject({ kind: "done", text: "Lead's answer.", artifacts: ["art_partial"] });
+    expect(labels).toEqual([7, 9]);
+    expect(toLead).toContain("Found it.");
+    expect(toLead).not.toContain("withheld");
+    expect(core.statuses).toContainEqual({ task: child.task_id, status: "done" });
+  });
+
+  it("keeps a failed subagent's labels but withholds its partial files, and says so", async () => {
+    const { out, toLead, labels, child } = await delegatedFile(
+      "wf-sub-failed",
+      fauxAssistantMessage([], { stopReason: "error", errorMessage: "invalid request" }),
+    );
+    expect(out).toMatchObject({ kind: "done", text: "Lead's answer.", artifacts: [] });
+    expect(labels).toEqual([7, 9]);
+    expect(toLead).toContain("could not finish");
+    expect(toLead).toContain("1 partial file was withheld because the subagent did not finish cleanly");
+    expect(toLead).not.toContain("art_partial");
+    expect(core.statuses).toContainEqual({ task: child.task_id, status: "failed" });
+  });
+
+  it("offers a subagent no way to reset a sandbox, and a lead no way to copy from one", () => {
+    const tools = ["sandbox__python", "sandbox__reset", "sandbox__release", "sandbox__seed_from_parent"].map(
+      (name) => ({ name }) as Parameters<typeof forRun>[0][number],
+    );
+    expect(forRun(tools, "child").map((t) => t.name)).toEqual(["sandbox__python", "sandbox__seed_from_parent"]);
+    expect(forRun(tools, "root").map((t) => t.name)).toEqual(["sandbox__python", "sandbox__reset", "sandbox__release"]);
   });
 
   it("marks only read-only data tools replay-safe and never promotes actions or sandbox mutations", () => {
@@ -295,6 +360,7 @@ describe("runHarness", () => {
     expect(isReplaySafe("sandbox.office_mutate")).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable")).toBe(false);
     expect(isReplaySafe("sandbox.reset")).toBe(false);
+    expect(isReplaySafe("sandbox.seed_from_parent")).toBe(false);
     expect(isReplaySafe("actions.email_send")).toBe(false);
     // Even if misconfigured in dynamic runtimeConfig, actions.* and mutating sandbox tools stay unsafe.
     const badExtra = new Set([
@@ -305,6 +371,7 @@ describe("runHarness", () => {
       "sandbox.office_mutate",
       "sandbox.render_deliverable",
       "sandbox.reset",
+      "sandbox.seed_from_parent",
       "custom.read",
     ]);
     expect(isReplaySafe("actions.email_send", badExtra)).toBe(false);
@@ -314,6 +381,7 @@ describe("runHarness", () => {
     expect(isReplaySafe("sandbox.office_mutate", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.render_deliverable", badExtra)).toBe(false);
     expect(isReplaySafe("sandbox.reset", badExtra)).toBe(false);
+    expect(isReplaySafe("sandbox.seed_from_parent", badExtra)).toBe(false);
     expect(isReplaySafe("custom.read", badExtra)).toBe(true);
   });
 
@@ -343,7 +411,7 @@ describe("runHarness", () => {
     core.runtimeConfigOverride = {
       system_prompts: {
         lead: "CUSTOM_LEAD_PROMPT_XYZ",
-        researcher: "CUSTOM_RESEARCHER_PROMPT_ABC",
+        subagent: "CUSTOM_SUBAGENT_PROMPT_ABC",
       },
     };
     try {
@@ -353,7 +421,7 @@ describe("runHarness", () => {
         (ctx) => {
           customSeen.push(systemText(ctx));
           return fauxAssistantMessage(
-            [fauxToolCall("delegate", { role: "researcher", task: "Check Northwind" })],
+            [fauxToolCall("delegate", { title: "Check Northwind", task: "Check Northwind" })],
             { stopReason: "toolUse" },
           );
         },
@@ -370,7 +438,7 @@ describe("runHarness", () => {
       );
       expect(out2).toMatchObject({ kind: "done", text: "Done with custom prompts." });
       expect(customSeen[0]).toContain("CUSTOM_LEAD_PROMPT_XYZ");
-      expect(customSeen[1]).toContain("CUSTOM_RESEARCHER_PROMPT_ABC");
+      expect(customSeen[1]).toContain("CUSTOM_SUBAGENT_PROMPT_ABC");
     } finally {
       core.runtimeConfigOverride = prevOverride;
     }

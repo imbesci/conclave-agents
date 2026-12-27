@@ -30,6 +30,8 @@ import {
   featureDecisionSignal,
   type ScheduledPlaybookInput,
   scheduledPlaybookTask,
+  sessionTitle,
+  type SessionTitleWorkflowInput,
   type Steer,
   steerTask,
   type TaskInput,
@@ -41,6 +43,7 @@ import {
 export const TASK_QUEUE = process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents";
 export const SCHEDULE_PREFIX = "conclave-playbook:";
 export const workflowIdFor = (rootTaskId: string) => `conclave-task-${rootTaskId}`;
+export const sessionTitleWorkflowIdFor = (rootTaskId: string) => `conclave-title-${rootTaskId}`;
 export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
 export const calculatorPromotionWorkflowIdFor = (requestId: string) =>
   `conclave-calc-promo-${requestId}`;
@@ -98,6 +101,21 @@ export async function startTask(
     taskQueue: TASK_QUEUE,
     workflowId,
     args: [arg],
+    workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+  });
+  return workflowId;
+}
+
+export async function startSessionTitle(
+  client: Client,
+  input: SessionTitleWorkflowInput,
+): Promise<string> {
+  const workflowId = sessionTitleWorkflowIdFor(input.rootTaskId);
+  await client.workflow.start(sessionTitle, {
+    taskQueue: TASK_QUEUE,
+    workflowId,
+    args: [input],
+    workflowExecutionTimeout: "90 seconds",
     workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
   });
   return workflowId;
@@ -457,6 +475,7 @@ export type {
   Decision,
   FeatureApprovalInput,
   FeatureApprovalState,
+  SessionTitleWorkflowInput,
   Steer,
   TaskState,
 };

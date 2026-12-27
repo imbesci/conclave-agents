@@ -11,7 +11,7 @@ export {
   type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
-export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
+export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, forRun, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
 export { assertSafeConnectorUrl, BUILTIN_MCP_SERVERS, McpBridge, parseServers, resolveMcpCallTimeout, type McpTool } from "./mcp.ts";
 export {
   clampThinkingLevel,
@@ -39,6 +39,17 @@ export {
   type TaskUsageSummary,
 } from "./run.ts";
 export {
+  buildTitleUserMessage,
+  cleanGeneratedTitle,
+  generateSessionTitle,
+  MAX_TITLE_PROMPT_CHARS,
+  resolveTitleModel,
+  TITLE_SYSTEM_PROMPT,
+  type SessionTitleDeps,
+  type SessionTitleInput,
+  type SessionTitleOutcome,
+} from "./session-title.ts";
+export {
   fenced,
   LeaseHeld,
   LeaseLost,
@@ -54,4 +65,5 @@ export {
   type TaskStep,
 } from "./state.ts";
 export { buildFeatureTools, FEATURE_TOOLS, loadFeatureTools, type AgentToolManifestEntry, type FeatureTool } from "./tools/index.ts";
+export { SlotGranted, SubagentSlots, subagentLimit, type SlotWaiter, type SubagentSlotsDoc } from "./slots.ts";
 export { otelTelemetry } from "./telemetry.ts";
