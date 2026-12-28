@@ -2090,7 +2090,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
         title: str({ description: "Short human-readable title shown in the room and Artifact Drawer" }),
         content: str({
           description:
-            "Full artifact content. For render_mode='chart', a JSON object string with {type, title, subtitle?, xKey?, yLabel?, valuePrefix?, valueSuffix?, series: [{key, label, color?}], data: [{...}]} where type is one of bar|grouped_bar|stacked_bar|line|area|waterfall|scatter|donut.",
+            "Full artifact content. For render_mode='chart', a JSON object string with {type, title, subtitle?, xKey?, yLabel?, valuePrefix?, valueSuffix?, series: [{key, label, color?}], data: [{...}]} where type is one of bar|grouped_bar|stacked_bar|line|area|waterfall|scatter|donut. In a waterfall, set isTotal: true on each data row that is a total or subtotal (the opening and closing figures too) and isTotal: false on each change.",
         }),
         name: opt(str({ description: "Optional filename override (e.g. leverage-bridge.chart.json)" })),
         series_id: opt(str({ description: "Optional existing series_id to append a new version to" })),
