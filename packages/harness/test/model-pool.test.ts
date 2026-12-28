@@ -24,7 +24,7 @@ import { FakeCore, FakeMcp } from "./fakes.ts";
 const SONNET = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 const HAIKU = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
 const NOVA = "amazon.nova-pro-v1:0";
-const UNKNOWN = "made.up-v9:0";
+const UNKNOWN = "Made.Up/v9"; // saved before core checked the shape
 
 let core: FakeCore;
 let warn: ReturnType<typeof vi.spyOn>;
@@ -105,7 +105,7 @@ describe("a run with a provider an admin chose", () => {
     expect((await run("researcher")).used).toEqual([SONNET]);
   });
 
-  it("uses an enabled model in place of a default this version can't call", async () => {
+  it("uses an enabled model in place of a malformed default", async () => {
     core.runtimeConfigOverride = bedrock([UNKNOWN, NOVA], UNKNOWN);
     for (const role of ["lead", "researcher"]) expect((await run(role)).used).toEqual([NOVA]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(UNKNOWN));

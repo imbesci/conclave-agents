@@ -94,8 +94,14 @@ so in every answer, and the example charts and files it makes are titled "DEMO D
 Which models people and agents may use is set in Admin → Platform: up to 10 per provider, served by core with each run's
 settings. `GET /v1/models` returns the list for the provider in use and `POST /v1/runs` refuses any other `model_id`.
 Once a provider is chosen there, nothing outside its list is listed or run: a blank specialist model is the lead model,
-and a default or a queued run's model that is off or can't run here gives way to an enabled one. A run fails, and says
-why, when no enabled model can run. `unavailable` in `GET /v1/models` names the enabled ids this version can't call.
+and a default or a queued run's model that is off or malformed gives way to an enabled one. A run fails, and says why,
+when there is none, or when the provider refuses the model. `unavailable` in `GET /v1/models` names the malformed ids.
+
+On Bedrock a model is an ID, also one pi-ai's catalog doesn't have, or the ARN of a foundation model, inference profile,
+application inference profile, provisioned model or custom model deployment (`bedrock-models.ts`). An ARN is called in its
+own region. For an ARN that doesn't say its model, an admin can add the base model. Without that, and for a model the
+catalog doesn't have, there is no thinking, no images, at most 4,096 tokens an answer, and no price, so its spend shows as 0.
+
 `CONCLAVE_MODEL_ID` and `CONCLAVE_SPECIALIST_MODEL_ID` name the defaults only while no provider is chosen there, and can
 always be used then. `CONCLAVE_TITLE_MODEL_ID` names the model for session titles, if it is one of the enabled ones.
 

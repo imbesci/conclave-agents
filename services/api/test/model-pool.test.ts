@@ -76,19 +76,40 @@ describe("the enabled pool", () => {
     expect(isEnabledModel("openai/gpt-4o", openrouter)).toBe(false);
   });
 
-  it("leaves out Bedrock models this version can't call", () => {
+  it("leaves out Bedrock ids that are malformed", () => {
     const cfg = {
       model_provider: "bedrock",
       lead_model: NOVA.id,
       specialist_model: NOVA.id,
-      enabled_models: on("bedrock", [NOVA, { id: "made.up-v1:0", name: "Made up", note: "" }]),
+      enabled_models: on("bedrock", [NOVA, { id: "Made.Up/v1", name: "Made up", note: "" }]),
     };
     expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
     const cat = resolveEffectiveModelsCatalog(cfg);
     expect(cat.models.map((m) => m.id)).toEqual([NOVA.id]);
     // The admin page marks them.
-    expect(cat.unavailable).toEqual(["made.up-v1:0"]);
+    expect(cat.unavailable).toEqual(["Made.Up/v1"]);
     expect(resolveEffectiveModelsCatalog(openrouter).unavailable).toEqual([]);
+  });
+
+  it("has Bedrock ids the catalog doesn't know and ARNs, under the names an admin gave them", () => {
+    const app = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
+    const pool = [
+      { id: "anthropic.claude-next-9-v1:0", name: "Next", note: "" },
+      { id: "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-6", name: "House Sonnet", note: "All-rounder." },
+      { id: app, name: "Team profile", note: "" },
+      { id: `${app}x`, name: "Team Sonnet", note: "", base_model: "us.anthropic.claude-sonnet-4-6" },
+    ];
+    const cfg = { model_provider: "bedrock", lead_model: app, enabled_models: on("bedrock", pool) };
+    const cat = resolveEffectiveModelsCatalog(cfg);
+    expect(cat).toMatchObject({ default_model: app, unavailable: [] });
+    expect(cat.models.map((m) => [m.name, m.group, m.reasoning])).toEqual([
+      ["Next", "Anthropic", false],
+      ["House Sonnet", "Anthropic", true],
+      ["Team profile", "Amazon Bedrock", false],
+      ["Team Sonnet", "Anthropic", true],
+    ]);
+    expect(isEnabledModel(app, cfg)).toBe(true);
+    expect(isEnabledModel(`${app}y`, cfg)).toBe(false);
   });
 
   it("is never widened by the environment once an admin chose the provider", () => {
@@ -99,7 +120,7 @@ describe("the enabled pool", () => {
     expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
     expect(resolveEffectiveModelsCatalog(cfg)).toMatchObject({ default_model: NOVA.id, specialist_model: NOVA.id });
     // Not by a default that isn't in the list, either: the first enabled model stands in for it.
-    for (const lead_model of ["made.up-v1:0", "us.anthropic.claude-sonnet-4-6", ""]) {
+    for (const lead_model of ["Made.Up/v1", "us.anthropic.claude-sonnet-4-6", ""]) {
       expect(enabledModelPool({ ...cfg, lead_model })).toEqual(on("bedrock", [NOVA]));
       expect(resolveEffectiveModelsCatalog({ ...cfg, lead_model }).default_model).toBe(NOVA.id);
     }
@@ -109,7 +130,7 @@ describe("the enabled pool", () => {
   });
 
   it("is empty when no enabled model can be called, and never falls back to the built-in list", () => {
-    const made = { id: "made.up-v1:0", name: "Made up", note: "" };
+    const made = { id: "Made.Up/v1", name: "Made up", note: "" };
     const cfg = { model_provider: "bedrock", lead_model: made.id, enabled_models: on("bedrock", [made]) };
     expect(resolveEffectiveModelsCatalog(cfg)).toEqual({
       provider: "bedrock", default_model: "", specialist_model: "", models: [], unavailable: [made.id],

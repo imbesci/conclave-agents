@@ -9,7 +9,8 @@
  *
  * People and agents pick only from the pool of models an admin enabled for the provider in use (`enabledModelPool`).
  * Once an admin chose the provider in Admin -> Platform, nothing outside its list is listed or run: a blank specialist
- * model is the lead model, and a default that can't run here gives way to the first enabled model that can.
+ * model is the lead model, and a malformed default gives way to the first enabled model that isn't. When the provider
+ * refuses a model, the run fails and says which one: no other is tried.
  * CONCLAVE_MODEL_ID and CONCLAVE_SPECIALIST_MODEL_ID apply only while no provider is chosen there. The defaults they
  * name are always in the pool then, even when no admin listed them, so a deployment or a test that sets one works.
  */
@@ -21,7 +22,6 @@ import {
   type Models,
   type Provider,
 } from "@earendil-works/pi-ai/models";
-import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
   type FauxProviderHandle,
@@ -30,6 +30,14 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { agent } from "@conclave/agent-defs";
+
+import {
+  bedrockCatalog,
+  bedrockGroup,
+  bedrockModel,
+  createConclaveBedrockProvider,
+  isBedrockModelId,
+} from "./bedrock-models.ts";
 
 export const DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 export const DEFAULT_OPENROUTER_MODEL_ID = "anthropic/claude-sonnet-4.5";
@@ -66,15 +74,24 @@ export type ModelOption = {
 export type ModelProvider = "openrouter" | "bedrock" | "scripted";
 
 /** A model an admin enabled, as core serves it. */
-export type EnabledModel = { provider: ModelProvider; id: string; name: string; note: string };
+export type EnabledModel = {
+  provider: ModelProvider;
+  id: string;
+  name: string;
+  note: string;
+  /** The Bedrock model behind an ARN that doesn't name it, when an admin said which. */
+  base_model?: string;
+};
+
+type PoolRow = Omit<EnabledModel, "provider">;
 
 /** The part of core's runtime config that decides which models may be used. */
 export type RuntimeModelConfig = {
   model_provider?: string;
   lead_model?: string;
   specialist_model?: string;
-  enabled_models?: { provider: string; id: string; name: string; note: string }[];
-  model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+  enabled_models?: ({ provider: string } & PoolRow)[];
+  model_pools?: Record<string, PoolRow[]>;
 };
 
 export type ModelsCatalog = {
@@ -82,7 +99,7 @@ export type ModelsCatalog = {
   default_model: string;
   specialist_model: string;
   models: ModelOption[];
-  /** Enabled ids, of any provider, that this version can't call. They are never listed or run. */
+  /** Enabled ids, of any provider, that are malformed. Core refuses new ones. They are never listed or run. */
   unavailable?: string[];
 };
 
@@ -101,6 +118,8 @@ export type ConclaveModels = {
     modelId: string,
     enableReasoning?: boolean,
   ) => Model<Api> | undefined;
+  /** Register a Bedrock model ID or ARN the catalog doesn't have. Undefined when it is malformed. */
+  ensureBedrockModel?: (modelId: string, baseModel?: string) => Model<Api> | undefined;
   /** Set or clear the in-memory OpenRouter API key (overrides OPENROUTER_API_KEY env when set). */
   setOpenRouterKey?: (apiKey: string | undefined) => Promise<void>;
 };
@@ -151,7 +170,6 @@ const CURATED_BEDROCK: ReadonlyArray<{
 ];
 
 let cachedOpenRouterById: Map<string, Model<Api>> | undefined;
-let cachedBedrockById: Map<string, Model<Api>> | undefined;
 
 function openrouterCatalogMap(): Map<string, Model<Api>> {
   if (!cachedOpenRouterById) {
@@ -164,26 +182,14 @@ function openrouterCatalogMap(): Map<string, Model<Api>> {
   return cachedOpenRouterById;
 }
 
-function bedrockCatalogMap(): Map<string, Model<Api>> {
-  if (!cachedBedrockById) {
-    cachedBedrockById = new Map(
-      amazonBedrockProvider()
-        .getModels()
-        .map((m) => [m.id, m]),
-    );
-  }
-  return cachedBedrockById;
-}
-
 function modelGroupFromId(id: string): string {
   const prefix = id.split("/")[0]?.toLowerCase() ?? "";
-  if (prefix === "anthropic" || id.includes("anthropic")) return "Anthropic";
+  if (prefix === "anthropic") return "Anthropic";
   if (prefix === "openai") return "OpenAI";
   if (prefix === "google") return "Google";
   if (prefix === "deepseek") return "DeepSeek";
   if (prefix === "meta-llama") return "Meta";
   if (prefix === "x-ai") return "xAI";
-  if (id.startsWith("amazon.")) return "Amazon";
   return prefix ? prefix[0]!.toUpperCase() + prefix.slice(1) : "Custom";
 }
 
@@ -232,18 +238,24 @@ function curatedFor(provider: "openrouter" | "bedrock") {
 }
 
 function catalogFor(provider: "openrouter" | "bedrock"): Map<string, Model<Api>> {
-  return provider === "openrouter" ? openrouterCatalogMap() : bedrockCatalogMap();
+  return provider === "openrouter" ? openrouterCatalogMap() : bedrockCatalog();
 }
 
-/** OpenRouter takes any well-formed id. Bedrock takes only the ids this version knows how to call. */
+/** Any well-formed id can be called, whether the catalog has it or not. The provider may still refuse it. */
 function canRun(provider: "openrouter" | "bedrock", id: string): boolean {
-  return catalogFor(provider).has(id) || (provider === "openrouter" && isOpenRouterModelId(id));
+  return catalogFor(provider).has(id) || (provider === "openrouter" ? isOpenRouterModelId(id) : isBedrockModelId(id));
+}
+
+/** The Bedrock model an admin said is behind this ARN. */
+export function baseModelOf(id: string, rtCfg: RuntimeModelConfig | undefined): string | undefined {
+  const rows = [...(rtCfg?.enabled_models ?? []), ...(rtCfg?.model_pools?.bedrock ?? [])];
+  return rows.find((m) => m.id === id && m.base_model)?.base_model;
 }
 
 /** The pool without models that can't run here, and with the defaults in force first if nobody listed them. */
 function usablePool(
   provider: "openrouter" | "bedrock",
-  pool: readonly { id: string; name: string; note?: string }[],
+  pool: readonly { id: string; name: string; note?: string; base_model?: string }[],
   defaults: readonly string[],
 ): EnabledModel[] {
   const listed = pool.filter((m) => canRun(provider, m.id));
@@ -257,7 +269,13 @@ function usablePool(
       note: "",
     })),
     ...listed,
-  ].map((m) => ({ provider, id: m.id, name: m.name, note: m.note ?? "" }));
+  ].map((m: Partial<PoolRow> & { id: string; name: string }) => ({
+    provider,
+    id: m.id,
+    name: m.name,
+    note: m.note ?? "",
+    ...(m.base_model ? { base_model: m.base_model } : {}),
+  }));
 }
 
 /** The catalog people pick from: `pool` (the curated list when none is given) and the defaults in force. */
@@ -297,8 +315,10 @@ function toOptions(provider: "openrouter" | "bedrock", pool: readonly EnabledMod
   const curated = curatedFor(provider);
   const byId = catalogFor(provider);
   return pool.map((m): ModelOption => {
-    const group = curated.find((c) => c.id === m.id)?.group ?? modelGroupFromId(m.id);
-    const known = byId.get(m.id);
+    const group =
+      curated.find((c) => c.id === m.id)?.group ??
+      (provider === "bedrock" ? bedrockGroup(m.id, m.base_model) : modelGroupFromId(m.id));
+    const known = provider === "bedrock" ? bedrockModel(m.id, m.base_model) : byId.get(m.id);
     if (known) return optionFromStaticModel(known, m.name, group, m.note);
     return {
       id: m.id,
@@ -336,7 +356,6 @@ function environmentDefaults(rtCfg: RuntimeModelConfig | undefined): {
   }
 
   if (provider === "bedrock") {
-    const byId = bedrockCatalogMap();
     const envLead =
       process.env.CONCLAVE_MODEL_ID?.trim() || DEFAULT_BEDROCK_MODEL_ID;
     const envSpec =
@@ -345,15 +364,13 @@ function environmentDefaults(rtCfg: RuntimeModelConfig | undefined): {
     const cfgSpec = rtCfg?.specialist_model?.trim();
     return {
       provider,
-      lead: cfgLead && byId.has(cfgLead) ? cfgLead : envLead,
-      specialist: cfgSpec && byId.has(cfgSpec) ? cfgSpec : envSpec,
+      lead: isBedrockModelId(cfgLead) ? cfgLead : envLead,
+      specialist: isBedrockModelId(cfgSpec) ? cfgSpec : envSpec,
     };
   }
 
   return { provider };
 }
-
-type PoolRow = { id: string; name: string; note: string };
 
 /** The list core serves for `provider`, or undefined for a core from before pools. An empty list is a list. */
 function savedPool(provider: "openrouter" | "bedrock", rtCfg: RuntimeModelConfig | undefined): PoolRow[] | undefined {
@@ -413,7 +430,7 @@ export function isEnabledModel(id: string, rtCfg: RuntimeModelConfig | undefined
 /** Why a run can't start when no enabled model can be called. */
 export function noUsableModel(provider: string): string {
   const name = provider === "openrouter" ? "OpenRouter" : "Amazon Bedrock";
-  return `None of the models enabled for ${name} can run in this version of Conclave. An admin can enable another in Admin, Platform.`;
+  return `None of the models enabled for ${name} can be called. An admin can enable another in Admin, Platform.`;
 }
 
 export function resolveEffectiveModelsCatalog(rtCfg?: RuntimeModelConfig): ModelsCatalog {
@@ -435,10 +452,23 @@ export { clampThinkingLevel };
  * it. Some models allow about a million tokens, so ask for no more than an answer here ever needs. */
 export const MAX_OUTPUT_TOKENS = 65_536;
 
+/** What AWS says of a model that doesn't exist, isn't open to this account or role, or can't be called by this ID. */
+const BEDROCK_REFUSED_RE =
+  /AccessDenied|not authorized|don.t have access|ResourceNotFound|could not resolve the foundation model|model identifier is invalid|invalid model identifier|on-demand throughput|end of its life/i;
+const BEDROCK_CREDENTIALS_RE = /UnrecognizedClient|ExpiredToken|InvalidSignature|security token|could not load credentials/i;
+
 /** Why a run stopped, in words for the person who asked. */
-export function failureReason(reason: string, detail?: unknown): string {
+export function failureReason(reason: string, detail?: unknown, model?: { provider: string; name: string }): string {
   if (reason !== "model_error") return reason;
   const said = typeof detail === "string" ? detail : detail == null ? "" : JSON.stringify(detail);
+  if (model?.provider === "amazon-bedrock") {
+    if (BEDROCK_REFUSED_RE.test(said))
+      return `Amazon Bedrock refused the model "${model.name}". An admin can check its ID or ARN in Admin, Platform, and that Conclave's AWS role may call it. Or pick another model`;
+    if (BEDROCK_CREDENTIALS_RE.test(said) || /^\s*40[13]\b/.test(said))
+      return `Amazon Bedrock didn't accept Conclave's AWS credentials for the model "${model.name}". An admin has to check them`;
+    if (/throttling|too many (?:requests|tokens)/i.test(said))
+      return "the model is getting too many requests right now. Try again in a minute, or pick another model";
+  }
   const status = /^\s*(\d{3})\b/.exec(said)?.[1];
   if (status === "402" || /requires more credits|insufficient credits/i.test(said))
     return "the model account has run low on credit. An admin can add credit, or you can pick a cheaper model and ask again";
@@ -555,7 +585,8 @@ export function createConclaveModels(
   }
 
   // Register all three providers so platform_config.model_provider can switch live without worker restarts.
-  models.setProvider(amazonBedrockProvider());
+  const bedrock = createConclaveBedrockProvider();
+  models.setProvider(bedrock.provider);
   const openrouter = createConclaveOpenRouterProvider();
   models.setProvider(openrouter.provider);
   const faux = fauxProvider({
@@ -578,6 +609,8 @@ export function createConclaveModels(
       provider: "amazon-bedrock",
       modelId: process.env.CONCLAVE_SPECIALIST_MODEL_ID?.trim() || leadModel.modelId,
     };
+    bedrock.ensureModel(leadModel.modelId);
+    bedrock.ensureModel(specialistModel.modelId);
     return {
       models,
       model: leadModel,
@@ -588,6 +621,7 @@ export function createConclaveModels(
       liveSwitchable: true,
       forActivation: () => createConclaveModels("bedrock"),
       ensureOpenRouterModel: openrouter.ensureModel,
+      ensureBedrockModel: bedrock.ensureModel,
       setOpenRouterKey,
     };
   }
@@ -612,6 +646,7 @@ export function createConclaveModels(
       liveSwitchable: true,
       forActivation: () => createConclaveModels("openrouter"),
       ensureOpenRouterModel: openrouter.ensureModel,
+      ensureBedrockModel: bedrock.ensureModel,
       setOpenRouterKey,
     };
   }
@@ -626,6 +661,7 @@ export function createConclaveModels(
     liveSwitchable: true,
     forActivation: () => createConclaveModels("scripted"),
     ensureOpenRouterModel: openrouter.ensureModel,
+      ensureBedrockModel: bedrock.ensureModel,
     setOpenRouterKey,
   };
 }

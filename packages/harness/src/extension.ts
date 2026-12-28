@@ -300,6 +300,8 @@ type Deps = {
   enabledModels?: () => PoolModel[];
   /** Defaults to being one of `enabledModels`. */
   isEnabledModel?: (id: string) => boolean;
+  /** Why a subagent stopped, in words, for the model it ran on. */
+  explainFailure?: (reason: string, detail: unknown, model: ModelRef | undefined) => string;
   /** The most turns a subagent may have, whatever size the lead gives the work. Default: 40. */
   maxSubagentTurns?: number;
   extraReplaySafe?: ReadonlySet<string>;
@@ -1135,6 +1137,7 @@ function delegateTool(
             status: string;
             answer?: unknown;
             reason?: string;
+            detail?: unknown;
           };
           const ok = record.status === "done";
           const cutOff = !ok && record.reason === "turn_limit";
@@ -1168,6 +1171,8 @@ function delegateTool(
           const names = Object.fromEntries(Object.entries(childSeen?.files ?? {}).filter(([id]) => passedOn.includes(id)));
           const usable = ok || passedOn.length > 0;
           const childAgent = await api.snapshot(AgentDoc, childConvId, context).catch(() => undefined);
+          const stopped = record.reason ?? record.status;
+          const whyFailed = usable ? stopped : (deps.explainFailure?.(stopped, record.detail, childAgent?.model) ?? stopped);
           const turns = await api.commit(async (tx) => {
             await addSeen(tx, api.conversationId, { labelIds: childLabels, artifacts: passedOn, files: names });
             const { byTask } = await tx.doc(ConclaveSubagents, api.conversationId);
@@ -1207,7 +1212,7 @@ function delegateTool(
                   ? answer || "(no answer)"
                   : usable
                     ? CUT_OFF
-                    : `The subagent could not finish: ${record.reason ?? record.status}` +
+                    : `The subagent could not finish: ${whyFailed}` +
                       (withheld
                         ? `. ${withheld === 1 ? "1 partial file was" : `${withheld} partial files were`} withheld because the subagent did not finish cleanly.`
                         : ""),

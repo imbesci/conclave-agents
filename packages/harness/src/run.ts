@@ -2,13 +2,14 @@
  * One activation of a task's harness: open its storage under a lease, deliver any approval decisions and steers,
  * run until the answer settles or every live task is asleep (or cancelled), then close.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import {
+  AgentDoc,
   AssistantEntry,
   createRegistry,
   Harness,
@@ -47,6 +48,7 @@ import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
+  baseModelOf,
   enabledModelPool,
   failureReason,
   isOpenRouterModelId,
@@ -244,20 +246,19 @@ function summarizeUsage(
   };
 }
 
-/** Extract any persisted OpenRouter model IDs from an existing Pi Durable JSONL journal so approval resumes never fail after config changes. */
-function persistedOpenRouterModels(dir: string): string[] {
-  const mainFile = join(dir, "main.jsonl");
-  if (!existsSync(mainFile)) return [];
+/** A provider's model IDs that a task's Pi Durable journal names, so a run that goes on never fails after config changes. */
+function persistedModels(dir: string, provider: "openrouter" | "amazon-bedrock"): string[] {
   try {
-    const raw = readFileSync(mainFile, "utf8");
     const found = new Set<string>();
-    const rx = /"provider"\s*:\s*"openrouter"\s*,\s*"modelId"\s*:\s*"([^"]+)"/g;
-    for (const m of raw.matchAll(rx)) {
-      if (m[1]) found.add(m[1]);
-    }
-    const rxRev = /"modelId"\s*:\s*"([^"]+)"\s*,\s*"provider"\s*:\s*"openrouter"/g;
-    for (const m of raw.matchAll(rxRev)) {
-      if (m[1]) found.add(m[1]);
+    // A conversation's model is in a file of its own (doc-<n>.jsonl), next to main.jsonl.
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".jsonl"))) {
+      const raw = readFileSync(join(dir, file), "utf8");
+      for (const rx of [
+        `"provider"\\s*:\\s*"${provider}"\\s*,\\s*"modelId"\\s*:\\s*"([^"]+)"`,
+        `"modelId"\\s*:\\s*"([^"]+)"\\s*,\\s*"provider"\\s*:\\s*"${provider}"`,
+      ]) {
+        for (const m of raw.matchAll(new RegExp(rx, "g"))) found.add(m[1]!);
+      }
     }
     return [...found];
   } catch {
@@ -807,15 +808,18 @@ export async function runHarness(
   }
 
   const dir = join(deps.harnessDir, input.rootTaskId);
-  const persistedOR = persistedOpenRouterModels(dir);
+  const persistedOR = persistedModels(dir, "openrouter");
   const isResume =
     Boolean(input.decisions?.length) ||
     existsSync(join(dir, "main.jsonl"));
 
-  // Re-register any custom OpenRouter model IDs persisted in the journal before opening the Harness so
+  // Re-register any custom model IDs persisted in the journal before opening the Harness so
   // approval resumes NEVER fail with `no_model` even if platform_config changed mid-sleep!
   for (const mid of persistedOR) {
     activeModels.ensureOpenRouterModel?.(mid, true);
+  }
+  for (const mid of persistedModels(dir, "amazon-bedrock")) {
+    activeModels.ensureBedrockModel?.(mid, baseModelOf(mid, rtCfg));
   }
   if (isResume && input.modelId?.trim() && isOpenRouterModelId(input.modelId.trim())) {
     activeModels.ensureOpenRouterModel?.(input.modelId.trim(), true);
@@ -853,9 +857,13 @@ export async function runHarness(
     activeModels.liveSwitchable && cfgProvider && effectiveProvider !== "conclave-scripted"
       ? modelsInForce(rtCfg)
       : undefined;
-  const callable = (id: string): Model<Api> | undefined =>
-    (effectiveProvider === "openrouter" ? activeModels.ensureOpenRouterModel?.(id, enableDynamicReasoning) : undefined) ??
-    activeModels.models.getModel(effectiveProvider, id);
+  const callable = (id: string): Model<Api> | undefined => {
+    if (effectiveProvider === "amazon-bedrock") activeModels.ensureBedrockModel?.(id, baseModelOf(id, rtCfg));
+    return (
+      (effectiveProvider === "openrouter" ? activeModels.ensureOpenRouterModel?.(id, enableDynamicReasoning) : undefined) ??
+      activeModels.models.getModel(effectiveProvider, id)
+    );
+  };
 
   let invalidModelReason: string | undefined;
   /** The model asked for when it may run, else the tier's default, else the first of the list that can run. */
@@ -920,10 +928,10 @@ export async function runHarness(
       const baseModelId =
         base.provider === "amazon-bedrock" ? base.modelId : DEFAULT_BEDROCK_MODEL_ID;
       if (requestedModelId) {
-        if (activeModels.models.getModel("amazon-bedrock", requestedModelId)) {
+        if (callable(requestedModelId)) {
           return { provider: "amazon-bedrock", modelId: requestedModelId };
         }
-        invalidModelReason = `Unrecognized Amazon Bedrock model ID "${requestedModelId}". Choose a model from the available Bedrock catalog.`;
+        invalidModelReason = `Invalid Amazon Bedrock model ID "${requestedModelId}". Enter a model ID such as "us.anthropic.claude-sonnet-4-6", or an ARN.`;
         return { provider: "amazon-bedrock", modelId: baseModelId };
       }
       // No admin chose the provider, so for a blank specialist CONCLAVE_SPECIALIST_MODEL_ID goes before the lead model
@@ -934,11 +942,11 @@ export async function runHarness(
       if (!candidate) {
         return { provider: "amazon-bedrock", modelId: baseModelId };
       }
-      if (activeModels.models.getModel("amazon-bedrock", candidate)) {
+      if (callable(candidate)) {
         return { provider: "amazon-bedrock", modelId: candidate };
       }
       console.warn(
-        `ignoring unrecognized amazon-bedrock model override "${candidate}" for ${wanted}; falling back to "${baseModelId}"`,
+        `ignoring malformed amazon-bedrock model override "${candidate}" for ${wanted}; falling back to "${baseModelId}"`,
       );
       return { provider: "amazon-bedrock", modelId: baseModelId };
     }
@@ -994,6 +1002,12 @@ export async function runHarness(
     ];
   };
   const pool = configuredPool.length || inForce?.restricted ? configuredPool : ownPool();
+  /** Why a conversation stopped. What the provider said may name accounts and roles, so it only goes to the log. */
+  const explainFailure = (reason: string, detail: unknown, ref: ModelRef | undefined): string => {
+    if (reason === "model_error") console.warn(`${ref?.modelId ?? "the model"} failed in task ${task.task_id}:`, detail);
+    const name = served.find((m) => m.id === ref?.modelId)?.name;
+    return failureReason(reason, detail, ref && { provider: ref.provider, name: name || ref.modelId });
+  };
   const maxSubagents = subagentLimit(positiveInt(cfg.max_concurrent_subagents) ?? deps.maxConcurrentSubagents);
 
   const stopping = new AbortController();
@@ -1031,6 +1045,7 @@ export async function runHarness(
     requestedThinking,
     enabledModels: () => pool,
     isEnabledModel: (id) => pool.some((m) => m.id === id),
+    explainFailure,
     maxSubagentTurns: positiveInt(cfg.max_subagent_turns),
     extraReplaySafe,
     disabledToolPatterns: rtCfg?.disabled_feature_tools ?? [],
@@ -1621,12 +1636,11 @@ export async function runHarness(
         pendingApprovals: parks,
       };
     }
+    const { reason = settled.status, detail } = settled as { reason?: string; detail?: unknown };
+    const ran = (await harness.snapshot(AgentDoc, root.id, context).catch(() => undefined))?.model ?? rootModel;
     return {
       kind: "failed",
-      reason: failureReason(
-        (settled as { reason?: string }).reason ?? settled.status,
-        (settled as { detail?: unknown }).detail,
-      ),
+      reason: explainFailure(reason, detail, ran),
       usage: await captureUsage(false),
     };
   } finally {

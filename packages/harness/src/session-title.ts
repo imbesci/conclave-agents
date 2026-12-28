@@ -7,6 +7,7 @@ import type { ModelRef } from "@earendil-works/pi-durable";
 
 import type { CoreClient } from "./core.ts";
 import {
+  baseModelOf,
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -164,6 +165,7 @@ export function resolveTitleModel(
   const first = (ids: readonly (string | undefined)[]): Model<Api> | undefined => {
     for (const raw of ids) {
       if (!raw || (effectiveProvider === "openrouter" && !isOpenRouterModelId(raw))) continue;
+      if (effectiveProvider === "amazon-bedrock") activeModels.ensureBedrockModel?.(raw, baseModelOf(raw, rtCfg));
       const model =
         (effectiveProvider === "openrouter" ? activeModels.ensureOpenRouterModel?.(raw, false) : undefined) ??
         activeModels.models.getModel(effectiveProvider, raw);

@@ -361,8 +361,8 @@ export class CoreClient {
         replay_safe_tools?: string[];
         system_prompts?: Record<string, string>;
         /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
-        enabled_models?: { provider: string; id: string; name: string; note: string }[];
-        model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+        enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
+        model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
         max_subagent_turns?: number;
         max_concurrent_subagents?: number;
         lead_thinking_level?: string;
@@ -382,8 +382,8 @@ export class CoreClient {
       replay_safe_tools?: string[];
       system_prompts?: Record<string, string>;
       /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
-      enabled_models?: { provider: string; id: string; name: string; note: string }[];
-      model_pools?: Record<string, { id: string; name: string; note: string }[]>;
+      enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
+      model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
       max_subagent_turns?: number;
       max_concurrent_subagents?: number;
       lead_thinking_level?: string;

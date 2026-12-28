@@ -13,6 +13,7 @@ export {
 } from "./core.ts";
 export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, forRun, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
 export { assertSafeConnectorUrl, BUILTIN_MCP_SERVERS, McpBridge, parseServers, resolveMcpCallTimeout, type McpTool } from "./mcp.ts";
+export { isBedrockModelId } from "./bedrock-models.ts";
 export {
   clampThinkingLevel,
   createConclaveModels,
