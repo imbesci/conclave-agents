@@ -97,7 +97,7 @@ Once a provider is chosen there, nothing outside its list is listed or run: a bl
 and a default or a queued run's model that is off or can't run here gives way to an enabled one. A run fails, and says
 why, when no enabled model can run. `unavailable` in `GET /v1/models` names the enabled ids this version can't call.
 `CONCLAVE_MODEL_ID` and `CONCLAVE_SPECIALIST_MODEL_ID` name the defaults only while no provider is chosen there, and can
-always be used then.
+always be used then. `CONCLAVE_TITLE_MODEL_ID` names the model for session titles, if it is one of the enabled ones.
 
 ## Run
 

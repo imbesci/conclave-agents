@@ -63,7 +63,7 @@ describe("cleanGeneratedTitle", () => {
 });
 
 describe("resolveTitleModel", () => {
-  it("honors env specialist model over seeded lead_model when config specialist_model is blank", () => {
+  it("honors env specialist model over seeded lead_model when no admin chose the provider", () => {
     const prevLead = process.env.CONCLAVE_MODEL_ID;
     const prevSpec = process.env.CONCLAVE_SPECIALIST_MODEL_ID;
     const prevTitle = process.env.CONCLAVE_TITLE_MODEL_ID;
@@ -75,7 +75,7 @@ describe("resolveTitleModel", () => {
       const picked = resolveTitleModel(
         models,
         "openrouter",
-        { model_provider: "openrouter", lead_model: "anthropic/claude-opus-4.6", specialist_model: "" },
+        { model_provider: "", lead_model: "anthropic/claude-opus-4.6", specialist_model: "" },
         undefined,
       );
       expect(picked?.id).toBe("anthropic/claude-haiku-4.5");

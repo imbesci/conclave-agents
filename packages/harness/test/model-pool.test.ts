@@ -14,6 +14,7 @@ import {
   createConclaveModels,
   McpBridge,
   MemoryState,
+  resolveTitleModel,
   type RunDeps,
   runHarness,
   type RunInput,
@@ -195,5 +196,26 @@ describe("a run where no admin chose the provider", () => {
     core.runtimeConfigOverride = { ...bedrock([NOVA], NOVA), model_provider: "" };
     expect((await run("lead")).used).toEqual([NOVA]);
     expect((await run("researcher")).used).toEqual([HAIKU]);
+  });
+});
+
+describe("the title of a session", () => {
+  const title = (cfg: object, asked?: string) => resolveTitleModel(live().deps.models, "amazon-bedrock", cfg, asked)?.id;
+
+  it("is written by an enabled model once an admin chose the provider", () => {
+    vi.stubEnv("CONCLAVE_TITLE_MODEL_ID", HAIKU);
+    expect(title(bedrock([SONNET, NOVA], NOVA))).toBe(NOVA);
+    expect(title(bedrock([SONNET, NOVA], NOVA), SONNET)).toBe(SONNET);
+    expect(title(bedrock([SONNET, NOVA], NOVA), HAIKU)).toBe(NOVA);
+    expect(title(bedrock([SONNET, NOVA], NOVA, SONNET))).toBe(SONNET);
+    expect(title(bedrock([SONNET, NOVA, HAIKU], NOVA, SONNET))).toBe(HAIKU);
+    expect(title(bedrock([UNKNOWN], UNKNOWN))).toBeUndefined();
+  });
+
+  it("is written by the environment's models otherwise", () => {
+    const blank = { ...bedrock([NOVA], NOVA), model_provider: "" };
+    expect(title(blank)).toBe(HAIKU);
+    vi.stubEnv("CONCLAVE_TITLE_MODEL_ID", SONNET);
+    expect(title(blank)).toBe(SONNET);
   });
 });
