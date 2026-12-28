@@ -1074,7 +1074,7 @@ export async function runHarness(
     resultSchema,
     isBackground,
     canAsk: mayAsk,
-    nobodyAnswers: isBackground || isWorkflow,
+    nobodyAnswers: isBackground || isWorkflow || task.unattended === true,
     inTurn,
     stopping: stopping.signal,
     recordUsage: (key, usage) => recordUsage(key, usage),

@@ -295,6 +295,12 @@ describe("who can ask", () => {
     }
   });
 
+  it("is not a scheduled playbook, which is told to assume though it otherwise looks like a chat", async () => {
+    const r = await tools((t) => Object.assign(t, { can_ask: false, unattended: true }));
+    expect(r.asks).toBe(false);
+    expect(r.all).toContain("list the assumptions you made");
+  });
+
   it("is not a subagent", async () => {
     const d = deps();
     const task = asking();

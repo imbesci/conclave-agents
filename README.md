@@ -47,7 +47,8 @@ sends or refuses.
 **Questions wait the same way, with a signal of their own.** A lead can ask the people in its room with one tool,
 `questions.ask`: nine kinds of question behind one `kind` field, checked by core, which tells the model what to correct.
 It is offered only when `POST /v1/runs` said `can_ask` (the edge does for messages written in the web app) and core
-agrees; never to background runs, workflows and subagents, which are told to assume and to list their assumptions. The
+agrees; never to subagents, nor to background runs, workflows and scheduled playbooks (`unattended`), which are told to
+assume and to list their assumptions. The
 call names its question by its Pi task id and a hash of its arguments, so a rerun after a restart finds the same
 question. It then sleeps until core has settled it, for at most three days, and the time asleep doesn't count towards the
 run's limit. Core keeps every settled question on a list until this service confirms that the workflow has been told. The

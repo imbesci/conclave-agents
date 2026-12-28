@@ -102,6 +102,8 @@ export type TaskRecord = {
   auto_title?: boolean;
   /** Whether this run may ask the people in its room right now. */
   can_ask?: boolean;
+  /** Started by a schedule, with nobody in the conversation. */
+  unattended?: boolean;
 };
 
 /** How a question to the room stands. `go_on` is false when the run can't go on without the answer it didn't get. */
