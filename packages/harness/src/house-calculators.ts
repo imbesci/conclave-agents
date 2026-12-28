@@ -42,7 +42,7 @@ export function calculatorsSummary(items: TaskCalculatorCatalogItem[], oneLine: 
 export function calculatorRules(items: TaskCalculatorCatalogItem[], oneLine: OneLine, listFailed: boolean): string | undefined {
   if (!items.length && !listFailed) return undefined;
   const required = items.flatMap((c) =>
-    c.source === "library" && c.slug ? (c.required_for ?? []).map((f) => `- ${oneLine(f, 60)}: \`${oneLine(c.slug, 48)}\``) : [],
+    c.source === "library" && c.slug ? (c.required_for ?? []).map((f) => `- ${oneLine(f, 60)}: \`${oneLine(c.slug, 48)}\` (${REQUIRED_BY[c.scope] ?? "a rule of this room"})`) : [],
   );
   return [
     "<calculator_rules>",
@@ -52,13 +52,23 @@ export function calculatorRules(items: TaskCalculatorCatalogItem[], oneLine: One
     ...(listFailed ? ["- The list of calculators could not be loaded. Call scenarios__list before you work out a figure."] : []),
     ...(required.length
       ? [
-          "The firm requires these figures to come from their house calculator. This holds in every mode, for figures in files as well as in the answer, and for work you hand to a subagent (tell it the slug):",
+          "These figures must come from their house calculator. This holds in every mode, for figures in files as well as in the answer, and for work you hand to a subagent (tell it the slug):",
           ...required,
           "Never state one of them from your own arithmetic. If an input can't be found, say what is missing instead. A figure that a source or the person gives can be quoted as theirs, with the source.",
         ]
       : []),
     "</calculator_rules>",
   ].join("\n");
+}
+
+const REQUIRED_BY: Record<string, string> = {
+  global: "a rule of the firm", division: "a rule of the division", group: "a rule of the group", space: "a rule of this room",
+};
+
+/** Whether the second answer can stand for the first: one that shrank to a remark like "Done, updated." can't. */
+export function isWholeAnswer(second: string, first: string): boolean {
+  const [now, before] = [second.trim().length, first.trim().length];
+  return now > 0 && (before < 200 || now >= before * 0.3);
 }
 
 const WHY = {
@@ -70,7 +80,7 @@ const WHY = {
 /** Sent once to an agent whose finished answer states a required figure without its calculator. */
 export function houseCorrection(missing: MissingHouseFigure[], oneLine: OneLine): string {
   return [
-    "[Check before your answer is posted] Your answer states figures that the firm requires a house calculator for:",
+    "[Check before your answer is posted] Your answer states figures that must come from a house calculator:",
     ...missing
       .slice(0, 10)
       .map(

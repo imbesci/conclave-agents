@@ -32,7 +32,7 @@ import {
   type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
-import { calculatorRules, calculatorsSummary, houseCorrection } from "./house-calculators.ts";
+import { calculatorRules, calculatorsSummary, houseCorrection, isWholeAnswer } from "./house-calculators.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -1409,6 +1409,9 @@ export async function runHarness(
         });
         if (!missing.length) return undefined;
         content = houseCorrection(missing, oneLine);
+        // The answer on screen is about to be written again, so it goes back to being worked on.
+        clearTimeout(streamFlushTimer);
+        enqueueStream({ kind: "clear" });
       }
       // The same request id gives back the one that was sent before a restart.
       return root.submit({ type: "input", content, requestId }, context).catch((err) => {
@@ -1606,29 +1609,29 @@ export async function runHarness(
 
     // An answer that states a required figure without its house calculator goes back once. Whatever comes of that, there
     // is an answer: when the second try fails or runs out of budget, the first one goes out and core labels the figure.
-    let keptFirst = false;
+    let keptArtifacts: string[] | undefined;
     const stoppedEarly = () => abortedBySignal || deps.signal?.aborted || abortedByBudget || abortedByTokenBudget;
     if (
       settled?.status === "done" && settled.type === "input" && !resultSchema && !task.parent_task_id && !stoppedEarly() &&
       (calculatorsFailed || taskCalculators.some((c) => c.required_for?.length))
     ) {
       const first = settled;
-      const correction = await sendBack(answerText(
-        (await root.commit((tx) => tx.entry(AssistantEntry, first.answer), context))?.model?.[0],
-      ));
-      if (correction) {
-        const second = await waitFor(correction);
-        const better =
-          second?.status === "done" && second.type === "input" && !stoppedEarly() &&
-          !(await harness.snapshot(ConclaveSeen, root.id, context))?.stopped &&
-          answerText((await root.commit((tx) => tx.entry(AssistantEntry, second.answer), context))?.model?.[0]).trim();
-        // Asleep on an approval, say: the next activation picks it up here.
-        if (better || (!second && !stoppedEarly())) settled = second;
-        else if (!abortedBySignal && !deps.signal?.aborted) {
-          keptFirst = true;
-          abortedByBudget = false;
-          abortedByTokenBudget = false;
-        }
+      const answerOf = async (s: typeof first) =>
+        answerText((await root.commit((tx) => tx.entry(AssistantEntry, s.answer), context))?.model?.[0]);
+      const firstText = await answerOf(first);
+      const firstArtifacts = [...((await harness.snapshot(ConclaveSeen, root.id, context))?.artifacts ?? [])];
+      const correction = await sendBack(firstText);
+      const second = correction ? await waitFor(correction) : first;
+      const better =
+        second?.status === "done" && second.type === "input" && !stoppedEarly() &&
+        !(correction && (await harness.snapshot(ConclaveSeen, root.id, context))?.stopped) &&
+        (!correction || isWholeAnswer(await answerOf(second), firstText));
+      // Asleep on an approval, say: the next activation picks it up here.
+      if (better || (!second && !stoppedEarly())) settled = second;
+      else if (!abortedBySignal && !deps.signal?.aborted) {
+        keptArtifacts = firstArtifacts;
+        abortedByBudget = false;
+        abortedByTokenBudget = false;
       }
     }
 
@@ -1661,7 +1664,7 @@ export async function runHarness(
         context,
       );
       const seen = await harness.snapshot(ConclaveSeen, root.id, context);
-      if (seen?.stopped && !keptFirst) {
+      if (seen?.stopped && !keptArtifacts) {
         const reason = seen.stopped.replace(/\.$/, "");
         return {
           kind: "failed",
@@ -1694,7 +1697,7 @@ export async function runHarness(
       return {
         kind: "done",
         text: finalText,
-        artifacts: [...(seen?.artifacts ?? [])],
+        artifacts: keptArtifacts ?? [...(seen?.artifacts ?? [])],
         usage: await captureUsage(false),
         ...(resultSchema ? { result } : {}),
       };

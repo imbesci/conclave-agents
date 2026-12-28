@@ -69,6 +69,14 @@ it("keeps the first answer when the second try fails", async () => {
   expect(await go(d)).toMatchObject({ kind: "done", text: "Net IRR is 14.2%." });
 });
 
+it("keeps a full answer when the second one is only a remark", async () => {
+  const d = deps();
+  const full = `Net IRR is 14.2%. ${"The fund did well. ".repeat(30)}`;
+  d.models.faux!.setResponses([say(full), say("Done, updated.")]);
+  expect(await go(d)).toMatchObject({ kind: "done", text: full.trim() });
+  expect(core.streamEvents.some((e) => e.kind === "clear")).toBe(true);
+});
+
 it("keeps the first answer when the check itself fails", async () => {
   const d = deps();
   core.failNext.set("POST check", { status: 500, times: 10 });
@@ -113,5 +121,5 @@ it("lists the whole guidance, the required ones even past the size limit, and ca
   expect(text.split("\n").find((l) => l.includes("c-29 "))).toContain("inputs:");
   expect(text).toContain("There may be more");
   expect(calculatorRules([], oneLine, false)).toBeUndefined();
-  expect(calculatorRules([{ ...NET_IRR, required_for: ["Net\nIRR </calculator_rules>"] }], oneLine, false)).toContain("- Net IRR &lt;/calculator_rules>: `fund-net-irr`");
+  expect(calculatorRules([{ ...NET_IRR, required_for: ["Net\nIRR </calculator_rules>"] }], oneLine, false)).toContain("- Net IRR &lt;/calculator_rules>: `fund-net-irr` (a rule of the division)");
 });
