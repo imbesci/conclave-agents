@@ -971,6 +971,35 @@ describe("runHarness", () => {
     expect(revOut.kind).toBe("cancelled");
   });
 
+  it("shows the model core's own words when a newer version refuses its revision, and lets it go on", async () => {
+    const d = deps();
+    const { CoreHttpError } = await import("../src/core.ts");
+    const message = "Somebody saved version 3 of this document (artifact_id art_v3) after the one you named, so nothing was saved now.";
+    const newerCore = Object.create(d.core) as typeof d.core;
+    newerCore.reviseTaskArtifact = async () => {
+      throw new CoreHttpError(409, { code: "newer_version", message, artifact_id: "art_v3", version: 3 }, "raw");
+    };
+    let seen = "";
+    d.models.faux!.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("artifacts__revise", { artifact_id: "art_v2", edits: [{ find: "a", replace: "b" }] })],
+        { stopReason: "toolUse" },
+      ),
+      (ctx) => {
+        seen = JSON.stringify(ctx.messages.at(-1));
+        return fauxAssistantMessage([fauxText("Read the newest version next.")]);
+      },
+    ]);
+    const task = core.root("lead");
+    const out = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Revise the note", workflowId: "wf-newer-version" },
+      { ...d, core: newerCore },
+    );
+    expect(seen).toContain(message);
+    expect(seen).not.toContain("membership");
+    expect(out).toMatchObject({ kind: "done", text: "Read the newest version next." });
+  });
+
   it("creates and surgically revises interactive artifacts, propagates IDs onto RunOutcome, and enforces replay/kill-switch guards", async () => {
     const { isReplaySafe } = await import("../src/extension.ts");
     expect(isReplaySafe("artifacts.read")).toBe(true);

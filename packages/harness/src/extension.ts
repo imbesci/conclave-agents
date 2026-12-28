@@ -1792,6 +1792,11 @@ async function handleCore409(
         control: { terminate: true },
       };
     }
+    // A conflict that core explains (a newer version was saved) says what to do next; only a bare 409 is about the room.
+    const detail = err.detail as { message?: unknown } | string | undefined;
+    if (detail && typeof detail === "object" && typeof detail.message === "string") {
+      return { output: text(detail.message), isError: true };
+    }
     return {
       output: text(
         "Room context is unavailable because the room membership epoch changed while this task was running; continue answering with other permitted sources or already-gathered evidence.",
