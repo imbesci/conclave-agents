@@ -36,7 +36,9 @@ import {
   bedrockGroup,
   bedrockModel,
   createConclaveBedrockProvider,
+  hasBedrockPrice,
   isBedrockModelId,
+  UNKNOWN_PRICE,
 } from "./bedrock-models.ts";
 
 export const DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
@@ -101,6 +103,8 @@ export type ModelsCatalog = {
   models: ModelOption[];
   /** Enabled ids, of any provider, that are malformed. Core refuses new ones. They are never listed or run. */
   unavailable?: string[];
+  /** Enabled ids, of any provider, whose price isn't known. Their spend is counted at UNKNOWN_PRICE. */
+  unpriced?: string[];
 };
 
 export type ConclaveModels = {
@@ -251,6 +255,13 @@ export function baseModelOf(id: string, rtCfg: RuntimeModelConfig | undefined): 
   const rows = [...(rtCfg?.enabled_models ?? []), ...(rtCfg?.model_pools?.bedrock ?? [])];
   return rows.find((m) => m.id === id && m.base_model)?.base_model;
 }
+
+function hasPrice(provider: "openrouter" | "bedrock", m: PoolRow): boolean {
+  return provider === "bedrock" ? hasBedrockPrice(m.id, m.base_model) : catalogFor(provider).has(m.id) || isFree(m.id);
+}
+
+/** OpenRouter's own mark for the variants it doesn't charge for. */
+const isFree = (id: string) => id.endsWith(":free");
 
 /** The pool without models that can't run here, and with the defaults in force first if nobody listed them. */
 function usablePool(
@@ -435,14 +446,16 @@ export function noUsableModel(provider: string): string {
 
 export function resolveEffectiveModelsCatalog(rtCfg?: RuntimeModelConfig): ModelsCatalog {
   const { provider, models, lead = "", specialist = "" } = modelsInForce(rtCfg);
-  const unavailable = (["openrouter", "bedrock"] as const).flatMap((p) =>
-    (savedPool(p, rtCfg) ?? []).filter((m) => !canRun(p, m.id)).map((m) => m.id),
-  );
+  const enabledWhere = (test: (p: "openrouter" | "bedrock", m: PoolRow) => boolean) =>
+    (["openrouter", "bedrock"] as const).flatMap((p) =>
+      (savedPool(p, rtCfg) ?? []).filter((m) => test(p, m)).map((m) => m.id),
+    );
   return {
     ...(provider === "scripted"
       ? listAvailableModels(provider)
       : { provider, default_model: lead, specialist_model: specialist, models: toOptions(provider, models) }),
-    unavailable,
+    unavailable: enabledWhere((p, m) => !canRun(p, m.id)),
+    unpriced: enabledWhere((p, m) => canRun(p, m.id) && !hasPrice(p, m)),
   };
 }
 
@@ -520,7 +533,7 @@ function createConclaveOpenRouterProvider() {
             }
           : {}),
         input: ["text", "image"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        cost: isFree(id) ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : { ...UNKNOWN_PRICE },
         contextWindow: 128_000,
         maxTokens: 16_384,
       };

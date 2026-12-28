@@ -133,7 +133,7 @@ describe("the enabled pool", () => {
     const made = { id: "Made.Up/v1", name: "Made up", note: "" };
     const cfg = { model_provider: "bedrock", lead_model: made.id, enabled_models: on("bedrock", [made]) };
     expect(resolveEffectiveModelsCatalog(cfg)).toEqual({
-      provider: "bedrock", default_model: "", specialist_model: "", models: [], unavailable: [made.id],
+      provider: "bedrock", default_model: "", specialist_model: "", models: [], unavailable: [made.id], unpriced: [],
     });
     expect(enabledModelPool({ model_provider: "openrouter", enabled_models: [], model_pools: { openrouter: [] } })).toEqual([]);
   });
@@ -208,6 +208,7 @@ describe("the agents API", () => {
   it("doesn't guess when it can't read which models are enabled", async () => {
     const spy = vi.spyOn(client, "runtimeConfig").mockRejectedValue(new Error("core is away"));
     expect((await run(CUSTOM.id)).status).toBe(503);
+    expect((await fetch(`${base}/v1/models`)).status).toBe(503);
     spy.mockRestore();
     expect(started).toEqual([]);
   });
@@ -242,6 +243,26 @@ describe("the agents API", () => {
     expect((await run(arn)).status).toBe(201);
     const cat = await (await fetch(`${base}/v1/models`)).json();
     expect([cat.provider, cat.default_model, ...cat.models.map((m: { id: string }) => m.id)]).toEqual(["bedrock", arn, arn, NOVA.id]);
+  });
+
+  it("says which enabled models have no known price, of either provider", async () => {
+    const app = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/";
+    const row = (id: string, base_model?: string) => ({ id, name: id, note: "", ...(base_model ? { base_model } : {}) });
+    core.runtimeConfigOverride = {
+      model_provider: "openrouter",
+      lead_model: SONNET.id,
+      specialist_model: "",
+      enabled_models: on("openrouter", [SONNET, row("newlab/thing-9"), row("newlab/thing-9:free")]),
+      model_pools: {
+        openrouter: [SONNET, row("newlab/thing-9"), row("newlab/thing-9:free")],
+        bedrock: [
+          NOVA, row(`${app}known`, "anthropic.claude-sonnet-4-6"), row(`${app}wrong`, "anthropic.claude-nonexistent-9"),
+          row("us.anthropic.claude-opus-9-9-v1:0"),
+        ],
+      },
+    };
+    const cat = await (await fetch(`${base}/v1/models`)).json();
+    expect(cat.unpriced).toEqual(["newlab/thing-9", `${app}wrong`, "us.anthropic.claude-opus-9-9-v1:0"]);
   });
 
   it("keeps a queued run's model when it can't read which are enabled", async () => {

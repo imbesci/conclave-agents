@@ -110,6 +110,22 @@ describe("the request for a Bedrock model", () => {
       expect(JSON.stringify(body)).not.toContain("cachePoint");
     }
   });
+
+  it("never counts a model of unknown price as free, so spending caps still hold", () => {
+    const all = createConclaveModels("bedrock");
+    for (const model of [
+      all.ensureBedrockModel!(APP),
+      all.ensureBedrockModel!(APP, "anthropic.claude-nonexistent-9"),
+      all.ensureBedrockModel!("newlab.thing-9-v1:0"),
+      all.ensureOpenRouterModel!("newlab/thing-9"),
+    ]) {
+      expect(model!.cost.input).toBeGreaterThan(0);
+      expect(model!.cost.output).toBeGreaterThan(0);
+    }
+    expect(all.ensureOpenRouterModel!("newlab/thing-9:free")!.cost.output).toBe(0);
+    const known = all.models.getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-6")!;
+    expect(all.ensureBedrockModel!(APP, "us.anthropic.claude-sonnet-4-6")!.cost).toEqual(known.cost);
+  });
 });
 
 describe("with a role from EKS Pod Identity and no keys", () => {

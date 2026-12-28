@@ -22,11 +22,15 @@ const ARN_RE = new RegExp(
 /** The areas a system inference profile's ID can start with. */
 const AREA_RE = /^(?:us-gov|us|eu|apac|global|au|ca|jp|in)\./;
 
+/** Dollars per million tokens for a model nobody here knows the price of. High on purpose: at 0 its runs would never reach a
+ * spending cap. Admin, Platform says which models are counted this way. */
+export const UNKNOWN_PRICE = { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 };
+
 /** For a model nobody here knows: no thinking, text only, and an answer length every Bedrock chat model allows. */
 const UNKNOWN_MODEL = {
   reasoning: false,
   input: ["text"] as ("text" | "image")[],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: UNKNOWN_PRICE,
   contextWindow: 128_000,
   maxTokens: 4096,
 };
@@ -95,6 +99,12 @@ export function bedrockModel(rawId: string, baseModel?: string): Model<Api> | un
     provider: "amazon-bedrock",
     baseUrl,
   } as Model<Api>;
+}
+
+/** Whether the catalog has a price for the model that this ID or ARN stands for. */
+export function hasBedrockPrice(id: string, baseModel?: string): boolean {
+  const stands = underlying(id.trim(), baseModel);
+  return Boolean(stands && catalogued(stands));
 }
 
 /** Who made the model, to group it in a list. */

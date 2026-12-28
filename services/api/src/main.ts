@@ -177,6 +177,8 @@ export function createApi(deps: Deps) {
 
       if (req.method === "GET" && url.pathname === "/v1/models") {
         const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+        // Without the settings there is only the built-in list, which may hold models no admin enabled.
+        if (!rtCfg) return send(res, 503, { detail: "Couldn't read which models are enabled. Try again in a moment." });
         return send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
       }
       if (req.method === "GET" && url.pathname === "/v1/modes") {
