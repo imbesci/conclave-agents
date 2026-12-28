@@ -191,6 +191,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
 
 /** Side-effecting or mutating tools that may NEVER be promoted to replay-safe via dynamic config. */
 export const NEVER_REPLAY_SAFE_TOOLS = new Set([
+  "conclave.start_session",
   "sandbox.acquire",
   "sandbox.load_data",
   "sandbox.seed_from_parent",
@@ -217,7 +218,9 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
 const COLLECT_TOOL = piToolName("sandbox", "copy_from_subagent");
 /** A subagent's sandbox ends with its lead's task, so it can't reset or release one, and it has no subagents to copy
  * from. Core and the sandbox refuse these too. */
-const CHILD_DENIED_TOOLS = new Set([piToolName("sandbox", "reset"), piToolName("sandbox", "release"), COLLECT_TOOL]);
+const CHILD_DENIED_TOOLS = new Set([
+  piToolName("sandbox", "reset"), piToolName("sandbox", "release"), piToolName("conclave", "start_session"), COLLECT_TOOL,
+]);
 
 const SEED_TOOL = piToolName("sandbox", "seed_from_parent");
 const MEMORY_READ = piToolName("memory", "read");
@@ -335,8 +338,8 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "questionnaire extraction diligence answers table compare files",
   },
   conclave: {
-    description: "The person's own work in Conclave: search across their rooms and earlier sessions, and their inbox",
-    keywords: "inbox approvals pending todo mentions unread previous chat conversation last week other room my work",
+    description: "The person's own work in Conclave: search across their rooms and earlier sessions, their inbox, and starting a new session",
+    keywords: "start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work",
   },
   actions: {
     description: "Outbound actions such as sending email (requires approval)",
@@ -2219,17 +2222,20 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
       const rootId = task.rootTaskId || task.taskId;
       const stepId = `${rootId}:${String(api.taskId)}`;
       const label = clipLog(spec.label(args), 120);
-      const argsPreview = spec.argsPreview ? spec.argsPreview(args) : summarizeArgs(spec.name, args);
+      const argsPreview = spec.logAs ? undefined : spec.argsPreview ? spec.argsPreview(args) : summarizeArgs(spec.name, args);
       const startedAt = stepStart(api);
       const step = {
         stepId,
-        tool: spec.name,
+        tool: spec.logAs ?? spec.name,
         label,
         replaySafe: effectiveReplay === "safe",
         argsPreview,
         startedAt,
       };
-      const push = (status: StepStatus, info?: StepLogInfo) => reportStep(deps, task, step, status, info).saved;
+      const push = (status: StepStatus, info?: StepLogInfo) => {
+        const shown = !spec.logAs ? info : status === "failed" ? { error: "This wasn't done." } : status === "waiting" ? info : {};
+        return reportStep(deps, task, step, status, shown).saved;
+      };
       const gateArgs = spec.gateArgs ? spec.gateArgs(args) : args;
       const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api, context, push, startedAt);
       if (!gated.proceed) return gated.result;

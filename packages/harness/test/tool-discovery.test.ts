@@ -66,6 +66,7 @@ const REQUESTS: [string, string[]][] = [
   ["what is waiting for me", ["conclave__needs_me"]],
   ["my inbox", ["conclave__needs_me"]],
   ["find my earlier work in another room", ["conclave__find_work"]],
+  ["start a new session", ["conclave__start_session"]],
   ["vendor invoices", ["netsuite__list_rec"]],
   ["accounts payable", ["netsuite__list_rec"]],
   // Not used while the descriptions were written.

@@ -22,6 +22,9 @@ export type FeatureTool = {
   label: (args: Record<string, unknown>) => string;
   /** Optional custom gate arguments (e.g. SHA-256 digest instead of huge inline content). */
   gateArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+  /** The tool's name in the activity log, for one that may be about somewhere else than the room that can read the log.
+   * Then the log never gets its arguments, result or errors either. */
+  logAs?: string;
   /** Optional custom args preview for activity logs. */
   argsPreview?: (args: Record<string, unknown>) => string | undefined;
   run: (
@@ -51,6 +54,7 @@ export type AgentToolManifestEntry = {
   query_bool?: string[];
   query_int?: Record<string, [number, number, number]>;
   include_call_id?: boolean;
+  log_as?: string;
   unwrap_field?: string;
   returns_artifact?: boolean;
   error_subject?: string;
@@ -163,6 +167,7 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
     name: spec.name,
     description: spec.description,
     parameters: spec.parameters as ToolRegistration["parameters"],
+    ...(typeof spec.log_as === "string" ? { logAs: spec.log_as } : {}),
     replay: BUILTIN_UNSAFE_NAMES.has(spec.name) ? "unsafe" : spec.replay,
     label: (args) => {
       if (spec.name === "scenarios.list" && typeof args.query === "string" && args.query.trim()) {
@@ -228,7 +233,9 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
 
         let body: Record<string, unknown> | undefined;
         if (spec.method === "POST" || spec.method === "PUT") {
-          if (spec.include_call_id) {
+          if (spec.include_call_id && spec.body_fields) {
+            body = { ...Object.fromEntries(spec.body_fields.map((k) => [k, args[k]])), call_id: callId };
+          } else if (spec.include_call_id) {
             const watch = { schedule: { every: "weekday" }, on_changes: ["files", "documents", "data"] };
             const given = args.schedule !== undefined || args.on_changes !== undefined ? {} : watch;
             body = { ...given, ...args, call_id: callId };

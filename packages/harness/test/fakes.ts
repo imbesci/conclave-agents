@@ -621,6 +621,7 @@ export class FakeCore {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") return send(res, 409, { detail: "task is no longer active" });
       this.platformCalls.push({ task: parts[2]!, action: parts[4]!, body: (await body(req)) ?? {} });
+      if (parts[4] === "start-session") return send(res, 200, { title: "Falcon", link: "/spaces/ps_7", note: "Private." });
       if (parts[4] === "needs-me") return send(res, 403, { detail: "What is waiting for a person is private." });
       return send(res, 200, {
         items: [{ id: "msg_9", kind: "answer", title: "Falcon", excerpt: "4.4x", room: "Falcon", link: "/spaces/sp_2/messages/msg_9" }],
