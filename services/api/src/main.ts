@@ -2,8 +2,7 @@
  * The agents API, called by conclave-edge:
  *   POST /v1/runs                            start a task: core task (pinned to the space's epoch) + workflow
  *   GET  /v1/runs/{taskId}                   the workflow's state, live steps and queued steers
- *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity);
- *                                            ?force=1 also ends a workflow that doesn't stop by itself
+ *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity)
  *   POST /v1/runs/activity                   {task_ids}: whether each is being worked on, and its last step's time and tool
  *   POST /v1/runs/{taskId}/steer             steer a running or sleeping task
  *   POST /v1/approvals/{approvalId}/decided  route a decision (already recorded in core) to the waiting call
@@ -51,14 +50,13 @@ import {
   startTask,
   state,
   steer,
-  STOP_GRACE_MS,
   syncPlaybookSchedule,
   temporalClient,
-  terminateIfOpen,
   triggerPlaybookSchedule,
 } from "@conclave/worker";
 
 import { routeDecision, runLauncher, wakeAnswered } from "./launcher.ts";
+import { runStopSweep } from "./stop-sweep.ts";
 
 type Deps = {
   core: CoreClient;
@@ -67,8 +65,6 @@ type Deps = {
   steps?: StepStore;
   steers?: SteerStore;
   checkCaller: (h: string | undefined) => Promise<boolean>;
-  /** For tests: see STOP_GRACE_MS. */
-  stopGraceMs?: number;
 };
 
 async function json(req: IncomingMessage): Promise<any> {
@@ -336,16 +332,6 @@ export function createApi(deps: Deps) {
           () => true,
           (err) => err instanceof WorkflowNotFoundError,
         );
-        if (url.searchParams.get("force") === "1") {
-          setTimeout(() => {
-            terminateIfOpen(deps.temporal, taskId).then(
-              (stuck) => stuck && console.warn(`run ${taskId} did not stop by itself; its workflow was ended`),
-              (err) =>
-                err instanceof WorkflowNotFoundError ||
-                console.warn(`run ${taskId}: could not make sure it has ended:`, err instanceof Error ? err.message : err),
-            );
-          }, deps.stopGraceMs ?? STOP_GRACE_MS).unref();
-        }
         return send(res, 202, { cancelling: true, told });
       }
       if (
@@ -599,6 +585,7 @@ if (import.meta.main) {
   const core = new CoreClient();
   const temporal = await temporalClient();
   runLauncher(core, temporal, state_);
+  runStopSweep(core, temporal);
   const server = createApi({
     core,
     temporal,

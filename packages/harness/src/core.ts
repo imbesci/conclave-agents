@@ -633,6 +633,11 @@ export class CoreClient {
     return this.ok("POST", `/v1/question-wakes/${questionId}/done`, {});
   }
 
+  /** Of these runs, those that were stopped, with how many seconds ago. */
+  async stoppedTasks(taskIds: string[]): Promise<Record<string, number>> {
+    return (await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })).stopped;
+  }
+
   setStatus(
     taskId: string,
     status: "done" | "cancelled" | "failed",

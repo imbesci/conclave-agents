@@ -28,6 +28,7 @@ import {
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
 import { launchOnce } from "../../api/src/launcher.ts";
 import { createApi } from "../../api/src/main.ts";
+import { sweepStopped } from "../../api/src/stop-sweep.ts";
 import { configureActivities } from "../src/activities.ts";
 import * as activities from "../src/activities.ts";
 import {
@@ -35,6 +36,7 @@ import {
   KmsPayloadCodec,
   listPlaybookSchedules,
   LocalAesPayloadCodec,
+  openRuns,
   scheduleIdFor,
   startTask,
   state,
@@ -308,27 +310,38 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     api.close();
   }, 120_000);
 
-  it("ends the workflow of a run that an admin stopped and that doesn't react, but not one that ends by itself", async () => {
+  it("ends the workflow of a stopped run that doesn't react, and leaves one alone that wasn't stopped", async () => {
     const api = createApi({
       core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
-      temporal: client, parks: memory, steps: memory, steers: memory, checkCaller: async () => true, stopGraceMs: 1_500,
+      temporal: client, parks: memory, steps: memory, steers: memory, checkCaller: async () => true,
     });
     await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
     const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
-    const stuck = core.root("lead").task_id;
-    const handle = await client.workflow.start("agentTask", {
-      taskQueue: "nobody-works-here", workflowId: workflowIdFor(stuck), args: [{ rootTaskId: stuck, prompt: "Hang" }],
-    });
-    const stop = async (id: string, query = "") =>
-      (await fetch(`${base}/v1/runs/${id}/cancel${query}`, { method: "POST" })).json();
-    expect(await stop(stuck)).toEqual({ cancelling: true, told: true });
-    await new Promise((r) => setTimeout(r, 2_500));
-    expect((await handle.describe()).status.name, "only when asked to").toBe("RUNNING");
-    expect(await stop(stuck, "?force=1")).toEqual({ cancelling: true, told: true });
-    await expect(handle.result()).rejects.toThrow();
-    expect((await handle.describe()).status.name).toBe("TERMINATED");
-    expect(core.tasks.get(stuck)!.status).toBe("cancelled");
-    expect(await stop("t_never_started", "?force=1"), "nothing to tell").toMatchObject({ told: true });
+    const coreClient = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
+    const hang = async () => {
+      const id = core.root("lead").task_id;
+      const handle = await client.workflow.start("agentTask", {
+        taskQueue: "nobody-works-here", workflowId: workflowIdFor(id), args: [{ rootTaskId: id, prompt: "Hang" }],
+      });
+      return { id, status: async () => (await handle.describe()).status.name, handle };
+    };
+    const [stuck, untold, going] = [await hang(), await hang(), await hang()];
+    const cancelled = await fetch(`${base}/v1/runs/${stuck.id}/cancel`, { method: "POST" });
+    expect(await cancelled.json()).toEqual({ cancelling: true, told: true });
+    // Stopped in core while this service was away.
+    core.tasks.get(untold.id)!.status = "cancelled";
+    // Temporal lists a new workflow only after a moment.
+    for (let i = 0; i < 50 && (await openRuns(client)).filter((id) => [stuck.id, untold.id, going.id].includes(id)).length < 3; i++)
+      await new Promise((r) => setTimeout(r, 200));
+
+    expect(await sweepStopped(coreClient, client), "they get a moment to end by themselves").toEqual([]);
+    expect(await stuck.status()).toBe("RUNNING");
+    core.stoppedAgo.set(stuck.id, 60).set(untold.id, 60);
+    expect((await sweepStopped(coreClient, client)).sort()).toEqual([stuck.id, untold.id].sort());
+    expect([await stuck.status(), await untold.status(), await going.status()]).toEqual(["TERMINATED", "TERMINATED", "RUNNING"]);
+    await going.handle.terminate();
+    const never = await fetch(`${base}/v1/runs/t_never_started/cancel`, { method: "POST" });
+    expect(await never.json(), "nothing to tell").toMatchObject({ told: true });
     api.close();
   }, 60_000);
 

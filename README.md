@@ -87,8 +87,9 @@ Both work until the lead's own answer is finished. `model_tier: "fast"`, which `
 
 **Stopped tasks stop.** If the broker refuses a token because the task was cancelled or its epoch revoked, the tool
 result tells the model to finish and ends the round.
-When an admin stops a run (`/cancel?force=1`), a workflow that hasn't ended 45 s later is ended for it: its worker is
-gone, or its agent hangs. Core has refused it every tool since the moment it was stopped.
+The API also looks every 15 s for open workflows whose run was stopped in core, tells them again, and ends those that
+haven't ended by themselves 45 s after the stop: their worker is gone, or their agent hangs. An agent that hangs and
+ignores this still takes up its place in the worker until that call returns or the worker restarts.
 
 **Restarts and outages.** A worker that shuts down closes its harnesses without aborting them, and Temporal gives each
 run to another worker, which carries on from the stored history. Only a cancel somebody asked for ends a run. A run

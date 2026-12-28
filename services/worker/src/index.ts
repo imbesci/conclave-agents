@@ -156,15 +156,21 @@ export async function cancel(
   await client.workflow.getHandle(workflowIdFor(rootTaskId)).signal(cancelTask);
 }
 
-/** How long a run gets to end by itself, with its usage and last words saved, before its workflow is ended for it. */
-export const STOP_GRACE_MS = 45_000;
+/** The runs that have an open workflow, by root task id. */
+export async function openRuns(client: Client): Promise<string[]> {
+  const prefix = workflowIdFor("");
+  const ids: string[] = [];
+  for await (const wf of client.workflow.list({ query: `WorkflowType = "agentTask" AND ExecutionStatus = "Running"` })) {
+    if (wf.workflowId.startsWith(prefix)) ids.push(wf.workflowId.slice(prefix.length));
+  }
+  return ids;
+}
 
-/** Ends the workflow of a run that was told to stop and hasn't: its worker is gone, or stuck. True if there was one. */
-export async function terminateIfOpen(client: Client, rootTaskId: string): Promise<boolean> {
-  const handle = client.workflow.getHandle(workflowIdFor(rootTaskId));
-  if ((await handle.describe()).status.name !== "RUNNING") return false;
-  await handle.terminate("an administrator stopped the run and it did not end by itself");
-  return true;
+/** Ends the workflow of a run that was stopped and hasn't ended by itself: its worker is gone, or stuck. */
+export async function terminate(client: Client, rootTaskId: string): Promise<void> {
+  await client.workflow
+    .getHandle(workflowIdFor(rootTaskId))
+    .terminate("the run was stopped and did not end by itself");
 }
 
 export async function state(

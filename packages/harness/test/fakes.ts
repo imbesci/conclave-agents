@@ -125,6 +125,8 @@ export class FakeCore {
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string }[] = [];
   reopened: string[] = [];
+  /** Seconds since a run was stopped, where it matters. */
+  stoppedAgo = new Map<string, number>();
   autoTitleSpaces = new Set<string>();
   autoTitleCalls: { task: string; title: string }[] = [];
   autoTitleUpdated = true;
@@ -1113,6 +1115,11 @@ export class FakeCore {
       if (req.method === "GET" && parts[4] === "feedback") {
         return send(res, 200, { feedback: [] });
       }
+    }
+    if (req.method === "POST" && url.pathname === "/v1/tasks/stopped") {
+      const { task_ids: ids } = (await body(req)) as { task_ids: string[] };
+      const stopped = ids.filter((id) => this.tasks.get(id)?.status === "cancelled").map((id) => [id, this.stoppedAgo.get(id) ?? 0]);
+      return send(res, 200, { stopped: Object.fromEntries(stopped) });
     }
     if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "reopen") {
       const t = this.tasks.get(parts[2]!);
