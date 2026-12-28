@@ -1233,8 +1233,8 @@ describe("runHarness", () => {
       expect(capturedModel).toBe("openai/gpt-4o");
       expect(capturedAuth).toBe("Bearer sk-or-v1-env-fallback-should-not-fire");
 
-      // 6. Pass 2 MEDIUM-3: In Bedrock mode, a specialist role (`researcher`) MUST use env CONCLAVE_SPECIALIST_MODEL_ID
-      // (e.g. Haiku) when platform_config.specialist_model is empty, NOT seeded platform_config.lead_model (Sonnet)!
+      // 6. With no provider chosen in Admin, a Bedrock specialist (`researcher`) uses env CONCLAVE_SPECIALIST_MODEL_ID
+      // (e.g. Haiku) when platform_config.specialist_model is empty, not the seeded platform_config.lead_model (Sonnet).
       const prevSpecId = process.env.CONCLAVE_SPECIALIST_MODEL_ID;
       process.env.CONCLAVE_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
       process.env.CONCLAVE_SPECIALIST_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
@@ -1281,7 +1281,7 @@ describe("runHarness", () => {
           }),
         };
         core.runtimeConfigOverride = {
-          model_provider: "bedrock",
+          model_provider: "",
           lead_model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
           specialist_model: "",
           openrouter_secret_stored: false,

@@ -286,7 +286,7 @@ type Deps = {
   parks: ParkStore;
   steps?: StepStore;
   workflowId: string;
-  modelForTier?: (tier: "lead" | "specialist") => ModelRef;
+  modelForTier?: (tier: "lead" | "specialist") => ModelRef | undefined;
   instructionsForRole?: (role: string) => string;
   /** Defaults to every feature's tools; tests pass their own. */
   featureTools?: FeatureTool[];

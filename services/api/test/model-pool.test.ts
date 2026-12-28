@@ -84,7 +84,37 @@ describe("the enabled pool", () => {
       enabled_models: on("bedrock", [NOVA, { id: "made.up-v1:0", name: "Made up", note: "" }]),
     };
     expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
-    expect(resolveEffectiveModelsCatalog(cfg).models.map((m) => m.id)).toEqual([NOVA.id]);
+    const cat = resolveEffectiveModelsCatalog(cfg);
+    expect(cat.models.map((m) => m.id)).toEqual([NOVA.id]);
+    // The admin page marks them.
+    expect(cat.unavailable).toEqual(["made.up-v1:0"]);
+    expect(resolveEffectiveModelsCatalog(openrouter).unavailable).toEqual([]);
+  });
+
+  it("is never widened by the environment once an admin chose the provider", () => {
+    vi.stubEnv("CONCLAVE_MODEL_PROVIDER", "bedrock");
+    vi.stubEnv("CONCLAVE_MODEL_ID", "us.anthropic.claude-sonnet-4-6");
+    vi.stubEnv("CONCLAVE_SPECIALIST_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0");
+    const cfg = { model_provider: "bedrock", lead_model: NOVA.id, specialist_model: "", enabled_models: on("bedrock", [NOVA]) };
+    expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
+    expect(resolveEffectiveModelsCatalog(cfg)).toMatchObject({ default_model: NOVA.id, specialist_model: NOVA.id });
+    // Not by a default that isn't in the list, either: the first enabled model stands in for it.
+    for (const lead_model of ["made.up-v1:0", "us.anthropic.claude-sonnet-4-6", ""]) {
+      expect(enabledModelPool({ ...cfg, lead_model })).toEqual(on("bedrock", [NOVA]));
+      expect(resolveEffectiveModelsCatalog({ ...cfg, lead_model }).default_model).toBe(NOVA.id);
+    }
+    expect(enabledModelPool({ ...openrouter, lead_model: "lab/other", specialist_model: "lab/third" })).toEqual(
+      on("openrouter", [SONNET, CUSTOM]),
+    );
+  });
+
+  it("is empty when no enabled model can be called, and never falls back to the built-in list", () => {
+    const made = { id: "made.up-v1:0", name: "Made up", note: "" };
+    const cfg = { model_provider: "bedrock", lead_model: made.id, enabled_models: on("bedrock", [made]) };
+    expect(resolveEffectiveModelsCatalog(cfg)).toEqual({
+      provider: "bedrock", default_model: "", specialist_model: "", models: [], unavailable: [made.id],
+    });
+    expect(enabledModelPool({ model_provider: "openrouter", enabled_models: [], model_pools: { openrouter: [] } })).toEqual([]);
   });
 
   it("falls back to the built-in list for a core that serves no pool", () => {

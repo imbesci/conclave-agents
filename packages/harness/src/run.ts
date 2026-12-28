@@ -7,12 +7,13 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   createRegistry,
   Harness,
   type ModelRef,
+  ROOT_CONVERSATION_ID,
   type Storage,
   type TaskId,
   UsageDoc,
@@ -50,7 +51,10 @@ import {
   failureReason,
   isOpenRouterModelId,
   isValidThinkingLevel,
+  modelsInForce,
+  noUsableModel,
   type ConclaveModels,
+  type ModelsInForce,
   type ThinkingLevel,
 } from "./models.ts";
 import {
@@ -844,7 +848,29 @@ export async function runHarness(
     requestedThinking ? [requestedThinking] : [configuredThinking(def.role), configuredThinking("subagent")]
   ).some((level) => level && level !== "off");
 
+  // Once an admin chose the provider, its list and its defaults decide, and the environment's count for nothing.
+  const inForce =
+    activeModels.liveSwitchable && cfgProvider && effectiveProvider !== "conclave-scripted"
+      ? modelsInForce(rtCfg)
+      : undefined;
+  const callable = (id: string): Model<Api> | undefined =>
+    (effectiveProvider === "openrouter" ? activeModels.ensureOpenRouterModel?.(id, enableDynamicReasoning) : undefined) ??
+    activeModels.models.getModel(effectiveProvider, id);
+
   let invalidModelReason: string | undefined;
+  /** The model asked for when it may run, else the tier's default, else the first of the list that can run. */
+  const chosenModel = (tier: "lead" | "specialist", force: ModelsInForce): string | undefined => {
+    const enabled = (id: string | undefined) =>
+      id && (!force.restricted || force.models.some((m) => m.id === id)) && callable(id) ? id : undefined;
+    const configured = (tier === "specialist" && rtCfg?.specialist_model?.trim()) || rtCfg?.lead_model?.trim();
+    const picked =
+      enabled(requestedModelId) ?? enabled(force[tier]) ?? force.models.find((m) => enabled(m.id))?.id;
+    const wanted = requestedModelId ?? configured;
+    if (picked && wanted && picked !== wanted) {
+      console.warn(`${wanted} isn't enabled or can't run here; task ${task.task_id} uses ${picked}`);
+    }
+    return picked;
+  };
   const resolveModelForRole = (role: string): ModelRef =>
     resolveModel(agent(role).modelTier, activeModels.forRole?.(role) ?? activeModels.model, `role "${role}"`);
   const resolveModelForTier = (tier: "lead" | "specialist"): ModelRef =>
@@ -861,6 +887,12 @@ export async function runHarness(
       return { provider: "conclave-scripted", modelId: "planner" };
     }
 
+    if (inForce && (inForce.restricted || !requestedModelId)) {
+      const modelId = chosenModel(tier, inForce);
+      if (!modelId) invalidModelReason = noUsableModel(provider);
+      return { provider, modelId: modelId ?? "" };
+    }
+
     if (provider === "openrouter") {
       let modelId: string;
       if (requestedModelId) {
@@ -871,15 +903,8 @@ export async function runHarness(
         )?.trim();
         const baseFallback =
           base.provider === "openrouter" ? base.modelId : DEFAULT_OPENROUTER_MODEL_ID;
-        // H5: When using environment default (model_provider="") with CONCLAVE_MODEL_PROVIDER=openrouter,
-        // ignore a seeded Bedrock model ID (no '/') in platform_config.lead_model and honor CONCLAVE_MODEL_ID!
-        if (!rawCfgModel) {
-          modelId = baseFallback;
-        } else if (!cfgProvider && !isOpenRouterModelId(rawCfgModel)) {
-          modelId = baseFallback;
-        } else {
-          modelId = rawCfgModel;
-        }
+        // No admin chose the provider, so core may hold a Bedrock model (no '/'): CONCLAVE_MODEL_ID goes before that.
+        modelId = rawCfgModel && isOpenRouterModelId(rawCfgModel) ? rawCfgModel : baseFallback;
       }
       const registered =
         activeModels.ensureOpenRouterModel?.(modelId, enableDynamicReasoning) ??
@@ -901,8 +926,8 @@ export async function runHarness(
         invalidModelReason = `Unrecognized Amazon Bedrock model ID "${requestedModelId}". Choose a model from the available Bedrock catalog.`;
         return { provider: "amazon-bedrock", modelId: baseModelId };
       }
-      // MEDIUM-3: Preserve HEAD specialist precedence so env CONCLAVE_SPECIALIST_MODEL_ID (e.g. Haiku)
-      // is never overridden by seeded platform_config.lead_model when specialist_model is blank!
+      // No admin chose the provider, so for a blank specialist CONCLAVE_SPECIALIST_MODEL_ID goes before the lead model
+      // that core was seeded with.
       const candidate = (
         isSpec ? rtCfg?.specialist_model : rtCfg?.lead_model
       )?.trim();
@@ -938,10 +963,10 @@ export async function runHarness(
 
   // The models an admin enabled for the provider in use: `enabledModelPool` knows which list that is, and leaves out what
   // can't run here. A provider it doesn't know (a test's) gets the list as core sent it. With none to be had, the pool
-  // is the models this run already uses.
+  // is the models this run already uses, unless an admin's list says that none may be picked.
   const served: { provider?: string; id?: string; name?: string; note?: string }[] =
     rtCfg && (effectiveProvider === "openrouter" || effectiveProvider === "amazon-bedrock")
-      ? enabledModelPool(rtCfg)
+      ? (inForce?.models ?? enabledModelPool(rtCfg))
       : Array.isArray(cfg.enabled_models)
         ? cfg.enabled_models
         : [];
@@ -949,8 +974,7 @@ export async function runHarness(
     const id = typeof m?.id === "string" ? m.id.trim() : "";
     const provider = m?.provider === "bedrock" ? "amazon-bedrock" : m?.provider;
     if (!id || (provider && provider !== effectiveProvider)) return [];
-    if (effectiveProvider === "openrouter") activeModels.ensureOpenRouterModel?.(id, enableDynamicReasoning);
-    const known = activeModels.models.getModel(effectiveProvider, id);
+    const known = callable(id);
     return known ? [{ provider: effectiveProvider, id, name: m.name || known.name, note: m.note ?? "" }] : [];
   });
   const ownPool = (): PoolModel[] => {
@@ -969,7 +993,7 @@ export async function runHarness(
         : [named(fast, "quicker and cheaper, for simple lookups and mechanical work")]),
     ];
   };
-  const pool = configuredPool.length ? configuredPool : ownPool();
+  const pool = configuredPool.length || inForce?.restricted ? configuredPool : ownPool();
   const maxSubagents = subagentLimit(positiveInt(cfg.max_concurrent_subagents) ?? deps.maxConcurrentSubagents);
 
   const stopping = new AbortController();
@@ -998,7 +1022,10 @@ export async function runHarness(
     steps: deps.steps,
     workflowId: input.workflowId,
     featureTools,
-    modelForTier: resolveModelForTier,
+    modelForTier: (tier) => {
+      const ref = resolveModelForTier(tier);
+      return ref.modelId ? ref : undefined;
+    },
     instructionsForRole: resolveInstructionsForRole,
     thinkingLevelForRole: resolveThinkingLevelForRole,
     requestedThinking,
@@ -1144,6 +1171,10 @@ export async function runHarness(
     ].filter(Boolean).join("\n\n");
     const roleTools = forRun(conclave.toolsFor(def.role, task.scope), task.parent_task_id ? "child" : "root");
     const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
+    // An earlier try may have left files without getting as far as a conversation, which then has no model of its own.
+    if (invalidModelReason && !(await harness.conversation(ROOT_CONVERSATION_ID, context))) {
+      return { kind: "failed", reason: invalidModelReason };
+    }
     const root = await harness.root(context, {
       agent: {
         model: rootModel,

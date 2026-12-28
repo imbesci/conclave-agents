@@ -93,8 +93,11 @@ so in every answer, and the example charts and files it makes are titled "DEMO D
 
 Which models people and agents may use is set in Admin → Platform: up to 10 per provider, served by core with each run's
 settings. `GET /v1/models` returns the list for the provider in use and `POST /v1/runs` refuses any other `model_id`.
-`CONCLAVE_MODEL_ID` and `CONCLAVE_SPECIALIST_MODEL_ID` name the defaults where the admin page leaves them blank; a default
-in force can always be used. A queued background run whose model was turned off since uses the default model.
+Once a provider is chosen there, nothing outside its list is listed or run: a blank specialist model is the lead model,
+and a default or a queued run's model that is off or can't run here gives way to an enabled one. A run fails, and says
+why, when no enabled model can run. `unavailable` in `GET /v1/models` names the enabled ids this version can't call.
+`CONCLAVE_MODEL_ID` and `CONCLAVE_SPECIALIST_MODEL_ID` name the defaults only while no provider is chosen there, and can
+always be used then.
 
 ## Run
 
