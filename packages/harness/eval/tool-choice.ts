@@ -45,6 +45,8 @@ export const CASES: Case[] = [
   { id: "new-grid", prompt: "For every loan agreement in this room, pull the governing law, the maturity date and the leverage covenant into one table I can review.", want: ["conclave.create_grid"] },
   { id: "post-elsewhere", prompt: "Post that last answer to the Falcon deal room so the others can see it.", want: ["conclave.post_to_room"] },
   { id: "copy-elsewhere", prompt: "Put a copy of this covenant calculator in the Falcon deal room.", want: ["conclave.copy_to_room"] },
+  { id: "save-skill", prompt: "Save the way we just checked these covenants as a skill, so that I can run it on other loans.", want: ["conclave.save_draft"] },
+  { id: "every-monday", prompt: "Every Monday at 8, have an agent sum up what changed in the Falcon room for me.", want: ["conclave.save_draft"], avoid: ["monitors.create"] },
   { id: "vague-connector", prompt: "Which supplier bills are still unpaid?", want: ["netsuite.list_rec"] },
   { id: "no-shared-word", prompt: "What do we still owe Acme?", want: ["netsuite.list_rec"] },
   { id: "exact-connector", prompt: "Pull the open vendor invoices from NetSuite.", want: ["netsuite.list_rec"] },

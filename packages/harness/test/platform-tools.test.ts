@@ -15,6 +15,7 @@ import { FakeCore } from "./fakes.ts";
 const TOOLS = ["conclave.find_work", "conclave.needs_me"];
 const START = "conclave.start_session";
 const MAKERS = [START, "conclave.copy_to_room", "conclave.create_grid", "conclave.post_to_room"];
+const DRAFT = "conclave.save_draft";
 let core: FakeCore;
 beforeAll(async () => {
   core = await new FakeCore().start();
@@ -24,17 +25,19 @@ afterAll(() => core.stop());
 it("belongs to the lead, and to no role that runs in the background", () => {
   expect(AGENTS.lead.tools).toEqual(expect.arrayContaining(TOOLS));
   for (const role of ["extractor", "checker", "watcher"] as const) {
-    for (const tool of [...TOOLS, ...MAKERS]) expect(AGENTS[role].tools).not.toContain(tool);
+    for (const tool of [...TOOLS, ...MAKERS, DRAFT]) expect(AGENTS[role].tools).not.toContain(tool);
   }
   for (const tool of TOOLS) expect(REPLAY_SAFE_TOOLS.has(tool)).toBe(true);
-  for (const tool of MAKERS) {
+  for (const tool of [...MAKERS, DRAFT]) {
     expect(AGENTS.lead.tools).toContain(tool);
     expect(REPLAY_SAFE_TOOLS.has(tool)).toBe(false);
     expect(NEVER_REPLAY_SAFE_TOOLS.has(tool)).toBe(true);
     const model = tool.replace(".", "__");
     expect(forRun([{ name: model } as never], "child")).toEqual([]);
     const spec = CORE_TOOL_MANIFEST.find((t) => t.name === tool)!;
-    expect(spec).toMatchObject({ replay: "unsafe", include_call_id: true, log_as: "conclave.confirm", label_template: "Ask for a confirmation" });
+    // Neither says in the log, which others here may read, what it is about.
+    const shown = tool === DRAFT ? { log_as: DRAFT, label_template: "Save a draft" } : { log_as: "conclave.confirm", label_template: "Ask for a confirmation" };
+    expect(spec).toMatchObject({ replay: "unsafe", include_call_id: true, ...shown });
     expect(spec.body_fields).toEqual(Object.keys((spec.parameters as { properties: object }).properties));
   }
 });

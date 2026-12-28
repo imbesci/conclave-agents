@@ -51,7 +51,7 @@ describe("agent-tools manifest and feature tool safety", () => {
       // First call fails -> falls back to built-in tools and does NOT pin failure in cache.
       const fallback = await loadFeatureTools(core);
       assert.equal(requests, 1);
-      assert.equal(fallback.length, 27);
+      assert.equal(fallback.length, 28);
 
       // Core recovers -> next call hits HTTP endpoint and uses remote manifest.
       mode = "ok";
@@ -71,7 +71,7 @@ describe("agent-tools manifest and feature tool safety", () => {
   });
 
   it("ensures every array schema has `items` and preserves rich descriptions + parity with core manifest", () => {
-    assert.equal(CORE_TOOL_MANIFEST.length, 27);
+    assert.equal(CORE_TOOL_MANIFEST.length, 28);
     const missingItems: string[] = [];
     const walk = (node: unknown, loc: string) => {
       if (!node || typeof node !== "object") return;
@@ -96,7 +96,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "d5ec3405a2ebd71c00ef5adc99aead546fd4cd1c3fbf6a05b40fea089dcedfe4");
+    assert.equal(sha256, "83f6006e7a519d93c48f3036861e8884e96483773bdfebd1bfdd01ef95c3abc9");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
@@ -221,10 +221,10 @@ describe("agent-tools manifest and feature tool safety", () => {
       },
     } as unknown as CoreClient;
     const first = await loadFeatureTools(syncThrowCore);
-    assert.equal(first.length, 27);
+    assert.equal(first.length, 28);
     const second = await loadFeatureTools(syncThrowCore);
     assert.equal(calls, 2);
-    assert.equal(second.length, 27);
+    assert.equal(second.length, 28);
     clearFeatureToolCache();
   });
 });

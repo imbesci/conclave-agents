@@ -25,7 +25,7 @@ export type AgentDefinition = {
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 17,
+    version: 18,
     description: "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, and actions.",
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
@@ -40,7 +40,7 @@ export const AGENTS = {
       "actions.email_send",
       "monitors.create", "monitors.list", "monitors.pause",
       "conclave.find_work", "conclave.needs_me", "conclave.start_session",
-      "conclave.copy_to_room", "conclave.create_grid", "conclave.post_to_room",
+      "conclave.copy_to_room", "conclave.create_grid", "conclave.post_to_room", "conclave.save_draft",
       "sandbox.*",
     ],
     delegates: ["subagent"],
