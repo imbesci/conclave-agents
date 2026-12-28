@@ -27,6 +27,7 @@ import {
 
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
 import { launchOnce } from "../../api/src/launcher.ts";
+import { sweepLost } from "../../api/src/lost-sweep.ts";
 import { createApi } from "../../api/src/main.ts";
 import { sweepStopped } from "../../api/src/stop-sweep.ts";
 import { configureActivities } from "../src/activities.ts";
@@ -37,6 +38,7 @@ import {
   listPlaybookSchedules,
   LocalAesPayloadCodec,
   openRuns,
+  reconcilePlaybookSchedules,
   scheduleIdFor,
   startTask,
   state,
@@ -343,6 +345,55 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const never = await fetch(`${base}/v1/runs/t_never_started/cancel`, { method: "POST" });
     expect(await never.json(), "nothing to tell").toMatchObject({ told: true });
     api.close();
+  }, 60_000);
+
+  it("has core end a run whose workflow is gone or over, and leaves the ones at work alone", async () => {
+    const coreClient = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
+    for (const t of core.tasks.values()) if (t.status === "running") t.status = "cancelled";
+    const [never, over, going] = [core.root("lead"), core.root("lead"), core.root("lead")].map((t) => t.task_id) as [string, string, string];
+    const begin = (id: string) =>
+      client.workflow.start("agentTask", {
+        taskQueue: "nobody-works-here", workflowId: workflowIdFor(id), args: [{ rootTaskId: id, prompt: "Hang" }],
+      });
+    await (await begin(over)).terminate();
+    const handle = await begin(going);
+    expect((await sweepLost(coreClient, client)).sort()).toEqual([never, over].sort());
+    expect([never, over, going].map((id) => core.tasks.get(id)!.status)).toEqual(["failed", "failed", "running"]);
+    expect(await sweepLost(coreClient, client)).toEqual([]);
+    await handle.terminate();
+  }, 60_000);
+
+  it("brings schedules in line with core, writing only those that changed", async () => {
+    const coreClient = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
+    const pb = (slug: string, patch: object = {}) => ({
+      playbook_id: `pbk_${slug}`, slug, name: slug, version: 1, division_id: null, space_id: "sp_1", role: "lead", prompt: "Go",
+      schedule_cron: "0 9 * * 1-5", schedule_timezone: "America/New_York", schedule_enabled: true,
+      updated_at: "2026-12-28T10:00:00+00:00", ...patch,
+    });
+    const put = (p: ReturnType<typeof pb>) => core.playbooks.set(p.playbook_id, p as never);
+    const sync = async () => (await reconcilePlaybookSchedules(client, coreClient, { onlyChanged: true })).map((s) => s.schedule_id).sort();
+    const listed = async (ids: string[]) => {
+      for (let i = 0; i < 50; i++) {
+        const now = (await listPlaybookSchedules(client)).filter((s) => !s.paused).map((s) => s.schedule_id).sort();
+        if (JSON.stringify(now) === JSON.stringify(ids)) return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      expect((await listPlaybookSchedules(client)).filter((s) => !s.paused).map((s) => s.schedule_id).sort()).toEqual(ids);
+    };
+    core.playbooks.clear();
+    const [a, b] = [scheduleIdFor(null, "sync-a"), scheduleIdFor(null, "sync-b")];
+    put(pb("sync-a"));
+    put(pb("sync-b"));
+    expect(await sync()).toEqual([a, b]);
+    await listed([a, b]);
+    expect(await sync()).toEqual([]);
+    // Switched off while Temporal was away.
+    put(pb("sync-a", { schedule_enabled: false, updated_at: "2026-12-28T11:00:00+00:00" }));
+    expect(await sync()).toEqual([a]);
+    await listed([b]);
+    core.playbooks.clear();
+    expect(await sync()).toEqual([]);
+    await listed([]);
   }, 60_000);
 
   it("sleeps on a question holding no worker, and goes on once its answer is claimed or a message closes it", async () => {

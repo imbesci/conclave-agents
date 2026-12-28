@@ -611,16 +611,18 @@ export class CoreClient {
     });
   }
 
-  claimLaunches(limit: number): Promise<LaunchSpec[]> {
-    return this.ok("POST", "/v1/launches/claim", { limit });
+  /** Without `queued`, only runs that can't wait: a question from Slack or Teams, or a start that got lost. */
+  claimLaunches(limit: number, queued = true): Promise<LaunchSpec[]> {
+    return this.ok("POST", "/v1/launches/claim", { limit, queued });
   }
 
   launchStarted(launchId: string): Promise<unknown> {
     return this.ok("POST", `/v1/launches/${launchId}/started`, {});
   }
 
-  launchFailed(launchId: string, error: string): Promise<unknown> {
-    return this.ok("POST", `/v1/launches/${launchId}/failed`, { error });
+  /** `refused`: trying this run for long is of no use. Otherwise core hands it out again until the outage is over. */
+  launchFailed(launchId: string, error: string, refused = false): Promise<unknown> {
+    return this.ok("POST", `/v1/launches/${launchId}/failed`, { error, refused });
   }
 
   /** Approvals decided outside the web app (Slack, Teams) whose waiting run still has to hear about it. */
@@ -655,6 +657,16 @@ export class CoreClient {
   }
 
   /** Of these runs, those that were stopped, with how many seconds ago. */
+  /** Runs that should have a workflow by now, in order of their id, starting after `after`. */
+  async tasksAtWork(after: string, limit: number): Promise<string[]> {
+    return (await this.ok<{ task_ids: string[] }>("POST", "/v1/tasks/at-work", { after, limit })).task_ids;
+  }
+
+  /** Ends runs whose workflow is gone. Returns those that were in fact still running. */
+  async endLostTasks(taskIds: string[]): Promise<string[]> {
+    return (await this.ok<{ ended: string[] }>("POST", "/v1/tasks/lost", { task_ids: taskIds })).ended;
+  }
+
   async stoppedTasks(taskIds: string[]): Promise<Record<string, number>> {
     return (await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })).stopped;
   }

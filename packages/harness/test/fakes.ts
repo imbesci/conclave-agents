@@ -1126,6 +1126,17 @@ export class FakeCore {
         return send(res, 200, { feedback: [] });
       }
     }
+    if (req.method === "POST" && url.pathname === "/v1/tasks/at-work") {
+      const { after, limit } = (await body(req)) as { after: string; limit: number };
+      const ids = [...this.tasks.values()].filter((t) => t.status === "running" && !t.parent_task_id).map((t) => t.task_id);
+      return send(res, 200, { task_ids: ids.sort().filter((id) => id > after).slice(0, limit) });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/tasks/lost") {
+      const { task_ids: ids } = (await body(req)) as { task_ids: string[] };
+      const ended = ids.filter((id) => this.tasks.get(id)?.status === "running");
+      for (const id of ended) this.tasks.get(id)!.status = "failed";
+      return send(res, 200, { ended });
+    }
     if (req.method === "POST" && url.pathname === "/v1/tasks/stopped") {
       const { task_ids: ids } = (await body(req)) as { task_ids: string[] };
       const stopped = ids.filter((id) => this.tasks.get(id)?.status === "cancelled").map((id) => [id, this.stoppedAgo.get(id) ?? 0]);

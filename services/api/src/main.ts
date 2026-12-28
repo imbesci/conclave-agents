@@ -56,6 +56,8 @@ import {
 } from "@conclave/worker";
 
 import { routeDecision, runLauncher, wakeAnswered } from "./launcher.ts";
+import { runLostSweep } from "./lost-sweep.ts";
+import { runScheduleSync } from "./schedule-sync.ts";
 import { runStopSweep } from "./stop-sweep.ts";
 
 type Deps = {
@@ -586,6 +588,8 @@ if (import.meta.main) {
   const temporal = await temporalClient();
   runLauncher(core, temporal, state_);
   runStopSweep(core, temporal);
+  runLostSweep(core, temporal);
+  runScheduleSync(core, temporal, state_);
   const server = createApi({
     core,
     temporal,

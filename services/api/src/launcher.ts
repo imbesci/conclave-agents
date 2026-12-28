@@ -4,7 +4,7 @@
  * enforces the limits; this only turns claimed launches into workflows. Every API replica may run it: claims are locked in
  * core, and Temporal refuses a second workflow for the same task.
  */
-import { WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
+import { isGrpcServiceError, WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
 import {
   type CoreClient,
   CoreHttpError,
@@ -19,9 +19,10 @@ import { answered, decide, startTask } from "@conclave/worker";
 
 const IDLE_MS = 1_500;
 const BATCH = 4;
+const INVALID_ARGUMENT = 3; // gRPC
 
-export async function launchOnce(core: CoreClient, temporal: Client): Promise<number> {
-  const claimed = await core.claimLaunches(BATCH);
+export async function launchOnce(core: CoreClient, temporal: Client, queued = true): Promise<number> {
+  const claimed = await core.claimLaunches(BATCH, queued);
   if (claimed.some((run) => run.model_id)) {
     // An admin may have turned a model off, or changed provider, after a workflow was saved with it. Its runs go on with
     // the default model: nobody is there to pick another.
@@ -37,6 +38,23 @@ export async function launchOnce(core: CoreClient, temporal: Client): Promise<nu
   return claimed.length;
 }
 
+/** Whether Temporal turned down this very run (its input is too large, say), rather than not being there to take it. */
+function refused(err: unknown): boolean {
+  const cause = err instanceof Error && err.cause ? err.cause : err;
+  return isGrpcServiceError(cause) && cause.code === INVALID_ARGUMENT;
+}
+
+/** Runs are left in core's queue while Temporal is away: claiming one creates its task. */
+async function reachable(temporal: Client): Promise<boolean> {
+  try {
+    await temporal.withDeadline(Date.now() + 5_000, () => temporal.workflowService.getSystemInfo({}));
+    return true;
+  } catch (err) {
+    console.warn("launcher: Temporal can't be reached; queued runs wait:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
 async function start(core: CoreClient, temporal: Client, run: LaunchSpec): Promise<void> {
   const thinking = run.thinking_level ?? undefined;
   try {
@@ -47,7 +65,7 @@ async function start(core: CoreClient, temporal: Client, run: LaunchSpec): Promi
     });
   } catch (err) {
     if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
-      await core.launchFailed(run.launch_id, String(err)).catch(() => undefined);
+      await core.launchFailed(run.launch_id, String(err), refused(err)).catch(() => undefined);
       return;
     }
   }
@@ -114,7 +132,7 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
     while (!stopped) {
       let started = 0;
       try {
-        started = await launchOnce(core, temporal);
+        started = await launchOnce(core, temporal, await reachable(temporal));
       } catch (err) {
         console.warn("launcher: could not claim background runs:", err instanceof Error ? err.message : err);
       }

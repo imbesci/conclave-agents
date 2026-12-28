@@ -166,6 +166,11 @@ export async function openRuns(client: Client): Promise<string[]> {
   return ids;
 }
 
+/** Whether a run's workflow still goes on. Throws WorkflowNotFoundError when Temporal doesn't know it (any more). */
+export async function runIsOpen(client: Client, rootTaskId: string): Promise<boolean> {
+  return (await client.workflow.getHandle(workflowIdFor(rootTaskId)).describe()).status.name === "RUNNING";
+}
+
 /** Ends the workflow of a run that was stopped and hasn't ended by itself: its worker is gone, or stuck. */
 export async function terminate(client: Client, rootTaskId: string): Promise<void> {
   await client.workflow
@@ -404,19 +409,38 @@ export async function syncPlaybookSchedule(
   });
 }
 
-/** Reconcile every playbook from conclave-core into Temporal Schedules, pruning orphans and isolating per-item errors (H5). */
+const scheduledIds = (playbooks: PlaybookRecord[]) =>
+  new Set(playbooks.filter((pb) => (pb.schedule_cron ?? "").trim()).map((pb) => scheduleIdFor(pb.division_id, pb.slug)));
+
+/** Whether a schedule was made from exactly this state of the playbook. */
+function isCurrent(live: { note?: string; paused?: boolean } | undefined, pb: PlaybookRecord): boolean {
+  const meta = parseNoteMeta(live?.note);
+  return (
+    pb.updated_at !== undefined &&
+    meta.playbookId === pb.playbook_id &&
+    meta.version === pb.version &&
+    meta.updatedAt === pb.updated_at &&
+    Boolean(live?.paused) === !pb.schedule_enabled
+  );
+}
+
+/**
+ * Reconcile every playbook from conclave-core into Temporal Schedules, pruning orphans and isolating per-item errors (H5).
+ * With `onlyChanged`, schedules that are up to date already aren't written again. Returns the ones that were written.
+ */
 export async function reconcilePlaybookSchedules(
   client: Client,
   core: CoreClient,
+  opts: { onlyChanged?: boolean } = {},
 ): Promise<ScheduleStatus[]> {
+  const live = new Map<string, { note?: string; paused?: boolean }>();
+  if (opts.onlyChanged) for await (const s of client.schedule.list()) live.set(s.scheduleId, s.state ?? {});
   const playbooks = await core.listPlaybooks();
-  const activeIds = new Set<string>();
+  const activeIds = scheduledIds(playbooks);
   const results: ScheduleStatus[] = [];
   for (const pb of playbooks) {
     const sid = scheduleIdFor(pb.division_id, pb.slug);
-    if ((pb.schedule_cron ?? "").trim()) {
-      activeIds.add(sid);
-    }
+    if (opts.onlyChanged && (activeIds.has(sid) ? isCurrent(live.get(sid), pb) : !live.has(sid))) continue;
     try {
       const st = await syncPlaybookSchedule(client, pb, { isReconcile: true });
       if (st) results.push(st);
@@ -429,6 +453,7 @@ export async function reconcilePlaybookSchedules(
   }
   // Prune any orphaned Conclave schedules (both current `:` prefix and legacy `-` prefix) absent from active playbooks.
   try {
+    let latestIds: Set<string> | undefined;
     for await (const summary of client.schedule.list()) {
       const sid = summary.scheduleId;
       if (
@@ -437,7 +462,8 @@ export async function reconcilePlaybookSchedules(
       ) {
         continue;
       }
-      if (!activeIds.has(sid)) {
+      // A playbook may have been given its schedule since the first look.
+      if (!activeIds.has(sid) && !(latestIds ??= scheduledIds(await core.listPlaybooks())).has(sid)) {
         await client.schedule
           .getHandle(sid)
           .delete()
