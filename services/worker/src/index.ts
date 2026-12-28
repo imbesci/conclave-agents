@@ -13,6 +13,7 @@ import type { CoreClient, PlaybookRecord } from "@conclave/harness";
 import { createDataConverter } from "./codec.ts";
 import {
   agentTask,
+  type Answered,
   approvalDecided,
   calculatorPromotionApproval,
   calculatorPromotionDecisionSignal,
@@ -28,6 +29,7 @@ import {
   featureApprovalState,
   featureChangeApproval,
   featureDecisionSignal,
+  questionAnswered,
   type ScheduledPlaybookInput,
   scheduledPlaybookTask,
   sessionTitle,
@@ -127,6 +129,14 @@ export async function decide(
   decision: Decision,
 ): Promise<void> {
   await client.workflow.getHandle(workflowId).signal(approvalDecided, decision);
+}
+
+export async function answered(
+  client: Client,
+  workflowId: string,
+  answer: Answered,
+): Promise<void> {
+  await client.workflow.getHandle(workflowId).signal(questionAnswered, answer);
 }
 
 export async function steer(

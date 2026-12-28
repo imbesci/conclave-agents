@@ -27,6 +27,7 @@ import {
   type Extension,
   GenerationTask,
   hook,
+  InboxDoc,
   LiveDoc,
   type ModelRef,
   section,
@@ -42,7 +43,7 @@ import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
 import { summarizeHistory } from "./compaction.ts";
-import type { CoreClient, RuntimeConnectorConfig } from "./core.ts";
+import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
@@ -59,6 +60,22 @@ import {
   withStatus,
 } from "./delegation.ts";
 import type { ThinkingLevel } from "./models.ts";
+import {
+  answerForModel,
+  ASK_DESCRIPTION,
+  ASK_FULL_NAME,
+  ASK_GUIDELINES,
+  ASK_PARAMETERS,
+  ASK_TOOL,
+  isPassing,
+  MAX_ASK_TRIES,
+  NOBODY_ANSWERS,
+  questionCallId,
+  QuestionSettled,
+  refusalText,
+  retryDelay,
+  SETTLE_MARGIN_MS,
+} from "./questions.ts";
 import type { ParkStore, StepStore, TaskStep } from "./state.ts";
 import { acquireSlot, finishTool, parkSlot, releaseSlot, SlotGranted, startTool, subagentLimit } from "./slots.ts";
 import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
@@ -105,6 +122,10 @@ export const ConclaveSeen = defineDoc<{
   files?: Record<string, string>;
   /** The structured answer of a background run, once the agent has submitted it. */
   result?: JsonValue;
+  /** The last question put to core, or about to be, by the id of its call. */
+  asked?: string;
+  /** Why the run can't go on: a question nobody answered. It ends as failed with this, whatever else it writes. */
+  stopped?: string;
 }>(
   {
     kind: "conclave.seen",
@@ -262,6 +283,7 @@ export const EAGER_LEAD_TOOLS = new Set([
   "workflow_state__set",
   "digest__publish",
   "digest__feedback",
+  ASK_TOOL,
 ]);
 
 const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
@@ -327,6 +349,13 @@ type Deps = {
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
   isBackground?: boolean;
+  /** The run was started by a person who is there to answer, and nothing speaks against it asking. */
+  canAsk?: boolean;
+  /** A run with nobody in the conversation. */
+  nobodyAnswers?: boolean;
+  /** Runs one thing at a time with whatever hands people's messages to the run, so that no message slips in unseen
+   * between looking for one and asking. */
+  inTurn?: <T>(work: () => Promise<T>) => Promise<T>;
   /** Fires when the run is being stopped or handed over, so long model calls of our own don't hold it up. */
   stopping?: AbortSignal;
   /** Counts model use that Pi doesn't see towards the run's usage and its token limit. */
@@ -1575,6 +1604,8 @@ export type ConclaveExtension = {
   toolsFor(role: string, scope?: readonly string[]): ToolRegistration[];
   /** Offered only to the root conversation of a background run. */
   submitResult?: ToolRegistration;
+  /** Offered only to the root conversation of a run that may ask. */
+  ask?: ToolRegistration;
 };
 
 async function checkCoreToolGate(
@@ -1852,6 +1883,122 @@ function submitResultTool(schema: Record<string, unknown>): ToolRegistration {
   });
 }
 
+type AskCheckpoint = {
+  startedAt: string;
+  /** Set once core has the question. */
+  questionId?: string;
+  /** How often in a row core couldn't be reached. */
+  tries?: number;
+};
+
+const WAITING_FOR_ANSWER = "Waiting for an answer";
+
+/**
+ * Puts a question to the people in the room and sleeps until core has settled it. Every step can be repeated: core knows
+ * the question by its call, and only core decides how it ended.
+ */
+function askTool(deps: Deps): ToolRegistration {
+  const inTurn = deps.inTurn ?? ((work) => work());
+  return defineTool<object, JsonValue, AskCheckpoint>({
+    name: ASK_TOOL,
+    description: ASK_DESCRIPTION,
+    parameters: ASK_PARAMETERS as unknown as McpTool["inputSchema"],
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return { output: text("This conversation has no Conclave task."), isError: true };
+      const callId = questionCallId(String(api.taskId), args);
+      const { questionId, tries = 0 } = api.checkpoint ?? {};
+      const startedAt = api.checkpoint?.startedAt ?? new Date(api.now()).toISOString();
+      // Steps are shown to more people than may read the question, so they say nothing of it.
+      const step = {
+        stepId: `${task.rootTaskId || task.taskId}:${String(api.taskId)}`,
+        tool: ASK_FULL_NAME,
+        label: "Ask a question",
+        replaySafe: true,
+        startedAt,
+      };
+      const show = (status: StepStatus, info?: StepLogInfo) => reportStep(deps, task, step, status, info).saved;
+
+      let outcome: QuestionOutcome;
+      try {
+        if (questionId) {
+          outcome = await deps.core.questionOutcome(questionId);
+        } else {
+          const asked = await inTurn(async () => {
+            const before = (await api.snapshot(ConclaveSeen, api.conversationId, context))?.asked;
+            // Not after a restart in the middle of asking: the card may be there already.
+            if (before !== callId) {
+              const queued = (await api.snapshot(InboxDoc, api.conversationId, context))?.items ?? [];
+              // A follow-up is meant for after the answer, so it doesn't hold up a question.
+              if (queued.some((item) => item.mode === "steer")) return undefined;
+              await api.commit(async (tx) => {
+                (await tx.doc(ConclaveSeen, api.conversationId)).asked = callId;
+              }, context);
+            }
+            return deps.core.askQuestion(task.taskId, callId, deps.workflowId, args);
+          });
+          if (!asked) {
+            await show("done", { detail: "Not asked: a message came in first" });
+            return {
+              output: text(
+                "The question was not shown, because someone has just written to you. Read their message first, and ask again only if it leaves the question open.",
+              ),
+            };
+          }
+          outcome = asked;
+        }
+      } catch (err) {
+        if (isPassing(err) && (questionId || tries < MAX_ASK_TRIES)) {
+          await show(questionId ? "waiting" : "running", questionId ? { detail: WAITING_FOR_ANSWER } : {});
+          return {
+            kind: "sleep" as const,
+            until: api.now() + retryDelay(tries),
+            checkpoint: { startedAt, tries: tries + 1, ...(questionId ? { questionId } : {}) },
+          };
+        }
+        await show("failed", { error: "The question was not shown." });
+        if (err instanceof CoreHttpError && !isPassing(err)) {
+          if (err.status === 409 && typeof err.detail === "string") return await handleCore409(deps, task.taskId, err);
+          return { output: text(refusalText(err)), isError: true };
+        }
+        return {
+          output: text("The question could not be shown. Make a sensible assumption and list it in your result."),
+          isError: true,
+        };
+      }
+
+      if (outcome.status === "pending") {
+        await show("waiting", { detail: WAITING_FOR_ANSWER });
+        // A key serves one wait only. Should a question still be open after that, look again from time to time.
+        const first = !questionId;
+        return {
+          kind: "sleep" as const,
+          ...(first ? { signals: [QuestionSettled.key(outcome.question_id)] } : {}),
+          until: first
+            ? Math.max(api.now(), Date.parse(outcome.expires_at)) + SETTLE_MARGIN_MS
+            : api.now() + retryDelay(tries),
+          checkpoint: { startedAt, questionId: outcome.question_id, ...(first ? {} : { tries: tries + 1 }) },
+        };
+      }
+      if (outcome.go_on === false) {
+        const reason = (outcome.note ?? "").trim() || "nobody answered the agent's question";
+        await api.commit(async (tx) => {
+          (await tx.doc(ConclaveSeen, api.conversationId)).stopped = reason;
+        }, context);
+        await show("failed", { error: "Nobody answered." });
+        return {
+          output: text(`${reason}\nThe run ends here. Write nothing more.`),
+          isError: true,
+          control: { terminate: true },
+        };
+      }
+      await show("done", { detail: outcome.status === "answered" ? "Answered" : "Went on without an answer" });
+      return { output: text(JSON.stringify(answerForModel(outcome))) };
+    },
+  });
+}
+
 function artifactTools(deps: Deps): ToolRegistration[] {
   const specs: FeatureTool[] = [
     {
@@ -2116,6 +2263,9 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   all.set(memRead.name, memRead);
   const submitResult = deps.resultSchema ? submitResultTool(deps.resultSchema) : undefined;
   if (submitResult) all.set(submitResult.name, submitResult);
+  // Known to every run, so that a call still waiting ends properly after questions were turned off.
+  const ask = askTool(deps);
+  all.set(ask.name, ask);
 
   const compactionHook = hook(CompactionTask, {
     async beforeCompact(compaction, api, context) {
@@ -2205,9 +2355,11 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
               `- Read the \`<subagent_status>\` of each result. If a file is missing or the turns ran out, don't redo the work: \`continue\` that subagent with what is left${enabledNames.has(COLLECT_TOOL) ? `, or take a file it saved with \`${COLLECT_TOOL}\`` : ""}.`,
             );
           }
+          if (enabledNames.has(ASK_TOOL)) guideLines.push(...ASK_GUIDELINES);
           guideLines.push("</workspace_guidelines>");
           parts.push(guideLines.join("\n"));
         }
+        if (deps.nobodyAnswers && !task.delegateTaskId) parts.push(NOBODY_ANSWERS);
         const sandboxFacts = sandboxGuide(enabledNames);
         if (sandboxFacts) parts.push(sandboxFacts);
         if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
@@ -2274,5 +2426,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
       }),
     ],
   });
-  return { extension, toolsFor, ...(submitResult ? { submitResult } : {}) };
+  const mayAsk =
+    deps.canAsk && !deps.isBackground && !deps.resultSchema && !patternMatchesAny(disabledTools, ASK_FULL_NAME);
+  return { extension, toolsFor, ...(submitResult ? { submitResult } : {}), ...(mayAsk ? { ask } : {}) };
 }

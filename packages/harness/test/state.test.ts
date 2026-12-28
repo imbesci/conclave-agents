@@ -38,8 +38,19 @@ async function keepsTimes(state: MemoryState | PgState) {
   expect(times(await state.listSteps("root"))).toEqual({ a: ["running", T0, undefined] });
 }
 
+/** A message that answered a question is kept for the record, but isn't handed to the run a second time. */
+async function keepsApplied(state: MemoryState | PgState) {
+  const steer = { rootTaskId: "asked", author: "ana", text: "EUR" };
+  await state.addSteer({ ...steer, steerId: "st_answer", applied: true });
+  await state.addSteer({ ...steer, steerId: "st_plain" });
+  expect((await state.pendingSteers("asked")).map((s) => s.steerId)).toEqual(["st_plain"]);
+  expect((await state.listSteers("asked")).map((s) => [s.steerId, s.applied])).toEqual([["st_answer", true], ["st_plain", false]]);
+}
+
 describe("steps in memory", () => {
   it("keep when they first began and ended", () => keepsTimes(new MemoryState()));
+
+  it("keep a message that was an answer without handing it on", () => keepsApplied(new MemoryState()));
 
   it("from before the times were kept have those of when they were first and last heard of", async () => {
     const state = new MemoryState();
@@ -81,6 +92,8 @@ describe.skipIf(!reachable)("steps in Postgres", () => {
   });
 
   it("keep when they first began and ended", () => keepsTimes(state));
+
+  it("keep a message that was an answer without handing it on", () => keepsApplied(state));
 
   it("from before the times were kept have those of when they were first and last heard of", async () => {
     await state.pool.query("delete from task_step");

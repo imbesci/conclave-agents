@@ -8,6 +8,8 @@ export {
   type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
+  type QuestionOutcome,
+  type QuestionWake,
   type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
@@ -69,4 +71,5 @@ export {
 } from "./state.ts";
 export { buildFeatureTools, FEATURE_TOOLS, loadFeatureTools, type AgentToolManifestEntry, type FeatureTool } from "./tools/index.ts";
 export { SlotGranted, SubagentSlots, subagentLimit, type SlotWaiter, type SubagentSlotsDoc } from "./slots.ts";
+export { answerWithMessage, ASK_PARAMETERS, ASK_TOOL, piTaskOf, questionCallId, QuestionSettled } from "./questions.ts";
 export { otelTelemetry } from "./telemetry.ts";

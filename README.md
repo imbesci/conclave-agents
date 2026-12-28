@@ -44,6 +44,19 @@ workflow waits. When the requester decides in the edge, core records it and the 
 workflow, and the next activation delivers the Pi signal. The call wakes, makes the same request, and the server
 sends or refuses.
 
+**Questions wait the same way, with a signal of their own.** A lead can ask the people in its room with one tool,
+`questions.ask`: nine kinds of question behind one `kind` field, checked by core, which tells the model what to correct.
+It is offered only when `POST /v1/runs` said `can_ask` (the edge does for messages written in the web app) and core
+agrees; never to background runs, workflows and subagents, which are told to assume and to list their assumptions. The
+call names its question by its Pi task id and a hash of its arguments, so a rerun after a restart finds the same
+question. It then sleeps until core has settled it, for at most three days, and the time asleep doesn't count towards the
+run's limit. Core keeps every settled question on a list until this service confirms that the workflow has been told. The
+launcher reads that list every 1.5 s, and `POST /v1/questions/{id}/answered` only saves that wait, so an answer given
+while this service was away still arrives. The signal says no more than that the question is settled: the call reads the
+outcome from core. A message sent to a waiting run (`/steer`) is offered to core first; if it settles the question, the
+run gets it as the answer. When nobody answers, the run goes on with the recommended answer, or fails with the question as
+the reason when there was none. An answer approves nothing.
+
 **Delegation never widens.** `delegate(title, task, …)` creates a child Conclave task for a generic `subagent`, a child
 conversation owned by the call, and parks until the child's answer settles. The subagent gets the lead's whole scope, or
 the part of it `allowed_tools` names (core intersects both; naming a tool the lead doesn't have starts nothing and tells

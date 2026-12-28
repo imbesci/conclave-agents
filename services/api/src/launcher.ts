@@ -1,13 +1,21 @@
 /**
  * Starts the runs core has queued for features (review grids, monitors, checks) and for questions asked in Slack or
- * Teams, and wakes runs whose approval was decided there. Core creates each task and enforces the limits; this only turns
- * claimed launches into workflows. Every API replica may run it: claims are locked in core, and Temporal refuses a second
- * workflow for the same task.
+ * Teams, and wakes runs whose approval was decided there or whose question was answered. Core creates each task and
+ * enforces the limits; this only turns claimed launches into workflows. Every API replica may run it: claims are locked in
+ * core, and Temporal refuses a second workflow for the same task.
  */
 import { WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
-import { type CoreClient, isEnabledModel, isValidThinkingLevel, type LaunchSpec, type ParkStore } from "@conclave/harness";
+import {
+  type CoreClient,
+  CoreHttpError,
+  isEnabledModel,
+  isValidThinkingLevel,
+  type LaunchSpec,
+  type ParkStore,
+  piTaskOf,
+} from "@conclave/harness";
 
-import { decide, startTask } from "@conclave/worker";
+import { answered, decide, startTask } from "@conclave/worker";
 
 const IDLE_MS = 1_500;
 const BATCH = 4;
@@ -79,9 +87,29 @@ export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkSt
   return woken;
 }
 
+/**
+ * Tell each run whose question core has settled. Core keeps handing a question out until this confirms it, or the run is
+ * over, so an answer given while this service or Temporal was away still arrives. Hearing it twice does no harm.
+ */
+export async function wakeAnswered(core: CoreClient, temporal: Client): Promise<number> {
+  let woken = 0;
+  for (const w of await core.claimQuestionWakes()) {
+    try {
+      await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId: piTaskOf(w.call_id) });
+      await core.questionWakeDone(w.question_id);
+      woken += 1;
+    } catch (err) {
+      console.warn(`launcher: could not wake the run that asked ${w.question_id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return woken;
+}
+
 /** Keep claiming until stopped. Errors (core restarting, Temporal away) wait and try again. */
 export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore): () => void {
   let stopped = false;
+  /** The core before this one has no questions; there is no need to say so every other second. */
+  let noQuestions = false;
   void (async () => {
     while (!stopped) {
       let started = 0;
@@ -94,6 +122,16 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
         await wakeOnce(core, temporal, parks);
       } catch (err) {
         console.warn("launcher: could not claim decided approvals:", err instanceof Error ? err.message : err);
+      }
+      try {
+        await wakeAnswered(core, temporal);
+        noQuestions = false;
+      } catch (err) {
+        const missing = err instanceof CoreHttpError && err.status === 404;
+        if (!missing || !noQuestions) {
+          console.warn("launcher: could not claim answered questions:", err instanceof Error ? err.message : err);
+        }
+        noQuestions = missing;
       }
       if (started < BATCH) await new Promise((r) => setTimeout(r, IDLE_MS));
     }

@@ -5,6 +5,7 @@
  *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity)
  *   POST /v1/runs/{taskId}/steer             steer a running or sleeping task
  *   POST /v1/approvals/{approvalId}/decided  route a decision (already recorded in core) to the waiting call
+ *   POST /v1/questions/{questionId}/answered wake the run that asked, once core has the answer
  *
  * The decision's status is read from core, never taken from the caller, so this endpoint can only wake a call, not
  * approve one.
@@ -21,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { type Client, ScheduleNotFoundError } from "@temporalio/client";
 import { agent, chatRun, MODES } from "@conclave/agent-defs";
 import {
+  answerWithMessage,
   CoreClient,
   CoreHttpError,
   isEnabledModel,
@@ -52,7 +54,7 @@ import {
   triggerPlaybookSchedule,
 } from "@conclave/worker";
 
-import { routeDecision, runLauncher } from "./launcher.ts";
+import { routeDecision, runLauncher, wakeAnswered } from "./launcher.ts";
 
 type Deps = {
   core: CoreClient;
@@ -259,6 +261,7 @@ export function createApi(deps: Deps) {
             : undefined,
           b.check_answer === true,
           sourceTaintLabelIds,
+          b.can_ask === true,
         );
         let workflowId: string;
         const promptText = String(b.prompt ?? "");
@@ -345,6 +348,11 @@ export function createApi(deps: Deps) {
           return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
         }
         const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        // Written to a run that waits for an answer, this is the answer. If core can't say, the run asks it again.
+        const { closed, taken } =
+          currentTask?.can_ask === undefined
+            ? { closed: false, taken: false }
+            : await answerWithMessage(deps.core, taskId, author, text).catch(() => ({ closed: false, taken: false }));
         const record = deps.steers
           ? await deps.steers.addSteer({
               steerId,
@@ -352,8 +360,9 @@ export function createApi(deps: Deps) {
               author,
               text,
               mode,
+              applied: taken,
             })
-          : { steerId, rootTaskId: taskId, author, text, mode, applied: false };
+          : { steerId, rootTaskId: taskId, author, text, mode, applied: taken };
         void deps.core
           .pushStream(taskId, {
             kind: "steer",
@@ -361,13 +370,12 @@ export function createApi(deps: Deps) {
             author: record.author,
             text: record.text,
             mode,
-            applied: false,
+            applied: taken,
           })
           .catch(() => undefined);
-        await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(
-          () => undefined,
-        );
-        return send(res, 202, { steered: true, steer: record });
+        if (!taken) await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(() => undefined);
+        if (closed) await wakeAnswered(deps.core, deps.temporal).catch(() => undefined);
+        return send(res, 202, { steered: true, steer: record, ...(closed ? { answered_question: true } : {}) });
       }
       if (
         req.method === "POST" &&
@@ -383,6 +391,11 @@ export function createApi(deps: Deps) {
             detail: "nothing is waiting on this approval",
           });
         return send(res, 202, { routed: true, workflow_id: told[0] });
+      }
+      if (req.method === "POST" && parts[1] === "questions" && parts[3] === "answered" && parts.length === 4) {
+        // Only saves the wait for the launcher's next round: whom to wake and why comes from core.
+        await wakeAnswered(deps.core, deps.temporal);
+        return send(res, 202, { routed: true });
       }
       if (
         req.method === "POST" &&

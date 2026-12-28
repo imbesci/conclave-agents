@@ -108,6 +108,9 @@ export type TaskSteer = {
   createdAt?: string;
 };
 
+/** `applied` for a message that reached the run another way and is only kept for the record. */
+export type NewSteer = Omit<TaskSteer, "applied" | "createdAt"> & { applied?: boolean };
+
 export class LeaseHeld extends Error {}
 export class LeaseLost extends Error {}
 
@@ -135,7 +138,7 @@ export interface StepStore {
 }
 
 export interface SteerStore {
-  addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer>;
+  addSteer(steer: NewSteer): Promise<TaskSteer>;
   pendingSteers(rootTaskId: string): Promise<TaskSteer[]>;
   markSteerApplied(steerId: string): Promise<void>;
   listSteers(rootTaskId: string): Promise<TaskSteer[]>;
@@ -349,16 +352,16 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }));
   }
 
-  async addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer> {
+  async addSteer(steer: NewSteer): Promise<TaskSteer> {
     const mode = steer.mode === "follow_up" ? "follow_up" : "steer";
     const { rows } = await this.pool.query(
-      "insert into task_steer (steer_id, root_task_id, author, text, mode) values ($1, $2, $3, $4, $5) returning created_at",
-      [steer.steerId, steer.rootTaskId, steer.author, steer.text, mode],
+      "insert into task_steer (steer_id, root_task_id, author, text, mode, applied) values ($1, $2, $3, $4, $5, $6) returning created_at",
+      [steer.steerId, steer.rootTaskId, steer.author, steer.text, mode, steer.applied === true],
     );
     return {
       ...steer,
       mode,
-      applied: false,
+      applied: steer.applied === true,
       createdAt: rows[0].created_at instanceof Date ? rows[0].created_at.toISOString() : String(rows[0].created_at),
     };
   }
@@ -479,11 +482,11 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
       }));
   }
 
-  async addSteer(steer: Omit<TaskSteer, "applied" | "createdAt">): Promise<TaskSteer> {
+  async addSteer(steer: NewSteer): Promise<TaskSteer> {
     const full: TaskSteer = {
       ...steer,
       mode: steer.mode === "follow_up" ? "follow_up" : "steer",
-      applied: false,
+      applied: steer.applied === true,
       createdAt: new Date().toISOString(),
     };
     this.steers.set(steer.steerId, full);

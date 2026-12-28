@@ -307,6 +307,48 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     api.close();
   }, 120_000);
 
+  it("sleeps on a question holding no worker, and goes on once its answer is claimed or a message closes it", async () => {
+    const question = (n: number) =>
+      fauxAssistantMessage([fauxToolCall("questions__ask", { kind: "yes_no", question: `Q${n}?`, why: "It matters." })], {
+        stopReason: "toolUse",
+      });
+    models.faux!.setResponses([question(1), question(2), fauxAssistantMessage([fauxText("Went on twice.")])]);
+    const api = createApi({
+      core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+      temporal: client,
+      parks: memory,
+      steps: memory,
+      steers: memory,
+      checkCaller: async () => true,
+    });
+    await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
+    const post = (path: string, body: object = {}) =>
+      fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    const started = await post("/v1/runs", { space_id: "room", requested_by: "ana", prompt: "Write it", can_ask: true });
+    const { task_id: id, workflow_id: workflowId } = (await started.json()) as { task_id: string; workflow_id: string };
+    const open = async (n: number) => {
+      for (let i = 0; i < 100; i++) {
+        if (core.questions.length === n && (await state(client, id)).pendingQuestions === 1) return core.questions[n - 1]!;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      throw new Error(`question ${n} never waited`);
+    };
+    core.settle(await open(1), "answered", { answered_by: "Ben", answer: "Yes" });
+    const at = Date.now();
+    expect((await post("/v1/questions/qst_1/answered")).status).toBe(202);
+    await open(2);
+    expect(Date.now() - at).toBeLessThan(5_000);
+
+    const written = await post(`/v1/runs/${id}/steer`, { author: "ana", text: "No, and add a chart" });
+    expect(await written.json()).toMatchObject({ answered_question: true, steer: { applied: true } });
+    expect(await client.workflow.getHandle(workflowId).result()).toMatchObject({ phase: "done", activations: 3 });
+    expect(core.questionWakes).toEqual([]);
+    expect(core.delivered.at(-1)).toMatchObject({ task: id, body: { text: "Went on twice." } });
+    api.close();
+  }, 60_000);
+
   it("syncs a playbook into a real Temporal Schedule and fires scheduledPlaybookTask on trigger", async () => {
     const pb = {
       playbook_id: "pbk_morning_1",

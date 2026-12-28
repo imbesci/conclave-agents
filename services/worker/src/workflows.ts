@@ -4,6 +4,8 @@
  *
  * - A `cancelTask` signal cancels the running `activate` activity immediately via a Temporal CancellationScope, so
  *   stopping an active run aborts the harness in seconds and never delivers its output.
+ * - An `approvalDecided` or `questionAnswered` signal wakes a workflow whose agent waits for a person. The time it sleeps
+ *   doesn't count towards the run's limit.
  * - A `steerTask` signal wakes a sleeping workflow (and is also drained live during an active run).
  * - All workflow payloads are encrypted at rest/in transit by the Temporal PayloadCodec.
  */
@@ -54,6 +56,8 @@ export type ScheduledPlaybookInput = {
   input?: string;
 };
 export type Decision = { approvalId: string; piTaskId: string; status: string };
+/** A question of this run that core has settled. How it ended, the waiting call reads from core. */
+export type Answered = { questionId: string; piTaskId: string };
 export type Steer = {
   steerId: string;
   author: string;
@@ -64,12 +68,15 @@ export type TaskState = {
   phase: "running" | "asleep" | "delivering" | "done" | "failed" | "cancelled";
   activations: number;
   pendingApprovals: number;
+  /** Questions to the people in the room that are still open. */
+  pendingQuestions?: number;
   wakeAt?: number;
   outcome?: string;
   steers: Steer[];
 };
 
 export const approvalDecided = defineSignal<[Decision]>("approvalDecided");
+export const questionAnswered = defineSignal<[Answered]>("questionAnswered");
 export const steerTask = defineSignal<[Steer]>("steerTask");
 export const cancelTask = defineSignal("cancelTask");
 export const taskState = defineQuery<TaskState>("taskState");
@@ -194,6 +201,7 @@ async function conclude(rootTaskId: string, outcome: RunOutcome): Promise<RunOut
 
 async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   const decisions: Decision[] = [];
+  const answers: Answered[] = [];
   const pendingSteers: Steer[] = [];
   let cancel = false;
   let activeScope: CancellationScope | undefined;
@@ -207,6 +215,9 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
 
   setHandler(approvalDecided, (d) => {
     decisions.push(d);
+  });
+  setHandler(questionAnswered, (a) => {
+    answers.push(a);
   });
   setHandler(steerTask, (s) => {
     pendingSteers.push(s);
@@ -250,6 +261,7 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
           prompt: input.prompt,
           workflowId: workflowInfo().workflowId,
           decisions: decisions.splice(0),
+          ...(answers.length ? { answers: answers.splice(0) } : {}),
           steers: pendingSteers.splice(0),
           cancel,
           budgetMs:
@@ -285,13 +297,14 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
     if (outcome.kind === "asleep") {
       state.phase = "asleep";
       state.pendingApprovals = outcome.pendingApprovals;
+      state.pendingQuestions = outcome.pendingQuestions ?? 0;
       state.wakeAt = outcome.wakeAt;
       const timeout = outcome.wakeAt
         ? Math.max(0, outcome.wakeAt - Date.now())
         : MAX_SLEEP_MS;
       try {
         await condition(
-          () => decisions.length > 0 || pendingSteers.length > 0 || cancel,
+          () => decisions.length > 0 || answers.length > 0 || pendingSteers.length > 0 || cancel,
           timeout,
         );
       } catch (err) {

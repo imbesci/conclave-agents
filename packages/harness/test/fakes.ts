@@ -34,6 +34,19 @@ type Task = {
   workflow_write_policy?: string | null;
   workflow_output_mode?: string | null;
   auto_title?: boolean;
+  can_ask?: boolean;
+};
+
+export type FakeQuestion = {
+  question_id: string;
+  task_id: string;
+  call_id: string;
+  workflow_id: string;
+  question: Record<string, unknown>;
+  status: string;
+  /** What core says besides the status once it is settled. */
+  settled: Record<string, unknown>;
+  expires_at: string;
 };
 
 async function body(req: IncomingMessage): Promise<any> {
@@ -83,6 +96,11 @@ export class FakeCore {
   roomFilesAsked: string[] = [];
   deliveredMeta: { task: string; author?: string; usage?: Record<string, unknown> }[] = [];
   approvals = new Map<string, string>();
+  questions: FakeQuestion[] = [];
+  questionWakes: FakeQuestion[] = [];
+  questionsAsked = 0;
+  /** People who may not read the questions. */
+  shutOut = new Set<string>();
   roomFiles: {
     artifact_id: string;
     name: string;
@@ -263,6 +281,61 @@ export class FakeCore {
     return t;
   }
 
+  /** Settle a question as core would, and queue the wake of its run. */
+  settle(q: FakeQuestion, status: string, settled: Record<string, unknown> = {}) {
+    q.status = status;
+    q.settled = { question: q.question.question, go_on: true, note: "Go on.", ...settled };
+    this.questionWakes.push(q);
+  }
+
+  private outcome(q: FakeQuestion) {
+    return { question_id: q.question_id, status: q.status, expires_at: q.expires_at, ...q.settled };
+  }
+
+  private async questionRoute(req: IncomingMessage, res: ServerResponse, parts: string[]): Promise<boolean> {
+    const reply = (status: number, data: unknown) => (send(res, status, data), true);
+    if (parts[1] === "tasks" && parts[3] === "questions") {
+      const b = await body(req);
+      this.questionsAsked++;
+      let q = this.questions.find((x) => x.task_id === parts[2] && x.call_id === b.call_id);
+      if (!q) {
+        const mine = this.questions.filter((x) => x.task_id === parts[2]);
+        if (mine.length >= 3) return reply(409, { detail: { error: "question_limit", reason: "You have asked 3 times in this run." } });
+        if (!b.question.why) {
+          return reply(422, { detail: { error: "invalid_question", reason: "Correct it and ask again.", problems: ["why is missing"] } });
+        }
+        q = {
+          question_id: `qst_${this.questions.length + 1}`,
+          task_id: parts[2]!,
+          call_id: b.call_id,
+          workflow_id: b.workflow_id,
+          question: b.question,
+          status: "pending",
+          settled: {},
+          expires_at: new Date(Date.now() + 3 * 24 * 3600_000).toISOString(),
+        };
+        this.questions.push(q);
+      }
+      return reply(200, this.outcome(q));
+    }
+    if (parts[1] === "tasks" && parts[3] === "question-message") {
+      const b = await body(req);
+      const q = this.questions.find((x) => x.task_id === parts[2] && x.status === "pending");
+      if (!q || this.shutOut.has(b.author)) return reply(200, { closed: false });
+      this.settle(q, "answered", { answered_by: b.author, answer: b.text });
+      return reply(200, { closed: true, question_id: q.question_id });
+    }
+    if (parts[1] === "questions" && parts[3] === "outcome") {
+      return reply(200, this.outcome(this.questions.find((x) => x.question_id === parts[2])!));
+    }
+    if (parts[1] === "question-wakes" && parts[2] === "claim") return reply(200, this.questionWakes);
+    if (parts[1] === "question-wakes" && parts[3] === "done") {
+      this.questionWakes = this.questionWakes.filter((q) => q.question_id !== parts[2]);
+      return reply(200, { ok: true });
+    }
+    return false;
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url!, "http://x");
     const parts = url.pathname.split("/").filter(Boolean);
@@ -271,6 +344,7 @@ export class FakeCore {
       await body(req);
       return send(res, broken.status, { detail: broken.detail ?? "broken for a test" });
     }
+    if (await this.questionRoute(req, res, parts)) return;
     if (req.method === "POST" && url.pathname === "/v1/task-tokens") {
       const { task_id, tool, approval_id } = await body(req);
       const t = this.tasks.get(task_id);
@@ -408,6 +482,7 @@ export class FakeCore {
           status: "running",
           purpose: "chat",
           auto_title: autoTitle,
+          can_ask: b.can_ask === true,
         };
         this.tasks.set(id, t);
         return send(res, 200, t);

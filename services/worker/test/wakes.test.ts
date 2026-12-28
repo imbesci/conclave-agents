@@ -1,9 +1,10 @@
-/** Approvals decided in Slack or Teams: core queues a wake, and the run that was waiting hears about it once. */
+/** Approvals decided in Slack or Teams, and answered questions: core queues a wake, and the run that was waiting hears
+ * about it once. */
 import type { Client } from "@temporalio/client";
 import { describe, expect, it } from "vitest";
 import { type CoreClient, MemoryState } from "@conclave/harness";
 
-import { wakeOnce } from "../../api/src/launcher.ts";
+import { wakeAnswered, wakeOnce } from "../../api/src/launcher.ts";
 
 function world(status: Record<string, string>) {
   const queue = Object.keys(status);
@@ -12,6 +13,12 @@ function world(status: Record<string, string>) {
   const core = {
     claimApprovalWakes: async () => [...queue],
     approvalWakeDone: async (id: string) => {
+      done.push(id);
+      queue.splice(queue.indexOf(id), 1);
+    },
+    claimQuestionWakes: async () =>
+      queue.map((id) => ({ question_id: id, task_id: "t_1", call_id: "17:abc", workflow_id: "wf_9" })),
+    questionWakeDone: async (id: string) => {
       done.push(id);
       queue.splice(queue.indexOf(id), 1);
     },
@@ -48,5 +55,16 @@ describe("wakes", () => {
     await parks.record("apr_2", "wf_2", "pi_2");
     expect(await wakeOnce(w.core, w.temporal, parks)).toBe(1);
     expect(w.done).toEqual(["apr_1", "apr_2"]);
+  });
+
+  it("tells the run whose question was answered once Temporal is back, by the call that asked", async () => {
+    const w = world({ qst_1: "" });
+    w.setAway(true);
+    expect(await wakeAnswered(w.core, w.temporal)).toBe(0);
+    expect(w.done).toEqual([]);
+    w.setAway(false);
+    expect(await wakeAnswered(w.core, w.temporal)).toBe(1);
+    expect(w.signals).toEqual([["wf_9", { questionId: "qst_1", piTaskId: "17" }]]);
+    expect(w.done).toEqual(["qst_1"]);
   });
 });

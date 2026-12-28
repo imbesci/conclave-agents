@@ -41,6 +41,7 @@ import {
   forRun,
 } from "./extension.ts";
 import { DEFAULT_THINKING_LEVEL, type PoolModel } from "./delegation.ts";
+import { answerWithMessage, isPassing, QuestionSettled } from "./questions.ts";
 import { settleSlots, SubagentSlots, subagentLimit } from "./slots.ts";
 import { loadFeatureTools } from "./tools/index.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
@@ -102,6 +103,8 @@ export type RunInput = {
   /** What the person asked the agent to focus on; adds instructions to the root agent only. */
   mode?: string;
   decisions?: { approvalId: string; piTaskId: string; status: string }[];
+  /** Questions core has settled, by the call that asked them. */
+  answers?: { questionId: string; piTaskId: string }[];
   steers?: {
     steerId: string;
     author: string;
@@ -123,7 +126,7 @@ export type RunOutcome =
     }
   | { kind: "failed"; reason: string; usage?: TaskUsageSummary }
   | { kind: "cancelled"; usage?: TaskUsageSummary }
-  | { kind: "asleep"; wakeAt?: number; pendingApprovals: number };
+  | { kind: "asleep"; wakeAt?: number; pendingApprovals: number; pendingQuestions?: number };
 
 export type RunDeps = {
   core: CoreClient;
@@ -1024,6 +1027,13 @@ export async function runHarness(
   };
   const featureTools = await loadFeatureTools(deps.core);
   let recordUsage: (key: string, usage: Usage) => Promise<void> = async () => {};
+  let turn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const mine = turn.then(work);
+    turn = mine.catch(() => undefined);
+    return mine;
+  };
+  const mayAsk = task.can_ask === true && def.role === "lead" && !task.parent_task_id && !isBackground && !isWorkflow;
   const eagerDiagramTools =
     !isBackground &&
     /\brender_mode=diagram\b|<current_diagram_scene>|\bdiagrams__update\b/.test(
@@ -1063,6 +1073,9 @@ export async function runHarness(
     unavailableServers,
     resultSchema,
     isBackground,
+    canAsk: mayAsk,
+    nobodyAnswers: isBackground || isWorkflow,
+    inTurn,
     stopping: stopping.signal,
     recordUsage: (key, usage) => recordUsage(key, usage),
     maxConcurrentSubagents: maxSubagents,
@@ -1177,6 +1190,12 @@ export async function runHarness(
         context,
       );
     }
+    for (const a of input.answers ?? []) {
+      const piTaskId = Number(a.piTaskId);
+      if (!Number.isSafeInteger(piTaskId)) continue;
+      // Told twice, or to a call that has ended, this changes nothing.
+      await harness.signal(piTaskId as TaskId, QuestionSettled, a.questionId, { settled: true }, context);
+    }
     const rootModel = precheckedRootModel;
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
     const rootInstructions = [
@@ -1198,6 +1217,7 @@ export async function runHarness(
           ...roleTools,
           ...(hasDeferred ? [createToolSearchTool()] : []),
           ...(conclave.submitResult ? [conclave.submitResult] : []),
+          ...(conclave.ask ? [conclave.ask] : []),
         ],
         ...(rootInstructions ? { instructions: rootInstructions } : {}),
         maxTurns: def.maxTurns,
@@ -1365,17 +1385,30 @@ export async function runHarness(
     );
 
     // Apply steers / follow-ups passed in on activation plus any newly queued messages persisted while running.
-    const applySteer = async (s: {
-      steerId: string;
-      author: string;
-      text: string;
-      mode?: "steer" | "follow_up";
-    }) => {
+    type SteerIn = NonNullable<RunInput["steers"]>[number];
+    /** Whether an open question took the message as its answer. The API asks first; this is for one that came just before
+     * the question did, or while core was away. */
+    const answersQuestion = async (s: SteerIn): Promise<boolean> => {
+      if (task.can_ask === undefined || isBackground || isWorkflow) return false;
+      for (let n = 1; ; n++) {
+        try {
+          return (await answerWithMessage(deps.core, task.task_id, s.author, s.text)).taken;
+        } catch (err) {
+          if (!isPassing(err) || n === 3) return false;
+          await new Promise((r) => setTimeout(r, 400 * n));
+        }
+      }
+    };
+    const applied = new Set<string>();
+    const applySteer = (s: SteerIn) => inTurn(() => applySteerNow(s));
+    const applySteerNow = async (s: SteerIn) => {
+      // Polled again while this one was waiting its turn.
+      if (applied.has(s.steerId)) return;
       const mode: "steer" | "follow_up" =
         s.mode === "follow_up" ? "follow_up" : "steer";
       const prefix = mode === "follow_up" ? "Follow-up" : "Steer";
       try {
-        await root.submit(
+        if (!(await answersQuestion(s))) await root.submit(
           {
             type: "input",
             content: `[${prefix} from ${s.author}]: ${s.text}`,
@@ -1384,6 +1417,7 @@ export async function runHarness(
           },
           context,
         );
+        applied.add(s.steerId);
         await deps.steers?.markSteerApplied(s.steerId);
         enqueueStream({
           kind: "steer",
@@ -1565,6 +1599,14 @@ export async function runHarness(
         context,
       );
       const seen = await harness.snapshot(ConclaveSeen, root.id, context);
+      if (seen?.stopped) {
+        const reason = seen.stopped.replace(/\.$/, "");
+        return {
+          kind: "failed",
+          reason: reason.charAt(0).toLowerCase() + reason.slice(1),
+          usage: await captureUsage(false),
+        };
+      }
       const finalText = answerText(entry?.model?.[0]);
       if (finalText && finalText !== lastSentText) {
         const isAppend = finalText.startsWith(lastSentText);
@@ -1622,10 +1664,10 @@ export async function runHarness(
       }
       const inspected = await harness.inspect(context);
       // Only calls waiting for a person: a lead asleep on its subagent, or a subagent in line for a slot, isn't one.
-      const parks = inspected.tasks.filter(
-        ({ record: { state } }) =>
-          state.status === "sleeping" && state.signals?.some((s) => s.signal === ApprovalDecided.name),
-      ).length;
+      const waitingOn = (signal: string) =>
+        inspected.tasks.filter(
+          ({ record: { state } }) => state.status === "sleeping" && state.signals?.some((s) => s.signal === signal),
+        ).length;
       // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
       clearTimeout(streamFlushTimer);
       enqueueStream({ kind: "clear" });
@@ -1633,7 +1675,8 @@ export async function runHarness(
       return {
         kind: "asleep",
         wakeAt: harness.wake().at,
-        pendingApprovals: parks,
+        pendingApprovals: waitingOn(ApprovalDecided.name),
+        pendingQuestions: waitingOn(QuestionSettled.name),
       };
     }
     const { reason = settled.status, detail } = settled as { reason?: string; detail?: unknown };

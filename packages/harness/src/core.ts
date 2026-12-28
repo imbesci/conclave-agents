@@ -100,7 +100,24 @@ export type TaskRecord = {
   workflow_write_policy?: string | null;
   workflow_output_mode?: string | null;
   auto_title?: boolean;
+  /** Whether this run may ask the people in its room right now. */
+  can_ask?: boolean;
 };
+
+/** How a question to the room stands. `go_on` is false when the run can't go on without the answer it didn't get. */
+export type QuestionOutcome = {
+  question_id: string;
+  status: "pending" | "answered" | "expired" | "withdrawn" | "cancelled";
+  expires_at: string;
+  question?: string;
+  go_on?: boolean;
+  answered_by?: string;
+  answer?: string | null;
+  note?: string;
+};
+
+/** A settled question whose run still has to hear about it. */
+export type QuestionWake = { question_id: string; task_id: string; call_id: string; workflow_id: string };
 
 /** A background run core has queued for a feature, with its task already created. */
 export type LaunchSpec = {
@@ -282,6 +299,7 @@ export class CoreClient {
     sourceArtifactIds?: string[],
     checkAnswer?: boolean,
     sourceTaintLabelIds?: number[],
+    canAsk?: boolean,
   ): Promise<TaskRecord> {
     const body: Record<string, unknown> = {
       space_id: spaceId,
@@ -295,6 +313,7 @@ export class CoreClient {
     if (sourceTaintLabelIds && sourceTaintLabelIds.length)
       body.source_taint_label_ids = sourceTaintLabelIds;
     if (checkAnswer) body.check_answer = true;
+    if (canAsk) body.can_ask = true;
     return this.ok("POST", "/v1/tasks", body);
   }
 
@@ -588,6 +607,28 @@ export class CoreClient {
 
   approvalWakeDone(approvalId: string): Promise<unknown> {
     return this.ok("POST", `/v1/approval-wakes/${approvalId}/done`, {});
+  }
+
+  /** Puts a question to the room. The same call again gives back the same question. */
+  askQuestion(taskId: string, callId: string, workflowId: string, question: unknown): Promise<QuestionOutcome> {
+    return this.ok("POST", `/v1/tasks/${taskId}/questions`, { call_id: callId, workflow_id: workflowId, question });
+  }
+
+  questionOutcome(questionId: string): Promise<QuestionOutcome> {
+    return this.ok("GET", `/v1/questions/${questionId}/outcome`);
+  }
+
+  /** Someone wrote to the run. If it waits for an answer and they may see the question, this is the answer. */
+  questionMessage(taskId: string, author: string, text: string): Promise<{ closed: boolean; question_id?: string }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/question-message`, { author, text });
+  }
+
+  claimQuestionWakes(): Promise<QuestionWake[]> {
+    return this.ok("POST", "/v1/question-wakes/claim", {});
+  }
+
+  questionWakeDone(questionId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/question-wakes/${questionId}/done`, {});
   }
 
   setStatus(
