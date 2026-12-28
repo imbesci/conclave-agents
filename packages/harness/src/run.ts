@@ -29,8 +29,10 @@ import {
   MintDenied,
   type CoreClient,
   type RuntimeConnectorConfig,
+  type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
+import { calculatorRules, calculatorsSummary, houseCorrection } from "./house-calculators.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -639,6 +641,17 @@ export async function runHarness(
     (!isBackground || inScope("scenarios.list") || inScope("scenarios.run")) &&
     (inScope("scenarios.list") || inScope("scenarios.run"));
   const wantHistory = !isBackground;
+  let calculatorsFailed = false;
+  // Without the list a run doesn't know what it must use, so one hiccup is not enough to go on without it.
+  const loadCalculators = async (): Promise<TaskCalculatorCatalogItem[]> => {
+    try {
+      return await deps.core.listTaskCalculators(task.task_id);
+    } catch (err) {
+      if (err instanceof CoreHttpError && err.status < 500) throw err;
+      await new Promise((r) => setTimeout(r, 400));
+      return deps.core.listTaskCalculators(task.task_id);
+    }
+  };
 
   const [roomFiles, pinnedMemRes, taskSkills, taskCalculators, historyRes] = await Promise.all([
     (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
@@ -650,9 +663,10 @@ export async function runHarness(
     (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(
       handleInitErr("skills", []),
     ) ?? Promise.resolve([]),
-    (wantCalculators ? deps.core.listTaskCalculators?.(task.task_id) : undefined)?.catch(
-      handleInitErr("calculators", []),
-    ) ?? Promise.resolve([]),
+    (wantCalculators ? loadCalculators() : undefined)?.catch((err) => {
+      calculatorsFailed = !(err instanceof CoreHttpError && (err.status === 404 || err.status === 409));
+      return handleInitErr<TaskCalculatorCatalogItem[]>("calculators", [])(err);
+    }) ?? Promise.resolve([]),
     // Room history is context for a conversation; for a background run it would only add labels and cost.
     (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
       handleInitErr("history", { turns: [], truncated: false, earlier_messages_hidden: false }),
@@ -724,31 +738,8 @@ export async function runHarness(
       ].join("\n")
     : undefined;
 
-  // M9: Reserve dedicated slots for room calculators (up to 10) + library calculators (up to 20, total 30).
-  const chosenCalculators = (() => {
-    const room = taskCalculators.filter((c) => c.source === "room").slice(0, 10);
-    const lib = taskCalculators
-      .filter((c) => c.source !== "room")
-      .slice(0, Math.max(0, 30 - room.length));
-    return [...lib, ...room];
-  })();
-
-  const calculatorsSummary = chosenCalculators.length
-    ? [
-        "<available_calculators>",
-        "Discoverable house-methodology & room calculators (prefer calling scenarios__run with slug/scenario_id over ad-hoc calculations when one matches; call scenarios__list for full input schemas):",
-        ...chosenCalculators.map((c) => {
-          const title = oneLine(c.title, 90);
-          const tag = oneLine(c.scope_label || c.scope, 40);
-          const hint = oneLine(c.when_to_use || c.description, 140);
-          if (c.source === "library" && c.slug) {
-            return `- slug=${oneLine(c.slug, 48)} [${tag}, v${c.version}] ${title}${hint ? ` — ${hint}` : ""}`;
-          }
-          return `- scenario_id=${oneLine(c.scenario_id, 64)} [${tag}, v${c.version}] ${title}${hint ? ` — ${hint}` : ""}`;
-        }),
-        "</available_calculators>",
-      ].join("\n")
-    : undefined;
+  const calculatorsText = calculatorsSummary(taskCalculators, oneLine);
+  const calculatorRulesText = calculatorRules(taskCalculators, oneLine, calculatorsFailed);
 
   // HIGH-3 & Pass2-LOW-2: Strip control/zero-width/bidi/tag characters, serialize each turn as a
   // single-line JSON record, and escape `<`/`>` as reversible JSON unicode escapes (`\u003c`/`\u003e`)
@@ -1089,8 +1080,9 @@ export async function runHarness(
     roomFilesSummary,
     pinnedMemoriesSummary,
     skillsSummary,
-    calculatorsSummary,
-    hasDiscoverableCalculators: taskCalculators.length > 0,
+    calculatorsSummary: calculatorsText,
+    calculatorRules: calculatorRulesText,
+    hasDiscoverableCalculators: taskCalculators.length > 0 || calculatorsFailed,
     eagerDiagramTools,
     conversationHistorySummary,
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
@@ -1406,6 +1398,25 @@ export async function runHarness(
       context,
     );
 
+    const sendBack = async (draft: string): Promise<typeof submission | undefined> => {
+      const requestId = `conclave:${task.task_id}:house-calculator`;
+      const sent = await root.commit((tx) => tx.submissionByRequest(root.id, requestId), context).catch(() => undefined);
+      let content = "";
+      if (!sent) {
+        const missing = await deps.core.checkHouseFigures(task.task_id, draft).catch((err) => {
+          console.warn("conclave-harness: could not check the answer's required figures:", err);
+          return [];
+        });
+        if (!missing.length) return undefined;
+        content = houseCorrection(missing, oneLine);
+      }
+      // The same request id gives back the one that was sent before a restart.
+      return root.submit({ type: "input", content, requestId }, context).catch((err) => {
+        console.warn("conclave-harness: could not send the answer back:", err);
+        return undefined;
+      });
+    };
+
     // Apply steers / follow-ups passed in on activation plus any newly queued messages persisted while running.
     type SteerIn = NonNullable<RunInput["steers"]>[number];
     /** Whether an open question took the message as its answer. The API asks first; this is for one that came just before
@@ -1567,7 +1578,7 @@ export async function runHarness(
     await freeSlots();
     harness.resume();
 
-    const settled = await new Promise<
+    const waitFor = (sent: typeof submission) => new Promise<
       Awaited<ReturnType<typeof submission.wait>> | undefined
     >((resolve, reject) => {
       // Never abort the conversation here: an abort is written to its history and would end the run for good.
@@ -1578,7 +1589,7 @@ export async function runHarness(
       };
       deps.interrupted?.addEventListener("abort", onInterrupt, { once: true });
       if (deps.interrupted?.aborted) onInterrupt();
-      submission.wait(context).then(resolve, reject);
+      sent.wait(context).then(resolve, reject);
       quiet = () => {
         clearTimeout(quietTimer);
         quietTimer = setTimeout(() => {
@@ -1591,6 +1602,35 @@ export async function runHarness(
       };
       if (!harness.wake().active) quiet();
     });
+    let settled = await waitFor(submission);
+
+    // An answer that states a required figure without its house calculator goes back once. Whatever comes of that, there
+    // is an answer: when the second try fails or runs out of budget, the first one goes out and core labels the figure.
+    let keptFirst = false;
+    const stoppedEarly = () => abortedBySignal || deps.signal?.aborted || abortedByBudget || abortedByTokenBudget;
+    if (
+      settled?.status === "done" && settled.type === "input" && !resultSchema && !task.parent_task_id && !stoppedEarly() &&
+      (calculatorsFailed || taskCalculators.some((c) => c.required_for?.length))
+    ) {
+      const first = settled;
+      const correction = await sendBack(answerText(
+        (await root.commit((tx) => tx.entry(AssistantEntry, first.answer), context))?.model?.[0],
+      ));
+      if (correction) {
+        const second = await waitFor(correction);
+        const better =
+          second?.status === "done" && second.type === "input" && !stoppedEarly() &&
+          !(await harness.snapshot(ConclaveSeen, root.id, context))?.stopped &&
+          answerText((await root.commit((tx) => tx.entry(AssistantEntry, second.answer), context))?.model?.[0]).trim();
+        // Asleep on an approval, say: the next activation picks it up here.
+        if (better || (!second && !stoppedEarly())) settled = second;
+        else if (!abortedBySignal && !deps.signal?.aborted) {
+          keptFirst = true;
+          abortedByBudget = false;
+          abortedByTokenBudget = false;
+        }
+      }
+    }
 
     runSettled = true;
     detachCommitObserver?.();
@@ -1621,7 +1661,7 @@ export async function runHarness(
         context,
       );
       const seen = await harness.snapshot(ConclaveSeen, root.id, context);
-      if (seen?.stopped) {
+      if (seen?.stopped && !keptFirst) {
         const reason = seen.stopped.replace(/\.$/, "");
         return {
           kind: "failed",

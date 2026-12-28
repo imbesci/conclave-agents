@@ -380,6 +380,8 @@ type Deps = {
   pinnedMemoriesSummary?: string;
   skillsSummary?: string;
   calculatorsSummary?: string;
+  /** The firm's rules for calculators, in our own words: trusted, unlike the summary. */
+  calculatorRules?: string;
   hasDiscoverableCalculators?: boolean;
   /** When true (e.g. revising an Excalidraw diagram), expose diagrams__* tools eagerly on Turn 1 to avoid tool_search cache busts. */
   eagerDiagramTools?: boolean;
@@ -2539,6 +2541,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         const canUseSkills = enabledNames.has("skills__load");
         const canUseCalculators =
           enabledNames.has("scenarios__list") || enabledNames.has("scenarios__run");
+        if (enabledNames.has("scenarios__run") && deps.calculatorRules) parts.push(deps.calculatorRules);
         const untrustedBlocks: string[] = [];
         if (task.taskId === task.rootTaskId && deps.conversationHistorySummary) {
           untrustedBlocks.push(deps.conversationHistorySummary);

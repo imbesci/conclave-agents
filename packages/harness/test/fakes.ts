@@ -219,7 +219,11 @@ export class FakeCore {
     }
   >();
   scenarioErrorOnce: { status: number; detail: unknown } | null = null;
+  /** Answers whose required figures were checked, and what is missing while the calculator hasn't run. */
+  figureChecks: string[] = [];
+  missingFigures: Record<string, unknown>[] = [];
   taskCalculators: Array<{
+    required_for?: string[];
     source: "library" | "room";
     calc_id?: string;
     slug?: string;
@@ -839,6 +843,12 @@ export class FakeCore {
       };
       this.scenarios.set(id, rec);
       return send(res, 201, rec);
+    }
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "calculators" && parts[4] === "check") {
+      const { text } = (await body(req)) ?? {};
+      this.figureChecks.push(text);
+      const ran = this.scenarioRuns.some((r) => r.slug === "fund-net-irr");
+      return send(res, 200, { missing: ran || !/net irr/i.test(text) ? [] : this.missingFigures });
     }
     if (
       req.method === "GET" &&
