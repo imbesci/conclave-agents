@@ -98,6 +98,18 @@ export type TaskStep = {
 /** Statuses a step doesn't come back from. */
 const ENDED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
 
+/** Whether a run is still being worked on. Says nothing of what about: it is shown to people outside the run's room. */
+export type RunActivity = {
+  /** A worker holds the run: it is there, though the agent in it may still be stuck. */
+  held: boolean;
+  steps: number;
+  /** When a step of it last began, changed or ended. */
+  lastStepAt?: string;
+  /** The tool of that step, and whether it still runs. */
+  tool?: string;
+  toolStatus?: TaskStep["status"];
+};
+
 export type TaskSteer = {
   steerId: string;
   rootTaskId: string;
@@ -135,6 +147,8 @@ export interface ParkStore {
 export interface StepStore {
   upsertStep(step: TaskStep): Promise<void>;
   listSteps(rootTaskId: string): Promise<TaskStep[]>;
+  /** By run. One that nothing is known of has nobody holding it and no steps. */
+  activity(rootTaskIds: string[]): Promise<Record<string, RunActivity>>;
 }
 
 export interface SteerStore {
@@ -352,6 +366,28 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }));
   }
 
+  async activity(rootTaskIds: string[]): Promise<Record<string, RunActivity>> {
+    const { rows } = await this.pool.query(
+      `select r.id, coalesce(l.expires_at > now(), false) as held, n.steps, s.updated_at, s.tool, s.status
+       from unnest($1::text[]) as r (id)
+       left join harness_lease l on l.root_task_id = r.id
+       left join lateral (select count(*)::int as steps from task_step where root_task_id = r.id) n on true
+       left join lateral (select updated_at, tool, status from task_step
+                          where root_task_id = r.id order by updated_at desc, created_at desc limit 1) s on true`,
+      [rootTaskIds],
+    );
+    return Object.fromEntries(
+      rows.map((r) => [
+        r.id,
+        {
+          held: r.held,
+          steps: r.steps,
+          ...(r.updated_at ? { lastStepAt: new Date(r.updated_at).toISOString(), tool: r.tool, toolStatus: r.status } : {}),
+        },
+      ]),
+    );
+  }
+
   async addSteer(steer: NewSteer): Promise<TaskSteer> {
     const mode = steer.mode === "follow_up" ? "follow_up" : "steer";
     const { rows } = await this.pool.query(
@@ -480,6 +516,24 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
         startedAt: s.startedAt ?? (s.status === "queued" ? undefined : s.createdAt),
         endedAt: s.endedAt ?? (ENDED.has(s.status) ? (updatedAt ?? s.createdAt) : undefined),
       }));
+  }
+
+  async activity(rootTaskIds: string[]): Promise<Record<string, RunActivity>> {
+    return Object.fromEntries(
+      rootTaskIds.map((id) => {
+        const steps = [...this.steps.values()].filter((s) => s.rootTaskId === id);
+        const at = (s: TaskStep & { updatedAt?: string }) => s.updatedAt ?? s.createdAt ?? "";
+        const last = steps.reduce<(typeof steps)[number] | undefined>((a, s) => (a && at(a) > at(s) ? a : s), undefined);
+        return [
+          id,
+          {
+            held: (this.leases.get(id)?.expiresAt ?? 0) > Date.now(),
+            steps: steps.length,
+            ...(last ? { lastStepAt: at(last), tool: last.tool, toolStatus: last.status } : {}),
+          },
+        ];
+      }),
+    );
   }
 
   async addSteer(steer: NewSteer): Promise<TaskSteer> {

@@ -47,10 +47,28 @@ async function keepsApplied(state: MemoryState | PgState) {
   expect((await state.listSteers("asked")).map((s) => [s.steerId, s.applied])).toEqual([["st_answer", true], ["st_plain", false]]);
 }
 
+/** What an admin is told about runs that go on: that something happens, not what. */
+async function tellsActivity(state: MemoryState | PgState) {
+  const [busy, idle, unknown] = [randomUUID(), randomUUID(), randomUUID()] as [string, string, string];
+  const lease = await state.acquire(busy, "worker-1");
+  await state.upsertStep(step(`${busy}-1`, { rootTaskId: busy, tool: "docs.read", label: "Read Falcon.pdf", status: "done" }));
+  await new Promise((r) => setTimeout(r, 5));
+  await state.upsertStep(step(`${busy}-2`, { rootTaskId: busy, tool: "sandbox.python", argsPreview: "falcon()" }));
+  await state.upsertStep(step(`${idle}-1`, { rootTaskId: idle, status: "waiting" }));
+  const seen = await state.activity([busy, idle, unknown]);
+  expect(seen[busy]).toEqual({ held: true, steps: 2, lastStepAt: expect.any(String), tool: "sandbox.python", toolStatus: "running" });
+  expect(seen[idle]).toMatchObject({ held: false, steps: 1, toolStatus: "waiting" });
+  expect(seen[unknown]).toEqual({ held: false, steps: 0 });
+  await lease.release();
+  expect((await state.activity([busy]))[busy]!.held).toBe(false);
+}
+
 describe("steps in memory", () => {
   it("keep when they first began and ended", () => keepsTimes(new MemoryState()));
 
   it("keep a message that was an answer without handing it on", () => keepsApplied(new MemoryState()));
+
+  it("say whether a run is being worked on, and nothing of what about", () => tellsActivity(new MemoryState()));
 
   it("from before the times were kept have those of when they were first and last heard of", async () => {
     const state = new MemoryState();
@@ -94,6 +112,8 @@ describe.skipIf(!reachable)("steps in Postgres", () => {
   it("keep when they first began and ended", () => keepsTimes(state));
 
   it("keep a message that was an answer without handing it on", () => keepsApplied(state));
+
+  it("say whether a run is being worked on, and nothing of what about", () => tellsActivity(state));
 
   it("from before the times were kept have those of when they were first and last heard of", async () => {
     await state.pool.query("delete from task_step");

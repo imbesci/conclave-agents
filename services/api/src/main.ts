@@ -2,7 +2,9 @@
  * The agents API, called by conclave-edge:
  *   POST /v1/runs                            start a task: core task (pinned to the space's epoch) + workflow
  *   GET  /v1/runs/{taskId}                   the workflow's state, live steps and queued steers
- *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity)
+ *   POST /v1/runs/{taskId}/cancel            stop it immediately (marks cancelled in core + cancels activity);
+ *                                            ?force=1 also ends a workflow that doesn't stop by itself
+ *   POST /v1/runs/activity                   {task_ids}: whether each is being worked on, and its last step's time and tool
  *   POST /v1/runs/{taskId}/steer             steer a running or sleeping task
  *   POST /v1/approvals/{approvalId}/decided  route a decision (already recorded in core) to the waiting call
  *   POST /v1/questions/{questionId}/answered wake the run that asked, once core has the answer
@@ -19,7 +21,7 @@ import {
 import { request as httpsRequest } from "node:https";
 import { readFileSync } from "node:fs";
 
-import { type Client, ScheduleNotFoundError } from "@temporalio/client";
+import { type Client, ScheduleNotFoundError, WorkflowNotFoundError } from "@temporalio/client";
 import { agent, chatRun, MODES } from "@conclave/agent-defs";
 import {
   answerWithMessage,
@@ -49,8 +51,10 @@ import {
   startTask,
   state,
   steer,
+  STOP_GRACE_MS,
   syncPlaybookSchedule,
   temporalClient,
+  terminateIfOpen,
   triggerPlaybookSchedule,
 } from "@conclave/worker";
 
@@ -63,6 +67,8 @@ type Deps = {
   steps?: StepStore;
   steers?: SteerStore;
   checkCaller: (h: string | undefined) => Promise<boolean>;
+  /** For tests: see STOP_GRACE_MS. */
+  stopGraceMs?: number;
 };
 
 async function json(req: IncomingMessage): Promise<any> {
@@ -301,6 +307,13 @@ export function createApi(deps: Deps) {
           ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
         });
       }
+      if (req.method === "POST" && parts[1] === "runs" && parts[2] === "activity" && parts.length === 3) {
+        const { task_ids: ids } = await json(req);
+        if (!Array.isArray(ids) || ids.length > 500 || !ids.every((id) => typeof id === "string")) {
+          return send(res, 400, { detail: "task_ids must be a list of at most 500 ids" });
+        }
+        return send(res, 200, { runs: deps.steps && ids.length ? await deps.steps.activity(ids) : {} });
+      }
       if (req.method === "GET" && parts[1] === "runs" && parts.length === 3) {
         const taskId = parts[2]!;
         const includeWf = url.searchParams.get("workflow") !== "0";
@@ -319,8 +332,21 @@ export function createApi(deps: Deps) {
         const taskId = parts[2]!;
         // Mark cancelled in core right away so broker & MCP guards refuse any further tool calls immediately.
         await deps.core.setStatus(taskId, "cancelled");
-        await cancel(deps.temporal, taskId).catch(() => undefined);
-        return send(res, 202, { cancelling: true });
+        const told = await cancel(deps.temporal, taskId).then(
+          () => true,
+          (err) => err instanceof WorkflowNotFoundError,
+        );
+        if (url.searchParams.get("force") === "1") {
+          setTimeout(() => {
+            terminateIfOpen(deps.temporal, taskId).then(
+              (stuck) => stuck && console.warn(`run ${taskId} did not stop by itself; its workflow was ended`),
+              (err) =>
+                err instanceof WorkflowNotFoundError ||
+                console.warn(`run ${taskId}: could not make sure it has ended:`, err instanceof Error ? err.message : err),
+            );
+          }, deps.stopGraceMs ?? STOP_GRACE_MS).unref();
+        }
+        return send(res, 202, { cancelling: true, told });
       }
       if (
         req.method === "POST" &&

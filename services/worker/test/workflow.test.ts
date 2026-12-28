@@ -41,6 +41,7 @@ import {
   syncPlaybookSchedule,
   temporalClient,
   triggerPlaybookSchedule,
+  workflowIdFor,
 } from "../src/index.ts";
 
 const hasTemporal = (() => {
@@ -306,6 +307,30 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
 
     api.close();
   }, 120_000);
+
+  it("ends the workflow of a run that an admin stopped and that doesn't react, but not one that ends by itself", async () => {
+    const api = createApi({
+      core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+      temporal: client, parks: memory, steps: memory, steers: memory, checkCaller: async () => true, stopGraceMs: 1_500,
+    });
+    await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
+    const stuck = core.root("lead").task_id;
+    const handle = await client.workflow.start("agentTask", {
+      taskQueue: "nobody-works-here", workflowId: workflowIdFor(stuck), args: [{ rootTaskId: stuck, prompt: "Hang" }],
+    });
+    const stop = async (id: string, query = "") =>
+      (await fetch(`${base}/v1/runs/${id}/cancel${query}`, { method: "POST" })).json();
+    expect(await stop(stuck)).toEqual({ cancelling: true, told: true });
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect((await handle.describe()).status.name, "only when asked to").toBe("RUNNING");
+    expect(await stop(stuck, "?force=1")).toEqual({ cancelling: true, told: true });
+    await expect(handle.result()).rejects.toThrow();
+    expect((await handle.describe()).status.name).toBe("TERMINATED");
+    expect(core.tasks.get(stuck)!.status).toBe("cancelled");
+    expect(await stop("t_never_started", "?force=1"), "nothing to tell").toMatchObject({ told: true });
+    api.close();
+  }, 60_000);
 
   it("sleeps on a question holding no worker, and goes on once its answer is claimed or a message closes it", async () => {
     const question = (n: number) =>
