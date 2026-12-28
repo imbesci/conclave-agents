@@ -157,6 +157,29 @@ function pruneMap<T>(
   }
 }
 
+/** Most tools taken from one server, and most pages asked for. */
+const MAX_SERVER_TOOLS = 500;
+const MAX_LIST_PAGES = 50;
+
+/** Every tool a server has: it may list them in pages. `timeoutMs` is for all pages together. */
+async function listAllTools(client: Client, server: string, timeoutMs?: number) {
+  type Tools = Awaited<ReturnType<Client["listTools"]>>["tools"];
+  const tools: Tools = [];
+  const deadline = timeoutMs ? Date.now() + timeoutMs : undefined;
+  const asked = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES && tools.length < MAX_SERVER_TOOLS; page++) {
+    const left = deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
+    const res = await client.listTools(cursor ? { cursor } : undefined, left ? { timeout: left } : undefined);
+    tools.push(...res.tools);
+    cursor = res.nextCursor;
+    if (!cursor || asked.has(cursor)) return tools.slice(0, MAX_SERVER_TOOLS);
+    asked.add(cursor);
+  }
+  console.warn(`conclave-harness: ${server} lists more than ${MAX_SERVER_TOOLS} tools or ${MAX_LIST_PAGES} pages; the rest are left out`);
+  return tools.slice(0, MAX_SERVER_TOOLS);
+}
+
 export class McpBridge {
   readonly servers: Record<string, string>;
   private readonly tools = new Map<string, CacheEntry>();
@@ -262,14 +285,11 @@ export class McpBridge {
     try {
       const client = await this.connect(server, jwt, override, listTimeout);
       try {
-        const { tools } = await client.listTools(
-          undefined,
-          listTimeout ? { timeout: listTimeout } : undefined,
-        );
+        const tools = await listAllTools(client, server, listTimeout);
         const out = tools.map((t) => ({
           server,
           name: t.name,
-          description: t.description ?? "",
+          description: t.description || t.title || t.annotations?.title || "",
           inputSchema: t.inputSchema as Record<string, unknown>,
         }));
         this.failures.delete(cacheKey);

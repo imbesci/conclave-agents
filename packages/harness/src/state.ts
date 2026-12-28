@@ -438,6 +438,20 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }));
   }
 
+  /** What `toolUsage` reads of every step since then. */
+  async stepsSince(since: Date): Promise<Pick<TaskStep, "rootTaskId" | "taskId" | "role" | "tool" | "status" | "argsPreview" | "detail">[]> {
+    const { rows } = await this.pool.query(
+      // Of what was said to a tool, only searches are needed.
+      `select root_task_id, task_id, role, tool, status,
+              case when tool = 'tool_search' then args_preview end as args_preview, case when tool = 'tool_search' then detail end as detail
+         from task_step where created_at >= $1 order by created_at`,
+      [since],
+    );
+    return rows.map((r) => ({
+      rootTaskId: r.root_task_id, taskId: r.task_id, role: r.role, tool: r.tool, status: r.status, argsPreview: r.args_preview ?? undefined, detail: r.detail ?? undefined,
+    }));
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
   }

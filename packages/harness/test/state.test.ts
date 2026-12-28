@@ -63,6 +63,20 @@ async function tellsActivity(state: MemoryState | PgState) {
   expect((await state.activity([busy]))[busy]!.held).toBe(false);
 }
 
+/** The report on tools reads the words of searches, and of no other tool. */
+async function reportsSearches(state: PgState) {
+  const root = randomUUID();
+  await state.upsertStep(step(`${root}-1`, { rootTaskId: root, tool: "tool_search", argsPreview: "fax it", status: "done" }));
+  await state.upsertStep(step(`${root}-1`, { rootTaskId: root, tool: "tool_search", status: "done", detail: "nothing found" }));
+  await state.upsertStep(step(`${root}-2`, { rootTaskId: root, tool: "docs.read", argsPreview: "Falcon.pdf", status: "failed", detail: "secret" }));
+  const mine = (await state.stepsSince(new Date(Date.now() - 60_000))).filter((s) => s.rootTaskId === root);
+  expect(mine).toEqual([
+    { rootTaskId: root, taskId: "one", role: "subagent", tool: "tool_search", status: "done", argsPreview: "fax it", detail: "nothing found" },
+    { rootTaskId: root, taskId: "one", role: "subagent", tool: "docs.read", status: "failed", argsPreview: undefined, detail: undefined },
+  ]);
+  expect(await state.stepsSince(new Date(Date.now() + 60_000))).toEqual([]);
+}
+
 describe("steps in memory", () => {
   it("keep when they first began and ended", () => keepsTimes(new MemoryState()));
 
@@ -114,6 +128,8 @@ describe.skipIf(!reachable)("steps in Postgres", () => {
   it("keep a message that was an answer without handing it on", () => keepsApplied(state));
 
   it("say whether a run is being worked on, and nothing of what about", () => tellsActivity(state));
+
+  it("give the report on tools the words of searches only", () => reportsSearches(state));
 
   it("from before the times were kept have those of when they were first and last heard of", async () => {
     await state.pool.query("delete from task_step");

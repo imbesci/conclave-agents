@@ -211,10 +211,10 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       );
       expect(out).toMatchObject({ kind: "done", text: "Found open invoice INV-42 ($12,500)." });
 
-      // Turn 1 offers only the small eager core + tool_search (NOT store1__search or netsuite__list_invoices).
+      // Turn 1 offers the eager core, the firm's data included, and tool_search (NOT netsuite__list_invoices).
       expect(turnTools[0]).toContain("tool_search");
       expect(turnTools[0]).toContain("sandbox__python");
-      expect(turnTools[0]).not.toContain("store1__search");
+      expect(turnTools[0]).toContain("store1__search");
       expect(turnTools[0]).not.toContain("netsuite__list_invoices");
 
       // <available_tools> lists netsuite with its description, access_mode tag, and guidance.
@@ -432,6 +432,132 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
     } finally {
       core.runtimeConfigOverride = prevOverride;
       redirSrv.close();
+    }
+  });
+
+  const runWith = async (responses: Parameters<NonNullable<ReturnType<typeof createConclaveModels>["faux"]>["setResponses"]>[0], scope: string[], bridge = new McpBridge({ store1: store1.url, sandbox: sandbox.url })) => {
+    const state = new MemoryState();
+    const models = createConclaveModels("faux");
+    models.faux!.setResponses(responses);
+    const task = core.root("lead");
+    task.scope = [...task.scope, ...scope];
+    const out = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Go", workflowId: `wf-${task.task_id}` },
+      {
+        core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
+        bridge, models, leases: state, parks: state, steps: state, steers: state,
+        toolDiscovery: "deferred",
+        harnessDir: mkdtempSync(join(tmpdir(), "conclave-ts-more-")),
+      },
+    );
+    return { out, task, state };
+  };
+  const systemOf = (ctx: { messages: readonly unknown[] }) => JSON.stringify(ctx.messages.filter((m) => (m as { role: string }).role === "system"));
+
+  it("records each search and what came of it in the run's steps", async () => {
+    const { task, state } = await runWith(
+      [
+        () => fauxAssistantMessage([fauxToolCall("tool_search", { query: "whiteboard" }), fauxToolCall("tool_search", { query: "zzz qqq" })], { stopReason: "toolUse" }),
+        () => fauxAssistantMessage([fauxText("Ok.")]),
+      ],
+      [],
+    );
+    const steps = (await state.listSteps(task.task_id)).filter((s) => s.tool === "tool_search");
+    expect(steps.map((s) => [s.argsPreview, s.status])).toEqual(expect.arrayContaining([["whiteboard", "done"], ["zzz qqq", "done"]]));
+    expect(steps.find((s) => s.argsPreview === "whiteboard")!.detail).toContain("diagrams.create");
+    expect(steps.find((s) => s.argsPreview === "zzz qqq")!.detail).toBe("nothing found");
+  });
+
+  it("says which services the person hasn't connected, and what to do about it", async () => {
+    const prev = core.runtimeConfigOverride;
+    const outlook = { server_id: "outlook", display_name: "Outlook", description: "Mail and calendar", url: netsuite.url, access_mode: "read_only", auth_type: "user_oauth", enabled: true, rollout_scope: "global", catalog_version: 1 };
+    core.runtimeConfigOverride = { connectors: [outlook, { ...outlook, server_id: "elsewhere", display_name: "Elsewhere" }] };
+    try {
+      let system = "";
+      await runWith([(ctx) => ((system = systemOf(ctx)), fauxAssistantMessage([fauxText("Ok.")]))], ["outlook.*"]);
+      expect(system).toContain("Outlook (Mail and calendar): the person who asked hasn't connected their account");
+      expect(system).toContain("Preferences > Connected accounts");
+      expect(system, "one this room may not use stays unmentioned").not.toContain("Elsewhere");
+    } finally {
+      core.runtimeConfigOverride = prev;
+    }
+  });
+
+  it("loads the tools that a skill names, and only those the run may use", async () => {
+    const skill = { skill_id: "skl_1", slug: "org-map", scope: "global", kind: "skill", name: "Org map", description: "", preferred_role: "lead", tags: [] };
+    core.skills = [{ ...skill, instructions: "Draw it with `diagrams__create`, then post it with netsuite.post_bill." }];
+    try {
+      let after: string[] = [];
+      let said = "";
+      await runWith(
+        [
+          () => fauxAssistantMessage([fauxToolCall("skills__load", { slug: "org-map" })], { stopReason: "toolUse" }),
+          (ctx) => {
+            after = offeredToolNames(ctx);
+            said = JSON.stringify(ctx.messages.filter((m) => (m as { role: string }).role === "toolResult"));
+            return fauxAssistantMessage([fauxText("Ok.")]);
+          },
+        ],
+        [],
+      );
+      expect(after).toContain("diagrams__create");
+      expect(after).not.toContain("netsuite__post_bill");
+      expect(after).not.toContain("diagrams__update");
+      expect(said).toContain("Loaded the tools it names");
+    } finally {
+      core.skills = [];
+    }
+  });
+
+  it("reads every page of a server's list, stops at one that repeats itself, and asks the servers at once", async () => {
+    let asked: (string | undefined)[] = [];
+    let open = 0;
+    let most = 0;
+    let loop = false;
+    const srv = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(c as Buffer);
+        const msg = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const reply = (result: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "paged", version: "1" } });
+        if (msg.method !== "tools/list") return res.writeHead(202).end();
+        most = Math.max(most, ++open);
+        await new Promise((r) => setTimeout(r, 60));
+        open--;
+        const cursor = msg.params?.cursor as string | undefined;
+        asked.push(cursor);
+        const page = Number(cursor ?? 0);
+        reply({
+          tools: [{ name: `tool_${page}`, ...(page ? {} : { title: "First thing" }), inputSchema: { type: "object" } }],
+          ...(loop ? { nextCursor: "1" } : page < 2 ? { nextCursor: String(page + 1) } : {}),
+        });
+      })();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/mcp`;
+    const prev = core.runtimeConfigOverride;
+    try {
+      const bridge = new McpBridge({});
+      const tools = await bridge.list("paged", async () => "t", { url, authType: "none" });
+      expect(tools.map((t) => t.name)).toEqual(["tool_0", "tool_1", "tool_2"]);
+      expect(tools[0]!.description).toBe("First thing");
+      expect(asked).toEqual([undefined, "1", "2"]);
+
+      loop = true;
+      asked = [];
+      await new McpBridge({}).list("paged", async () => "t", { url, authType: "none" });
+      expect(asked).toEqual([undefined, "1"]);
+
+      loop = false;
+      most = 0;
+      const c = { url, access_mode: "read_only", auth_type: "none", enabled: true, rollout_scope: "global", catalog_version: 1 };
+      core.runtimeConfigOverride = { connectors: ["one", "two", "three"].map((server_id) => ({ ...c, server_id, display_name: server_id })) };
+      await runWith([() => fauxAssistantMessage([fauxText("Ok.")])], ["one.*", "two.*", "three.*"]);
+      expect(most).toBe(3);
+    } finally {
+      core.runtimeConfigOverride = prev;
+      srv.close();
     }
   });
 });

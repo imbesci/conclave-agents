@@ -73,3 +73,4 @@ export { buildFeatureTools, FEATURE_TOOLS, loadFeatureTools, type AgentToolManif
 export { SlotGranted, SubagentSlots, subagentLimit, type SlotWaiter, type SubagentSlotsDoc } from "./slots.ts";
 export { answerWithMessage, ASK_PARAMETERS, ASK_TOOL, piTaskOf, questionCallId, QuestionSettled } from "./questions.ts";
 export { otelTelemetry } from "./telemetry.ts";
+export { toolUsage, type ToolStep, type ToolUsage } from "./tool-usage.ts";

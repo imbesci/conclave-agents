@@ -21,7 +21,6 @@ import {
   type UsageState,
   type Wake,
 } from "@earendil-works/pi-durable";
-import { createToolSearchExtension, createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { agent, modeInstructions, serversOf, toolMatches } from "@conclave/agent-defs";
 
@@ -288,17 +287,18 @@ async function discover(
   );
   const tools: McpTool[] = [];
   const unavailable: string[] = [];
-  for (const server of servers) {
-    const pattern = task.scope.find((p) => p.startsWith(`${server}.`));
-    if (!pattern) continue;
-    const probe = pattern.endsWith(".*")
-      ? (PROBE[server] ?? `${server}.list`)
-      : pattern;
-    const override = dynamicServers.get(server);
-    let mintFailed = false;
-    try {
-      tools.push(
-        ...(await deps.bridge.list(
+  // All at once, as a slow connector would otherwise hold up the start of the run for each of the others as well. What
+  // came of it is looked at in order, so that the same server decides how a run fails.
+  const listed = await Promise.all(
+    servers.map(async (server) => {
+      const pattern = task.scope.find((p) => p.startsWith(`${server}.`));
+      if (!pattern) return undefined;
+      const probe = pattern.endsWith(".*")
+        ? (PROBE[server] ?? `${server}.list`)
+        : pattern;
+      let mintFailed = false;
+      try {
+        const found = await deps.bridge.list(
           server,
           async () => {
             try {
@@ -308,23 +308,33 @@ async function discover(
               throw err;
             }
           },
-          override,
-        )),
-      );
-    } catch (err) {
-      // A server the task may not use just isn't offered.
-      // Custom third-party connectors degrade immediately into `unavailable` so a single external outage or
-      // missing secret never stalls every lead run for ~10 minutes or breaks background runs (F2).
-      if (err instanceof MintDenied) continue;
-      if (!mintFailed && !BUILTIN_MCP_SERVERS.has(server)) {
-        unavailable.push(server);
-        continue;
+          dynamicServers.get(server),
+        );
+        return { server, found };
+      } catch (err) {
+        return { server, err, mintFailed };
       }
-      if (mintFailed || isBackground || !deps.allowPartialServers) {
-        throw new ServerUnavailable(mintFailed ? "broker" : server, err);
-      }
-      unavailable.push(server);
+    }),
+  );
+  for (const result of listed) {
+    if (!result) continue;
+    if ("found" in result) {
+      tools.push(...result.found!);
+      continue;
     }
+    const { server, err, mintFailed } = result;
+    // A server the task may not use just isn't offered.
+    // Custom third-party connectors degrade immediately into `unavailable` so a single external outage or
+    // missing secret never stalls every lead run for ~10 minutes or breaks background runs (F2).
+    if (err instanceof MintDenied) continue;
+    if (!mintFailed && !BUILTIN_MCP_SERVERS.has(server)) {
+      unavailable.push(server);
+      continue;
+    }
+    if (mintFailed || isBackground || !deps.allowPartialServers) {
+      throw new ServerUnavailable(mintFailed ? "broker" : server, err);
+    }
+    unavailable.push(server);
   }
   return {
     tools: tools.filter((t) =>
@@ -332,6 +342,17 @@ async function discover(
     ),
     unavailable,
   };
+}
+
+/** Why a service that needs the person's own account can't be used, and what they can do about it. */
+function unconnectedNote(c: RuntimeConnectorConfig, blocked: string): string {
+  const what = c.description?.trim() ? ` (${c.description.trim().replace(/\.+$/, "")})` : "";
+  const why: Record<string, string> = {
+    not_connected: "the person who asked hasn't connected their account. They can under Preferences > Connected accounts",
+    token_expired: "the connection of the person who asked has expired. They can renew it under Preferences > Connected accounts",
+    personal_space_only: "it reads the person's own account, so it only works in their personal space and not in a shared room",
+  };
+  return `${c.display_name || c.server_id}${what}: ${why[blocked] ?? "the account of the person who asked couldn't be used right now"}.`;
 }
 
 function answerText(message: unknown): string {
@@ -531,41 +552,44 @@ export async function runHarness(
   const dynamicServers = new Map<string, DynamicServerConfig>();
   const disabledConnectors = new Set<string>();
   const scopeServersSet = new Set(task.scope.map((p) => p.split(".")[0]!));
-  for (const c of rtCfg?.connectors ?? []) {
+  /** Services this room has that this run can't use because of the account of the person who asked. */
+  const unconnectedServices: string[] = [];
+  const connectors = await Promise.all(
+    (rtCfg?.connectors ?? []).map(async (c) => {
+      const url = (c.url || deps.bridge.servers[c.server_id] || "").trim();
+      if (!c.enabled || !url || !scopeServersSet.has(c.server_id)) return { c, url };
+      if (c.auth_type === "bearer_secret") {
+        try {
+          const sec = await deps.core.getInternalConnectorSecret(c.server_id);
+          if (sec.configured && sec.token.trim()) return { c, url, bearerToken: sec.token.trim() };
+        } catch (err) {
+          console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
+        }
+      } else if (c.auth_type === "user_oauth") {
+        try {
+          const sec = await deps.core.getInternalConnectorUserSecret?.(c.server_id, task.task_id, task.requested_by);
+          if (sec?.configured && sec.token.trim()) return { c, url, bearerToken: sec.token.trim() };
+          return { c, url, blocked: sec?.blocked_reason ?? "" };
+        } catch (err) {
+          console.warn(`conclave-harness: failed to fetch user OAuth token for ${c.server_id}:`, err);
+          return { c, url, blocked: "" };
+        }
+      }
+      return { c, url };
+    }),
+  );
+  for (const { c, url, bearerToken, blocked } of connectors) {
     connectorMeta.set(c.server_id, c);
     if (!c.enabled) {
       disabledConnectors.add(c.server_id);
       continue;
     }
-    const url = (c.url || deps.bridge.servers[c.server_id] || "").trim();
     if (!url) continue;
-    let bearerToken: string | undefined;
-    if (c.auth_type === "bearer_secret" && scopeServersSet.has(c.server_id)) {
-      try {
-        const sec = await deps.core.getInternalConnectorSecret(c.server_id);
-        if (sec.configured && sec.token.trim()) bearerToken = sec.token.trim();
-      } catch (err) {
-        console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
-      }
-    } else if (c.auth_type === "user_oauth" && scopeServersSet.has(c.server_id)) {
-      try {
-        const sec = await deps.core.getInternalConnectorUserSecret?.(
-          c.server_id,
-          task.task_id,
-          task.requested_by,
-        );
-        if (sec?.configured && sec.token.trim()) {
-          bearerToken = sec.token.trim();
-        } else {
-          // User has not connected their personal OAuth account, or shared-room guard blocked it; skip gracefully.
-          disabledConnectors.add(c.server_id);
-          continue;
-        }
-      } catch (err) {
-        console.warn(`conclave-harness: failed to fetch user OAuth token for ${c.server_id}:`, err);
-        disabledConnectors.add(c.server_id);
-        continue;
-      }
+    if (blocked !== undefined) {
+      // The person has no account connected, or it may not be read in a shared room. The run goes on without it.
+      disabledConnectors.add(c.server_id);
+      unconnectedServices.push(unconnectedNote(c, blocked));
+      continue;
     }
     const isBuiltin = BUILTIN_MCP_SERVERS.has(c.server_id);
     dynamicServers.set(c.server_id, {
@@ -1071,6 +1095,7 @@ export async function runHarness(
     conversationHistorySummary,
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
     unavailableServers,
+    unconnectedServices,
     resultSchema,
     isBackground,
     canAsk: mayAsk,
@@ -1082,9 +1107,6 @@ export async function runHarness(
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
-  if (useDeferredDiscovery) {
-    registry.install(createToolSearchExtension());
-  }
   stopIfInterrupted();
 
   const lease = await deps.leases.acquire(
@@ -1215,7 +1237,7 @@ export async function runHarness(
         ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
         tools: [
           ...roleTools,
-          ...(hasDeferred ? [createToolSearchTool()] : []),
+          ...(hasDeferred ? [conclave.search] : []),
           ...(conclave.submitResult ? [conclave.submitResult] : []),
           ...(conclave.ask ? [conclave.ask] : []),
         ],

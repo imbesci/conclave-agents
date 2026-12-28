@@ -313,7 +313,11 @@ describe("the tools at hand", () => {
     expect(turns.lead[0]!.offered).toEqual(expect.arrayContaining([...FILE_TOOLS, "sandbox__copy_from_subagent"]));
     expect(turns.lead[0]!.offered).not.toContain("sandbox__office_mutate");
     expect(turns.child[0]!.offered).toEqual(expect.arrayContaining([...FILE_TOOLS, "sandbox__seed_from_parent"]));
-    for (const name of ["sandbox__copy_from_subagent", "store1__search"]) expect(turns.child[0]!.offered).not.toContain(name);
+    for (const t of [turns.lead[0]!, turns.child[0]!]) {
+      expect(t.offered).toContain("store1__search");
+      expect(t.offered).not.toContain("store1__get");
+    }
+    expect(turns.child[0]!.offered).not.toContain("sandbox__copy_from_subagent");
   });
 
   it("include every tool that the guidelines and the subagent's instructions name", async () => {
@@ -328,12 +332,12 @@ describe("the tools at hand", () => {
 
   it("include what the lead has loaded, and what it names, but nothing the subagent may not use", async () => {
     const { turns } = await run(
-      (t) => (t.n === 0 ? use(["tool_search", { query: "store1 search", limit: 1 }]) : t.n === 1 ? use(piece({ preload_tools: ["store1.get", "artifacts__read", "nope", "sandbox.reset"] })) : say("All in.")),
+      (t) => (t.n === 0 ? use(["tool_search", { query: "diagrams.list" }]) : t.n === 1 ? use(piece({ preload_tools: ["store1.get", "artifacts__read", "nope", "sandbox.reset"] })) : say("All in.")),
       undefined,
       deferred(),
     );
-    expect(turns.lead[1]!.offered).toContain("store1__search");
-    expect(turns.child[0]!.offered).toEqual(expect.arrayContaining(["store1__search", "store1__get", "artifacts__read"]));
+    expect(turns.lead[1]!.offered).toContain("diagrams__list");
+    expect(turns.child[0]!.offered).toEqual(expect.arrayContaining(["diagrams__list", "store1__get", "artifacts__read"]));
     expect(turns.child[0]!.offered).not.toContain("sandbox__reset");
     expect(statusOf(turns.lead[2]!.last).notes).toEqual(["preload_tools was ignored for tools the subagent doesn't have: nope, sandbox.reset"]);
   });
@@ -344,8 +348,27 @@ describe("the tools at hand", () => {
     expect(status.notes![0]).toContain("store1.search");
   });
 
+  it("include those that the subagent's brief names", async () => {
+    const { turns } = await one({ task: "PIECE one: read rec-1 with store1.get, then draw it." }, undefined, deferred());
+    expect(turns.child[0]!.offered).toContain("store1__get");
+    expect(turns.child[0]!.offered).not.toContain("diagrams__create");
+  });
+
+  it("come with an admin's guidance on a service, also for a subagent with too few to search", async () => {
+    core.runtimeConfigOverride = {
+      connectors: [{ server_id: "store1", display_name: "Warehouse", url: store1.url, description: "Positions", instructions: "Use the latest close.", access_mode: "read_write", auth_type: "broker_jwt", enabled: true, rollout_scope: "global", catalog_version: 1 }],
+    };
+    const { turns } = await one({ allowed_tools: ["store1.*"] }, undefined, deferred());
+    expect(turns.lead[0]!.system).toContain("Guidance: Use the latest close.");
+    const child = turns.child[0]!.system;
+    expect(child).not.toContain("<available_tools>");
+    expect(child).toContain("- store1 [read/write, approval-gated]: Positions. Guidance: Use the latest close.");
+    expect((await one({ allowed_tools: ["sandbox.python"] }, undefined, deferred())).turns.child[0]!.system).not.toContain("latest close");
+  });
+
   it("leave the list of the others as it was when one is loaded", async () => {
-    const { turns } = await run((t) => (t.n ? say("Ok.") : use(["tool_search", { query: "store1 search" }])), undefined, deferred());
+    const { turns } = await run((t) => (t.n ? say("Ok.") : use(["tool_search", { query: "store1.get" }])), undefined, deferred());
+    expect(turns.lead[1]!.offered).toContain("store1__get");
     const lists = turns.lead.map((t) => [...t.system.matchAll(/<available_tools>[^]*?<\/available_tools>/g)].map((m) => m[0]));
     expect(lists[0]).toHaveLength(1);
     expect(lists[1]).toEqual(lists[0]);

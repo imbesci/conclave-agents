@@ -37,7 +37,6 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { trace, SpanStatusCode } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
@@ -59,6 +58,7 @@ import {
   turnsTaken,
   withStatus,
 } from "./delegation.ts";
+import { domainNotes, TOOL_SEARCH, type ToolDomain, toolDirectory, toolSearchTool, toolsNamedIn } from "./discovery.ts";
 import type { ThinkingLevel } from "./models.ts";
 import {
   answerForModel,
@@ -262,10 +262,15 @@ export function piToolName(server: string, tool: string): string {
 }
 
 /** Core toolset offered eagerly to leads and their subagents; everything else loads on demand via `tool_search`. Every
- * load makes the model read its whole history anew, so what nearly every file job needs is here, and so is each tool that
- * the guidelines or a subagent's instructions name. */
+ * load makes the model read its whole history anew, so what nearly every question or file job needs is here, the ways into
+ * the firm's own data first of all, and so is each tool that the guidelines or a subagent's instructions name. */
 export const EAGER_LEAD_TOOLS = new Set([
-  "tool_search",
+  TOOL_SEARCH,
+  "store1__search",
+  "store1__query",
+  "docs__search",
+  "docs__read",
+  "crm__search",
   "delegate",
   "skills__load",
   "room_files__search",
@@ -286,20 +291,54 @@ export const EAGER_LEAD_TOOLS = new Set([
   ASK_TOOL,
 ]);
 
-const BUILTIN_DOMAIN_HINTS: Record<string, string> = {
-  store1: "Firm warehouse positions, exposures, aggregates, and historical queries",
-  docs: "Research documents, memos, and library exports",
-  crm: "Client notes and relationship records",
-  sandbox: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
-  artifacts: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos (for diagrams/whiteboards, use diagrams)",
-  diagrams: "Interactive real-time collaborative Excalidraw whiteboards and diagrams (architecture, flowcharts, credit/deal maps, entity/org charts) that humans and agents co-edit live — prefer this over Mermaid",
-  scenarios: "Discoverable house-methodology calculators (scenarios__list, scenarios__run), interactive financial models, and live-formula Excel exports",
-  monitors: "Automated figure monitors and breach watchlists",
-  grids: "Data room review grids across uploaded files",
-  actions: "Outbound actions such as sending email (requires approval)",
-  workflow_state: "Persistent cross-run JSON state for autonomous workflow agents",
-  digest: "Daily Digest news feed publishing and user feedback signals",
-  events: "Emit canonical events onto the Conclave Event Bus to chain downstream workflows",
+/** What the built-in domains are for. The keywords are other words for it that people and models search by. */
+export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
+  store1: {
+    description: "Firm data warehouse: positions, exposures, deals, limits, aggregates, and historical queries",
+    keywords: "portfolio holdings loans concentration utilization ratings issuers borrowers sectors database SQL structured data figures",
+  },
+  docs: {
+    description: "Research documents, memos, and library exports",
+    keywords: "internal reports credit agreements covenants policies papers knowledge base full text",
+  },
+  crm: {
+    description: "Client notes and relationship records",
+    keywords: "customer investor contact meeting call history conversation",
+  },
+  sandbox: {
+    description: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
+    keywords: "word excel powerpoint workbook spreadsheet deck slides pdf code script terminal bash",
+  },
+  artifacts: {
+    description: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos",
+    not: "For diagrams and whiteboards, use diagrams.",
+    keywords: "graph plot visualization dashboard page",
+  },
+  diagrams: {
+    description:
+      "Interactive real-time collaborative Excalidraw whiteboards and diagrams (architecture, flowcharts, credit/deal maps, entity/org charts) that humans and agents co-edit live — prefer this over Mermaid",
+    keywords: "draw sketch process map structure chart",
+  },
+  scenarios: {
+    description:
+      "Discoverable house-methodology calculators (scenarios__list, scenarios__run), interactive financial models, and live-formula Excel exports",
+    keywords: "calculator DCF LBO IRR valuation sensitivity stress what-if amortization returns",
+  },
+  monitors: {
+    description: "Automated figure monitors and breach watchlists",
+    keywords: "alert notify reminder track threshold covenant recurring watch",
+  },
+  grids: {
+    description: "Data room review grids across uploaded files",
+    keywords: "questionnaire extraction diligence answers table compare files",
+  },
+  actions: {
+    description: "Outbound actions such as sending email (requires approval)",
+    keywords: "message notify share mail colleague team",
+  },
+  workflow_state: { description: "Persistent cross-run JSON state for autonomous workflow agents", keywords: "remember cursor memory between runs" },
+  digest: { description: "Daily Digest news feed publishing and user feedback signals", keywords: "article news post" },
+  events: { description: "Emit canonical events onto the Conclave Event Bus to chain downstream workflows", keywords: "trigger signal" },
 };
 
 type Deps = {
@@ -333,6 +372,8 @@ type Deps = {
   dynamicServers?: ReadonlyMap<string, DynamicServerConfig>;
   /** Connector metadata (description, instructions, access_mode) for the tool directory. */
   connectorMeta?: ReadonlyMap<string, RuntimeConnectorConfig>;
+  /** Every tool's full name (`store1.search`) by the name the model knows it by. Filled by `conclaveExtension`. */
+  fullNames?: ReadonlyMap<string, string>;
   /** When true, tools outside EAGER_LEAD_TOOLS are registered with `deferred: true` for progressive `tool_search`. */
   deferTools?: boolean;
   roomFilesSummary?: string;
@@ -346,6 +387,8 @@ type Deps = {
   earlierThreadMessagesHidden?: boolean;
   /** Data servers that remained unreachable after retrying; told to the model on interactive runs. */
   unavailableServers?: string[];
+  /** Connected services that exist for this room but not for this run, each with what it is and why. */
+  unconnectedServices?: string[];
   /** Background runs only: the JSON schema the agent's submit_result call must match. */
   resultSchema?: Record<string, unknown>;
   isBackground?: boolean;
@@ -1083,6 +1126,7 @@ function delegateTool(
   toolsFor: (role: string, scope?: readonly string[]) => ToolRegistration[],
   /** Every tool there is, by the name the model knows it by. */
   fullNames: ReadonlyMap<string, string>,
+  search: ToolRegistration,
 ): ToolRegistration {
   const pool = deps.enabledModels?.() ?? [];
   const params = obj({
@@ -1434,7 +1478,12 @@ function delegateTool(
         // What the lead had to search for, its subagents need too as a rule.
         const loadedBy = (state: typeof lead) =>
           Array.isArray(state?.modelTools) ? state.modelTools : (state?.modelTools?.add ?? []);
-        const loaded = new Set([...loadedBy(followUp ? previous : lead), ...preload.flatMap((p) => p.tools.map((t) => t.name))]);
+        const loaded = new Set([
+          ...loadedBy(followUp ? previous : lead),
+          ...preload.flatMap((p) => p.tools.map((t) => t.name)),
+          // A tool that its brief names is one it will want.
+          ...toolsNamedIn(args.task, childTools.filter((t) => t.deferred).map((t) => ({ name: t.name, full: fullNames.get(t.name) ?? t.name }))),
+        ]);
         const loadedTools = childTools.filter((t) => t.deferred && loaded.has(t.name));
         const searches =
           deps.deferTools && childTools.length > MAX_EAGER_CHILD_TOOLS && childTools.some((t) => t.deferred);
@@ -1473,7 +1522,7 @@ function delegateTool(
             await configure(tx, created.id, {
               ...(childModel ? { model: childModel } : {}),
               ...(childThinking ? { thinkingLevel: childThinking } : {}),
-              ...(preload.length && !Array.isArray(previous?.modelTools) ? { modelTools: { add: loadedTools } } : {}),
+              ...(loadedTools.length && !Array.isArray(previous?.modelTools) ? { modelTools: { add: loadedTools } } : {}),
               maxTurns: size,
             });
             return created.id;
@@ -1484,7 +1533,7 @@ function delegateTool(
           await configure(tx, created.id, {
             ...(childModel ? { model: childModel } : {}),
             ...(childThinking ? { thinkingLevel: childThinking } : {}),
-            tools: searches ? [...childTools, createToolSearchTool()] : childTools,
+            tools: searches ? [...childTools, search] : childTools,
             // Few tools are all offered at once, even when the lead has to search for its own. Of many, only the usual
             // ones are, and those the lead has loaded by now or named.
             ...(deps.deferTools ? { modelTools: searches ? { add: loadedTools } : childTools } : {}),
@@ -1602,6 +1651,8 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
 export type ConclaveExtension = {
   extension: Extension;
   toolsFor(role: string, scope?: readonly string[]): ToolRegistration[];
+  /** For a conversation that has tools it isn't offered at once. */
+  search: ToolRegistration;
   /** Offered only to the root conversation of a background run. */
   submitResult?: ToolRegistration;
   /** Offered only to the root conversation of a run that may ask. */
@@ -1819,7 +1870,7 @@ function skillTools(deps: Deps): ToolRegistration[] {
         gateArgs: (a) => ({ slug: clean(a.slug) }),
         run: async ({ core, task }, args) => {
           const res = await core.loadTaskSkill(task.taskId, { slug: clean(args.slug) });
-          return { value: res as unknown as JsonValue };
+          return { value: res as unknown as JsonValue, names: res.instructions };
         },
       },
       deps,
@@ -2182,9 +2233,19 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
             context,
           );
         }
+        const named = res.names
+          ? toolsNamedIn(
+              res.names,
+              (await api.agent(context)).deferred.map((t) => ({ name: t.name, full: deps.fullNames?.get(t.name) ?? t.name })),
+            )
+          : [];
         await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
         return {
-          output: text(JSON.stringify(res.value)),
+          output: [
+            ...text(JSON.stringify(res.value)),
+            ...(named.length ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`) : []),
+          ],
+          ...(named.length ? { control: { addTools: named } } : {}),
           details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
         };
       } catch (err) {
@@ -2196,7 +2257,9 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
 }
 
 /** Build the extension from the tools the MCP servers declared. */
-export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtension {
+export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtension {
+  const fullNames = new Map<string, string>();
+  const deps: Deps = { ...given, fullNames };
   const byName = new Map<string, ToolRegistration>();
   for (const t of tools)
     byName.set(`${t.server}.${t.name}`, bridgeTool(t, deps));
@@ -2252,8 +2315,70 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
     if (def.delegates.includes(SUBAGENT) && (!scope || scope.length)) out.push(delegate);
     return out;
   };
-  const fullNames = new Map([...byName].map(([full, tool]) => [tool.name, full]));
-  const delegate = delegateTool(deps, toolsFor, fullNames.set(memRead.name, "memory.read"));
+  for (const [full, tool] of byName) fullNames.set(tool.name, full);
+  fullNames.set(memRead.name, "memory.read");
+  const domainOf = (tool: string) => fullNames.get(tool)?.split(".")[0];
+  const domainInfo = (domain: string): ToolDomain | undefined => {
+    const meta = deps.connectorMeta?.get(domain);
+    const builtin = BUILTIN_DOMAINS[domain];
+    if (!meta && !builtin) return undefined;
+    const name = meta?.display_name?.trim() ?? "";
+    return {
+      description: (meta?.description?.trim() || builtin?.description) ?? "",
+      ...(name && !BUILTIN_MCP_SERVERS.has(domain) && name.toLowerCase().replace(/[^a-z0-9]/g, "") !== domain.replace(/[^a-z0-9]/g, "") ? { name } : {}),
+      ...(builtin?.keywords ? { keywords: builtin.keywords } : {}),
+      ...(builtin?.not ? { not: builtin.not } : {}),
+      ...(meta?.instructions?.trim() ? { instructions: meta.instructions.trim() } : {}),
+      ...(meta?.access_mode === "read_write" ? { tag: " [read/write, approval-gated]" } : {}),
+    };
+  };
+  const search = toolSearchTool({
+    domainOf,
+    domains: domainInfo,
+    onSearch: async (api, query, outcome, context) => {
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      if (!task?.taskId) return;
+      const { load, present, more } = outcome;
+      const nothing = !load.length && !present.length && !more.length;
+      // The words searched for can quote the conversation, so they go in the run's own log and not in the trace.
+      await tracer.startActiveSpan(`execute_tool ${TOOL_SEARCH}`, async (span) => {
+        span.setAttributes({
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": TOOL_SEARCH,
+          "conclave.task_id": task.taskId,
+          "conclave.role": task.role,
+          "conclave.space_id": task.spaceId,
+          "conclave.tool_search.loaded": load,
+          "conclave.tool_search.present": present,
+          "conclave.tool_search.nothing_found": nothing,
+        });
+        span.end();
+      });
+      const at = new Date(api.now()).toISOString();
+      // Whole names only, as the report on tools reads them back (`toolUsage`).
+      const names = (list: string[]) => {
+        const out: string[] = [];
+        for (const n of list.map((n) => fullNames.get(n) ?? n)) if ([...out, n].join(", ").length < 760) out.push(n);
+        return out.join(", ");
+      };
+      const detail = load.length ? `loaded ${names(load)}` : present.length ? `already there: ${names(present)}` : more.length ? "only weak matches" : "nothing found";
+      await reportStep(
+        deps,
+        task,
+        {
+          stepId: `${task.rootTaskId || task.taskId}:${String(api.taskId)}`,
+          tool: TOOL_SEARCH,
+          label: "Look for tools",
+          replaySafe: true,
+          argsPreview: clipLog(query, 200),
+          startedAt: at,
+        },
+        "done",
+        { detail: clipLog(detail, 800) },
+      ).saved;
+    },
+  });
+  const delegate = delegateTool(deps, toolsFor, fullNames, search);
 
   // Register every possible tool with the extension up front; each conversation enables only its role's.
   const all = new Map<string, ToolRegistration>();
@@ -2261,6 +2386,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   for (const role of Object.keys(AGENTS))
     for (const t of toolsFor(role)) all.set(t.name, t);
   all.set(memRead.name, memRead);
+  if (deps.deferTools) all.set(search.name, search);
   const submitResult = deps.resultSchema ? submitResultTool(deps.resultSchema) : undefined;
   if (submitResult) all.set(submitResult.name, submitResult);
   // Known to every run, so that a call still waiting ends properly after questions were turned off.
@@ -2349,6 +2475,7 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
           if (enabledNames.has("delegate")) {
             guideLines.push(
               "- Use `delegate` when a request has several deliverables (e.g. a deck, a workbook and a PDF), independent questions across many sources, or a heavy analysis worth isolating. Gather what the pieces share once, save it in your sandbox if it is data, then call `delegate` for all pieces in the same turn so they run in parallel, each with a short `title`, a self-contained `task`, `seed_paths` for the sandbox files it needs, and `deliverables` for the files you want back.",
+              "- A subagent starts with the common tools and those you have loaded. Name others it will need in `preload_tools`, and tell it in `task` which sources or services to use.",
               "- Set `effort` and `size` to fit each piece: `high` for real reasoning, `low` for mechanical builds and lookups.",
               "- Answer quick lookups and single-step questions yourself, without delegating.",
               "- Each subagent works in its own Python sandbox with the same tools as you. You get its answer and exported files back; check that the pieces agree and write the final answer yourself.",
@@ -2372,31 +2499,37 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
             `These data services could not be reached right now and their tools are unavailable: ${deps.unavailableServers.join(", ")}. Tell the user clearly if their question needs them instead of guessing.`,
           );
         }
-        // When progressive tool discovery is active, provide a compact 1-line-per-domain directory of permitted
-        // deferred tools so the model knows what domains exist to search via `tool_search`. Loaded ones stay counted, so
-        // that this text is the same before and after a search.
-        const deferredDomains = new Map<string, number>();
-        const searchable = enabledNames.has("tool_search")
-          ? [...input.agent.tools.filter((t) => t.deferred), ...(input.agent.deferred ?? [])]
-          : [];
-        for (const dt of searchable) {
-          const dom = dt.name.includes("__") ? dt.name.split("__", 1)[0]! : dt.name;
-          deferredDomains.set(dom, (deferredDomains.get(dom) ?? 0) + 1);
+        if (deps.unconnectedServices?.length) {
+          parts.push(
+            [
+              "These connected services exist but can't be used in this run. If the request needs one, say which and what to do about it, instead of guessing or saying that there is no such service:",
+              ...deps.unconnectedServices.map((s) => `- ${s}`),
+            ].join("\n"),
+          );
         }
-        if (deferredDomains.size > 0) {
-          const lines: string[] = [
-            "<available_tools>",
-            "Additional permitted tools are available on demand via `tool_search` (search by keyword or domain name to load their schemas):",
-          ];
-          for (const [dom, count] of [...deferredDomains.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-            const meta = deps.connectorMeta?.get(dom);
-            const desc = (meta?.description || BUILTIN_DOMAIN_HINTS[dom] || meta?.display_name || dom).trim();
-            const modeTag = meta?.access_mode === "read_write" ? " [read/write, approval-gated]" : "";
-            const instr = meta?.instructions?.trim() ? ` Guidance: ${meta.instructions.trim()}` : "";
-            lines.push(`- ${dom} (${count} tool${count === 1 ? "" : "s"})${modeTag}: ${desc}.${instr}`);
-          }
-          lines.push("</available_tools>");
-          parts.push(lines.join("\n"));
+        // Loaded tools stay on the list, so that this text is the same before and after a search.
+        const loadable = enabledNames.has(TOOL_SEARCH)
+          ? [...input.agent.tools.filter((t) => t.deferred), ...(input.agent.deferred ?? [])].map((t) => t.name)
+          : [];
+        const directory = toolDirectory(loadable, domainOf, domainInfo);
+        if (directory.length) {
+          parts.push(
+            [
+              "<finding_tools>",
+              "- You have more tools than you are offered at once. Before you answer from memory what a tool could look up, work around a missing tool, or say that something isn't possible or available, look under <available_tools> and load what fits with `tool_search`.",
+              "- Prefer a tool made for the job, a connected service or a house calculator to writing the same thing yourself in Python.",
+              "- If a search finds nothing, try once more with other words or with a domain's name. If there is still nothing, say what was missing.",
+              "</finding_tools>",
+              "<available_tools>",
+              "Additional permitted tools are available on demand via `tool_search` (by what you want to do, by the exact names below, or by domain name):",
+              ...directory,
+              "</available_tools>",
+            ].join("\n"),
+          );
+        }
+        const notes = domainNotes([...enabledNames], new Set(loadable.flatMap((t) => domainOf(t) ?? [])), domainOf, domainInfo);
+        if (notes.length) {
+          parts.push(["<connected_services>", "About the services some of your tools belong to:", ...notes, "</connected_services>"].join("\n"));
         }
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||
@@ -2428,5 +2561,5 @@ export function conclaveExtension(tools: McpTool[], deps: Deps): ConclaveExtensi
   });
   const mayAsk =
     deps.canAsk && !deps.isBackground && !deps.resultSchema && !patternMatchesAny(disabledTools, ASK_FULL_NAME);
-  return { extension, toolsFor, ...(submitResult ? { submitResult } : {}), ...(mayAsk ? { ask } : {}) };
+  return { extension, toolsFor, search, ...(submitResult ? { submitResult } : {}), ...(mayAsk ? { ask } : {}) };
 }

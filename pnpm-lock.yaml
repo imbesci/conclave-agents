@@ -37,6 +37,9 @@ importers:
       '@earendil-works/pi-ai':
         specifier: 1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.4)(zod@4.6.7)
+      '@earendil-works/pi-codemode':
+        specifier: 1.10.0
+        version: 1.10.0
       '@earendil-works/pi-durable':
         specifier: 1.10.0
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(esbuild@0.28.2)(google-auth-library@10.9.1)(ws@8.23.4)(zod@4.6.7)

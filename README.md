@@ -37,6 +37,20 @@ connection with it, calls, and closes. The result's `_meta.conclave` labels and 
 conversation; core's read log is the record delivery and flow checks trust. Calls are replay-safe: reads are, and
 writes are idempotent at the server.
 
+**Tools are found by need, name or domain.** A conversation starts with the common tools, the ways into the firm's data
+among them (`EAGER_LEAD_TOOLS`). The others are named in its prompt, by domain, and `tool_search` (`discovery.ts`) loads
+them: by what the work is, by exact names, or a domain at a time. It ranks by a tool's name, description and parameters
+and by the description an admin wrote of its connector (their guidance, if they wrote no description), so a vendor's "List records" is found by "vendor invoices" if the
+connector's description says invoices. It also says when the right tool is there already, and lists the domains when
+nothing matches. A tool that a skill's instructions name (`store1.get`, `store1__get` or `store1.*`) loads with the skill,
+and one that a subagent's brief names is there when it starts. A connector that needs the person's own account and has
+none is named in the prompt with what to do about it. Each search is a step of the run, with its words and what it loaded.
+`test/tool-discovery.test.ts` holds requests and the tools they must find, over what the real servers say of their tools:
+run `test/catalog/export.py` after a description changed in conclave-data or conclave-sandbox. The search matches words, in
+English as the descriptions are, not meanings: what it can't match, the model picks from the names in its prompt.
+`pnpm tool-report [days]` prints which searches missed and which loaded tools were used, in people's own words.
+`pnpm eval:tools` asks a real model a set of requests and checks which tools it calls; it costs money.
+
 **Approvals hold no process.** When `actions.email_send` answers `approval_required`, the call records which Pi task
 waits on which approval, then parks on a signal keyed by the approval id. The activation ends ("asleep"), and the
 workflow waits. When the requester decides in the edge, core records it and the edge calls
@@ -76,7 +90,7 @@ The count is part of the stored history, so it survives a restart.
 | `effort` low, medium, high | the person's level, else `subagent_thinking_level`, else medium | the person's level if they set one, and what the model supports |
 | `size` small, medium, large: 12, 25, 40 turns | medium | `max_subagent_turns`, else 40 |
 | `model` | the lead's | the enabled pool, listed in the tool's description |
-| `preload_tools` | what the lead has loaded with `tool_search` | the subagent's scope |
+| `preload_tools` | what the lead has loaded with `tool_search`, and what `task` names | the subagent's scope |
 | `deliverables` | none | 20 file names |
 
 Each result ends with a `<subagent_status>`: turns used, time, effort and model, the files exported, the deliverables that

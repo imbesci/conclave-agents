@@ -32,6 +32,8 @@ export type FeatureTool = {
     detail?: string;
     labelIds?: number[];
     artifactIds?: string[];
+    /** Text that may name tools to use, such as a skill's instructions. Those it names are loaded. */
+    names?: string;
   }>;
 };
 

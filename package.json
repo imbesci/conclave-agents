@@ -9,7 +9,9 @@
     "test": "vitest run",
     "worker": "node services/worker/src/main.ts",
     "api": "node services/api/src/main.ts",
-    "register-agents": "node packages/agent-defs/src/register.ts"
+    "register-agents": "node packages/agent-defs/src/register.ts",
+    "tool-report": "node services/worker/src/tool-report.ts",
+    "eval:tools": "node packages/harness/eval/main.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

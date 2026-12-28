@@ -213,9 +213,9 @@ describe("the generic subagent", () => {
       { title: "Look wide" },
       (t) =>
         t.answers === 0
-          ? use("tool_search", { query: "store1 search" })
+          ? use("tool_search", { query: "warehouse record by id" })
           : t.answers === 1
-            ? use("store1__search", { query: "Northwind" })
+            ? use("store1__get", { record_id: "Northwind" })
             : say("Found."),
       deps({ toolDiscovery: "deferred" }),
     );
@@ -224,10 +224,12 @@ describe("the generic subagent", () => {
     expect(turns.lead[0]!.offered).not.toContain("sandbox__seed_from_parent");
     const [first, second, third] = turns.child;
     expect(first!.offered).toEqual(expect.arrayContaining(["tool_search", "sandbox__python", "sandbox__seed_from_parent"]));
-    expect(first!.offered).not.toContain("store1__search");
+    expect(first!.offered).toContain("store1__search");
+    expect(first!.offered).not.toContain("store1__get");
     expect(first!.system).toContain("<available_tools>");
-    expect(second!.offered).toContain("store1__search");
-    expect(third!.last).toContain("Northwind");
+    expect(first!.system).toContain("<finding_tools>");
+    expect(second!.offered).toContain("store1__get");
+    expect(third!.last).toBe("{}");
   });
 
   it("is limited to allowed_tools, however the lead writes them, and then has them all at once", async () => {
@@ -467,7 +469,7 @@ describe("the generic subagent", () => {
     try {
       const { turns } = await delegate(
         { title: "Look wide" },
-        (t) => (t.answers ? say("Found.") : use("tool_search", { query: "store1 search" })),
+        (t) => (t.answers ? say("Found.") : use("tool_search", { query: "store1__get" })),
         deps({ toolDiscovery: "deferred" }),
       );
       const { messages } = turns.child[1]!;
