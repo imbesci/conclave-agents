@@ -39,6 +39,8 @@ export const CASES: Case[] = [
   { id: "house-calculator", prompt: "Do we have a house calculator for DSCR? List what there is.", want: ["scenarios.list"], avoid: ["sandbox.python"] },
   { id: "edit-workbook", prompt: "In the uploaded workbook art_model1, set cell B4 on the Inputs sheet to 7.5%.", want: ["sandbox.office_mutate"] },
   { id: "review-grid", prompt: "What did the review grid on the data room contracts find about change of control?", want: ["grids.read", "grids.list"] },
+  { id: "other-room", prompt: "Find the Falcon refinancing model I built in another room last month.", want: ["conclave.find_work"] },
+  { id: "needs-me", prompt: "What's waiting for me in Conclave this morning?", want: ["conclave.needs_me"] },
   { id: "vague-connector", prompt: "Which supplier bills are still unpaid?", want: ["netsuite.list_rec"] },
   { id: "no-shared-word", prompt: "What do we still owe Acme?", want: ["netsuite.list_rec"] },
   { id: "exact-connector", prompt: "Pull the open vendor invoices from NetSuite.", want: ["netsuite.list_rec"] },

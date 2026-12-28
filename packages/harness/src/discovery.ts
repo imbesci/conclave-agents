@@ -62,7 +62,8 @@ const firstLine = (s: string) => clip(s.trim().split(/\r?\n/)[0] ?? "", 200);
 /** Words of a request that say nothing of what it is about. The first line is what the ranker leaves out itself. */
 const FILLER = new Set(
   ("a an and are as at be by for from in is it of on or that the this to with " +
-    "about all also am any anything can could did do does find get give had has have help how i into its last like look make me my need new now one our out over please say see should show so some something tell than them then there these they thing tool tools us use using want was we were what when where which who will would you your").split(" "),
+    "about all also am any anything can could did do does find get give had has have help how i into its last like look make me my need new now one our out over please say see should show so some something tell than them then there these they thing tool tools us use using want was we were what when where which who will would you your " +
+    "s t ll re ve d m").split(" "), // what is left of "what's", "don't" and "I'll"
 );
 /** Matches with one word fewer than the best join it up to this many. */
 const NEAR_MATCHES = 3;

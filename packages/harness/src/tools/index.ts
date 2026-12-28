@@ -1,6 +1,6 @@
 /**
  * Manifest-driven core feature tools (`scenarios.*`, `diagrams.*`, `grids.*`, `monitors.*`,
- * `workflow_state.*`, `digest.*`, `events.emit`).
+ * `conclave.*`, `workflow_state.*`, `digest.*`, `events.emit`).
  *
  * Core serves the canonical tool schema manifest at `GET /v1/agent-tools/manifest`; `buildFeatureTools` compiles any
  * validated manifest into runnable `FeatureTool` registrations, with the byte-identical `manifest.json` fallback.
@@ -64,6 +64,7 @@ const ALLOWED_REMOTE_NAMESPACES = new Set([
   "scenarios",
   "diagrams",
   "grids",
+  "conclave",
   "monitors",
   "workflow_state",
   "digest",
@@ -182,6 +183,9 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
       }
       if (spec.name === "grids.list" && typeof args.query === "string" && args.query.trim()) {
         return `List review grids matching "${args.query.trim()}"`;
+      }
+      if (spec.name === "conclave.find_work" && !(typeof args.query === "string" && args.query.trim())) {
+        return "Look at recent work across rooms";
       }
       if (spec.name === "digest.publish") return `Publish digest: ${String(args.title ?? "").slice(0, 60)}`;
       return interpolate(spec.label_template ?? spec.name, args);

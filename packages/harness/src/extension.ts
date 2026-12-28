@@ -171,6 +171,8 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "room_files.read",
   "grids.list",
   "grids.read",
+  "conclave.find_work",
+  "conclave.needs_me",
   "diagrams.list",
   "diagrams.read",
   "scenarios.list",
@@ -331,6 +333,10 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   grids: {
     description: "Data room review grids across uploaded files",
     keywords: "questionnaire extraction diligence answers table compare files",
+  },
+  conclave: {
+    description: "The person's own work in Conclave: search across their rooms and earlier sessions, and their inbox",
+    keywords: "inbox approvals pending todo mentions unread previous chat conversation last week other room my work",
   },
   actions: {
     description: "Outbound actions such as sending email (requires approval)",

@@ -114,6 +114,7 @@ export class FakeCore {
   roomFileSearches: { task: string; body: Record<string, unknown> }[] = [];
   externalReads: { task: string; server: string; items: unknown[] }[] = [];
   gridCalls: { task: string; action: string; body: Record<string, unknown> }[] = [];
+  platformCalls: { task: string; action: string; body: Record<string, unknown> }[] = [];
   toolGates = new Map<
     string,
     {
@@ -615,6 +616,19 @@ export class FakeCore {
       const b = (await body(req)) ?? {};
       this.roomFileSearches.push({ task: parts[2]!, body: b });
       return send(res, 200, { items: [] });
+    }
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "conclave" && parts.length === 5) {
+      const t = this.tasks.get(parts[2]!);
+      if (!t || t.status !== "running") return send(res, 409, { detail: "task is no longer active" });
+      this.platformCalls.push({ task: parts[2]!, action: parts[4]!, body: (await body(req)) ?? {} });
+      if (parts[4] === "needs-me") return send(res, 403, { detail: "What is waiting for a person is private." });
+      return send(res, 200, {
+        items: [{ id: "msg_9", kind: "answer", title: "Falcon", excerpt: "4.4x", room: "Falcon", link: "/spaces/sp_2/messages/msg_9" }],
+        more: false,
+        incomplete: false,
+        problems: [],
+        scope: "Searched everything this person can open in Conclave.",
+      });
     }
     if (
       req.method === "POST" &&

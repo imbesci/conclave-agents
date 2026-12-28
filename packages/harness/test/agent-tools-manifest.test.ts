@@ -48,10 +48,10 @@ describe("agent-tools manifest and feature tool safety", () => {
       assert.ok(addr && typeof addr === "object");
       const core = new CoreClient({ sessionUrl: `http://127.0.0.1:${addr.port}` });
 
-      // First call fails -> falls back to built-in 21 tools and does NOT pin failure in cache.
+      // First call fails -> falls back to built-in tools and does NOT pin failure in cache.
       const fallback = await loadFeatureTools(core);
       assert.equal(requests, 1);
-      assert.equal(fallback.length, 21);
+      assert.equal(fallback.length, 23);
 
       // Core recovers -> next call hits HTTP endpoint and uses remote manifest.
       mode = "ok";
@@ -71,7 +71,7 @@ describe("agent-tools manifest and feature tool safety", () => {
   });
 
   it("ensures every array schema has `items` and preserves rich descriptions + parity with core manifest", () => {
-    assert.equal(CORE_TOOL_MANIFEST.length, 21);
+    assert.equal(CORE_TOOL_MANIFEST.length, 23);
     const missingItems: string[] = [];
     const walk = (node: unknown, loc: string) => {
       if (!node || typeof node !== "object") return;
@@ -96,7 +96,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "5c1cdd417eec12f60a681e57644d2db11b4d11645beb000cdb6533fede64e0a6");
+    assert.equal(sha256, "4269eaa20e9ac779be39489ffe488ef8b75c9820ae9f556b2846ea3c2cf3cd33");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
@@ -221,10 +221,10 @@ describe("agent-tools manifest and feature tool safety", () => {
       },
     } as unknown as CoreClient;
     const first = await loadFeatureTools(syncThrowCore);
-    assert.equal(first.length, 21);
+    assert.equal(first.length, 23);
     const second = await loadFeatureTools(syncThrowCore);
     assert.equal(calls, 2);
-    assert.equal(second.length, 21);
+    assert.equal(second.length, 23);
     clearFeatureToolCache();
   });
 });

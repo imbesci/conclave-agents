@@ -63,6 +63,9 @@ const REQUESTS: [string, string[]][] = [
   ["DCF model", ["scenarios__create", "scenarios__run"]],
   ["IRR calculator", ["scenarios__create", "scenarios__run", "scenarios__list"]],
   ["data room questionnaire answers", ["grids__read", "grids__list"]],
+  ["what is waiting for me", ["conclave__needs_me"]],
+  ["my inbox", ["conclave__needs_me"]],
+  ["find my earlier work in another room", ["conclave__find_work"]],
   ["vendor invoices", ["netsuite__list_rec"]],
   ["accounts payable", ["netsuite__list_rec"]],
   // Not used while the descriptions were written.
