@@ -222,6 +222,28 @@ describe("the agents API", () => {
     warn.mockRestore();
   });
 
+  it("moves queued runs to the Bedrock default when an admin leaves OpenRouter, and offers only Bedrock", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
+    core.runtimeConfigOverride = {
+      model_provider: "bedrock",
+      lead_model: arn,
+      specialist_model: "",
+      enabled_models: on("bedrock", [{ id: arn, name: "Team Sonnet", note: "" }, NOVA]),
+      model_pools: { openrouter: [SONNET, CUSTOM], bedrock: [{ id: arn, name: "Team Sonnet", note: "" }, NOVA] },
+    };
+    const launch = (launch_id: string, model_id: string) => ({ launch_id, task_id: core.root("lead").task_id, prompt: "Go", model_id });
+    core.launches.push(launch("lnc_or", SONNET.id), launch("lnc_arn", arn));
+    expect(await launchOnce(client, temporal)).toBe(2);
+    expect(started.map((a) => a.modelId)).toEqual([undefined, arn]);
+    warn.mockRestore();
+
+    expect((await run(SONNET.id)).status).toBe(400);
+    expect((await run(arn)).status).toBe(201);
+    const cat = await (await fetch(`${base}/v1/models`)).json();
+    expect([cat.provider, cat.default_model, ...cat.models.map((m: { id: string }) => m.id)]).toEqual(["bedrock", arn, arn, NOVA.id]);
+  });
+
   it("keeps a queued run's model when it can't read which are enabled", async () => {
     const spy = vi.spyOn(client, "runtimeConfig");
     for (const failure of [() => Promise.reject(new Error("core is away")), () => Promise.resolve(undefined)]) {

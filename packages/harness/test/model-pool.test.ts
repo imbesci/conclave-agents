@@ -93,6 +93,8 @@ async function run(role: string, over: Partial<RunInput> = {}, l = live()) {
   return { out, used: l.used, task };
 }
 
+const title = (cfg: object, asked?: string) => resolveTitleModel(live().deps.models, "amazon-bedrock", cfg, asked)?.id;
+
 describe("a run with a provider an admin chose", () => {
   it("uses the lead model where no specialist is set, whatever the environment names", async () => {
     core.runtimeConfigOverride = bedrock([NOVA], NOVA);
@@ -119,6 +121,18 @@ describe("a run with a provider an admin chose", () => {
     expect((await run("lead", { modelId: SONNET })).used).toEqual([SONNET]);
     expect((await run("lead", { modelId: HAIKU })).used).toEqual([NOVA]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(HAIKU));
+  });
+
+  it("uses the Bedrock default for a run that names an OpenRouter model, for every role", async () => {
+    // As when it was queued before an admin moved from OpenRouter to Bedrock. The old list is still saved.
+    const cfg = bedrock([NOVA, SONNET], NOVA);
+    core.runtimeConfigOverride = { ...cfg, model_pools: { ...cfg.model_pools, openrouter: list(["anthropic/claude-sonnet-4.5"]) } };
+    for (const role of ["lead", "researcher"]) {
+      const { out, used } = await run(role, { modelId: "anthropic/claude-sonnet-4.5", thinkingLevel: "high" });
+      expect(out.kind).toBe("done");
+      expect(used).toEqual([NOVA]);
+    }
+    expect(title(cfg, "anthropic/claude-sonnet-4.5")).toBe(NOVA);
   });
 
   it("fails with the reason when none of the enabled models can run", async () => {
@@ -200,8 +214,6 @@ describe("a run where no admin chose the provider", () => {
 });
 
 describe("the title of a session", () => {
-  const title = (cfg: object, asked?: string) => resolveTitleModel(live().deps.models, "amazon-bedrock", cfg, asked)?.id;
-
   it("is written by an enabled model once an admin chose the provider", () => {
     vi.stubEnv("CONCLAVE_TITLE_MODEL_ID", HAIKU);
     expect(title(bedrock([SONNET, NOVA], NOVA))).toBe(NOVA);
