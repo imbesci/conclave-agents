@@ -76,6 +76,17 @@ export type TaskCalculatorCatalogItem = {
   category?: string;
   inputs?: string[];
   outputs?: string[];
+  /** The figures the firm requires this calculator for. */
+  required_for?: string[];
+};
+
+/** A required figure an answer states that no house calculator backs. */
+export type MissingHouseFigure = {
+  figure: string;
+  status: "not_run" | "example" | "mismatch";
+  stated?: string;
+  title?: string;
+  slug?: string;
 };
 
 export type TaskRecord = {
@@ -486,6 +497,16 @@ export class CoreClient {
 
   listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
+  }
+
+  /** The required figures in this answer that didn't come from their house calculator. */
+  async checkHouseFigures(taskId: string, text: string): Promise<MissingHouseFigure[]> {
+    const res = await this.ok<{ missing?: MissingHouseFigure[] }>(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/calculators/check`,
+      { text },
+    );
+    return res.missing ?? [];
   }
 
   /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */

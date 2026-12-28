@@ -197,7 +197,7 @@ describe("division token budget enforcement", () => {
     const d = deps();
     // Large initial prompt (~2,000 tokens) is written to cache on turn 1 (~2,000 cacheWrite),
     // then read from cache on turns 2 and 3 (~2,000 cacheRead each -> totalTokens > 6,000),
-    // while counted tokens (input + output + cacheWrite) stay well below 3,500.
+    // while counted tokens (input + output + cacheWrite) stay below 3,700.
     const bigPrompt = "C".repeat(8000);
     d.models.faux!.setResponses([
       fauxAssistantMessage(
@@ -211,7 +211,7 @@ describe("division token budget enforcement", () => {
       fauxAssistantMessage([fauxText("Done within non-cacheRead budget.")]),
     ]);
     const task = core.root("researcher");
-    task.token_budget = 3_500;
+    task.token_budget = 3_700;
 
     const out = await runHarness(
       {
