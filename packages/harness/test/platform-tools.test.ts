@@ -8,11 +8,13 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { AGENTS } from "@conclave/agent-defs";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { NEVER_REPLAY_SAFE_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
+import { forRun, NEVER_REPLAY_SAFE_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
+import { CORE_TOOL_MANIFEST } from "../src/tools/index.ts";
 import { FakeCore } from "./fakes.ts";
 
 const TOOLS = ["conclave.find_work", "conclave.needs_me"];
 const START = "conclave.start_session";
+const MAKERS = [START, "conclave.copy_to_room", "conclave.create_grid", "conclave.post_to_room"];
 let core: FakeCore;
 beforeAll(async () => {
   core = await new FakeCore().start();
@@ -22,12 +24,19 @@ afterAll(() => core.stop());
 it("belongs to the lead, and to no role that runs in the background", () => {
   expect(AGENTS.lead.tools).toEqual(expect.arrayContaining(TOOLS));
   for (const role of ["extractor", "checker", "watcher"] as const) {
-    for (const tool of [...TOOLS, START]) expect(AGENTS[role].tools).not.toContain(tool);
+    for (const tool of [...TOOLS, ...MAKERS]) expect(AGENTS[role].tools).not.toContain(tool);
   }
   for (const tool of TOOLS) expect(REPLAY_SAFE_TOOLS.has(tool)).toBe(true);
-  expect(AGENTS.lead.tools).toContain(START);
-  expect(REPLAY_SAFE_TOOLS.has(START)).toBe(false);
-  expect(NEVER_REPLAY_SAFE_TOOLS.has(START)).toBe(true);
+  for (const tool of MAKERS) {
+    expect(AGENTS.lead.tools).toContain(tool);
+    expect(REPLAY_SAFE_TOOLS.has(tool)).toBe(false);
+    expect(NEVER_REPLAY_SAFE_TOOLS.has(tool)).toBe(true);
+    const model = tool.replace(".", "__");
+    expect(forRun([{ name: model } as never], "child")).toEqual([]);
+    const spec = CORE_TOOL_MANIFEST.find((t) => t.name === tool)!;
+    expect(spec).toMatchObject({ replay: "unsafe", include_call_id: true, log_as: "conclave.confirm", label_template: "Ask for a confirmation" });
+    expect(spec.body_fields).toEqual(Object.keys((spec.parameters as { properties: object }).properties));
+  }
 });
 
 it("sends core only the search, and passes a refusal on to the model", async () => {

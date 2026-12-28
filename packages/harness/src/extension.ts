@@ -192,6 +192,9 @@ export const REPLAY_SAFE_TOOLS = new Set([
 /** Side-effecting or mutating tools that may NEVER be promoted to replay-safe via dynamic config. */
 export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "conclave.start_session",
+  "conclave.copy_to_room",
+  "conclave.create_grid",
+  "conclave.post_to_room",
   "sandbox.acquire",
   "sandbox.load_data",
   "sandbox.seed_from_parent",
@@ -219,7 +222,8 @@ const COLLECT_TOOL = piToolName("sandbox", "copy_from_subagent");
 /** A subagent's sandbox ends with its lead's task, so it can't reset or release one, and it has no subagents to copy
  * from. Core and the sandbox refuse these too. */
 const CHILD_DENIED_TOOLS = new Set([
-  piToolName("sandbox", "reset"), piToolName("sandbox", "release"), piToolName("conclave", "start_session"), COLLECT_TOOL,
+  piToolName("sandbox", "reset"), piToolName("sandbox", "release"), piToolName("conclave", "start_session"),
+  piToolName("conclave", "copy_to_room"), piToolName("conclave", "create_grid"), piToolName("conclave", "post_to_room"), COLLECT_TOOL,
 ]);
 
 const SEED_TOOL = piToolName("sandbox", "seed_from_parent");
@@ -338,8 +342,8 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "questionnaire extraction diligence answers table compare files",
   },
   conclave: {
-    description: "The person's own work in Conclave: search across their rooms and earlier sessions, their inbox, and starting a new session",
-    keywords: "start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work",
+    description: "The person's own work in Conclave: search across their rooms and earlier sessions, their inbox, starting a new session, setting up a review grid, and copying or posting to another room",
+    keywords: "start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work review grid table questions across files copy calculator diagram post share hand off answer to another room",
   },
   actions: {
     description: "Outbound actions such as sending email (requires approval)",
