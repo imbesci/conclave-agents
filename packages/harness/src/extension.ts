@@ -188,6 +188,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "sandbox.office_slide_packs",
   "sandbox.office_slide_pack_inspect",
   "sandbox.office_inspect",
+  "sandbox.office_preview_slides",
   "sandbox.office_export_html",
 ]);
 
@@ -246,6 +247,7 @@ const SERVER_GATED_TOOLS = new Set([
   "sandbox.export",
   "sandbox.snapshot",
   "sandbox.office_inspect",
+  "sandbox.office_preview_slides",
   "sandbox.office_export_html",
   "sandbox.office_create",
   "sandbox.office_mutate",
@@ -293,6 +295,7 @@ export const EAGER_LEAD_TOOLS = new Set([
   "sandbox__export",
   "sandbox__office_create",
   "sandbox__office_inspect",
+  "sandbox__office_preview_slides",
   "sandbox__render_deliverable",
   "sandbox__copy_from_subagent",
   "memory__read",
@@ -1010,8 +1013,24 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           }
           const summary = summarizeBridgeResult(full, result.text, result.isError);
           await recordStep(summary.status, { detail: summary.detail, error: summary.error });
+          let output: (({ type: "text"; text: string }) | { type: "image"; data: string; mimeType: string })[] = text(result.text);
+          if (isBuiltin && !result.isError && result.images?.length) {
+            const agentState = await api.snapshot(AgentDoc, api.conversationId, context).catch(() => undefined);
+            const activeModel = agentState?.model
+              ? api.models.getModel(agentState.model.provider, agentState.model.modelId)
+              : undefined;
+            const supportsImage =
+              !activeModel || !Array.isArray(activeModel.input) || activeModel.input.includes("image");
+            if (supportsImage) {
+              output = [...output, ...result.images];
+            } else {
+              output = text(
+                `${result.text}\n[Visual slide images omitted because the active model does not accept image inputs; inspect the structured qa report above.]`,
+              );
+            }
+          }
           return {
-            output: text(result.text),
+            output,
             isError: result.isError,
             details: {
               labels: meta?.label_ids ?? [],
@@ -1701,10 +1720,16 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
   if (makers.length) {
     const pdf = tools.has("sandbox__render_deliverable");
     const inspect = tools.has("sandbox__office_inspect");
+    const preview = tools.has("sandbox__office_preview_slides");
     const packs = tools.has("sandbox__office_slide_packs") || tools.has("sandbox__office_slide_pack_inspect");
     lines.push(
       `- Make .pptx, .docx${pdf ? " and .pdf" : ""} files with ${makers.map((t) => `\`${t}\``).join(" or ")}, never by writing their XML, unless the request can't be met that way. For branded or corporate .pptx/.potx decks${packs ? " (discover approved firm, division, group, or room slide packs on demand with `sandbox__office_slide_packs` / `sandbox__office_slide_pack_inspect` — active defaults apply automatically!)" : ""}${inspect ? " or uploaded room templates (inspect them first with `sandbox__office_inspect` to read their layouts, theme colors, sample slides and harvested icons)" : ""}, pass \`slide_pack\`, \`template_artifact_id\`/\`template_path\`, custom \`theme\`/\`brand\` (colors, fonts, logos, footer), corporate/vector \`icon\` fields, \`icon_items\`, \`steps\`, or \`clone_slide\`. Limits: charts in a .pptx are pictures (tables and icons are native vectors/SVGs); a .docx takes no charts or images${pdf ? "; a .pdf is a plain text memo, so use `reportlab` for one with charts, images or styled tables" : ""}.`,
     );
+    if (preview) {
+      lines.push(
+        "- Every PowerPoint created or edited returns an automated geometric/visual `qa` report (`score`, `passed`, `issues`). Always inspect `qa` and call `sandbox__office_preview_slides` to visually inspect rendered slide images before finishing, fixing any overlap, clipping, contrast, or layout issue with `sandbox__office_mutate` or a revised build.",
+      );
+    }
   }
   if (tools.has("sandbox__export")) {
     lines.push("- Export a complete first version of a file early with `sandbox__export` (the Office tools export what they make), then improve it and export it again.");

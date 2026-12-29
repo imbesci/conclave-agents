@@ -47,8 +47,15 @@ export type ConclaveMeta = {
   approval_id: string | null;
 };
 
+export type McpImageContent = {
+  type: "image";
+  data: string;
+  mimeType: "image/png" | "image/jpeg";
+};
+
 export type McpResult = {
   text: string;
+  images?: McpImageContent[];
   isError: boolean;
   conclave: ConclaveMeta | undefined;
 };
@@ -602,13 +609,41 @@ export class McpBridge {
         undefined,
         { timeout: effectiveTimeout },
       );
-      const content = (result.content ?? []) as { type: string; text?: string }[];
-      const text = content.map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type}]`)).join("\n");
+      const content = (result.content ?? []) as { type: string; text?: string; data?: string; mimeType?: string }[];
+      const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
+      const images: McpImageContent[] = [];
+      let imageB64Bytes = 0;
+      const textParts: string[] = [];
+      for (const c of content) {
+        if (c.type === "text") {
+          textParts.push(c.text ?? "");
+        } else if (
+          isBuiltin &&
+          c.type === "image" &&
+          (c.mimeType === "image/png" || c.mimeType === "image/jpeg") &&
+          typeof c.data === "string" &&
+          c.data.length > 0 &&
+          c.data.length <= 500_000 &&
+          images.length < 8 &&
+          imageB64Bytes + c.data.length <= 3_000_000
+        ) {
+          images.push({ type: "image", data: c.data, mimeType: c.mimeType });
+          imageB64Bytes += c.data.length;
+        } else {
+          textParts.push(`[${c.type}]`);
+        }
+      }
+      const text = textParts.join("\n");
       // Never trust _meta.conclave from non-builtin external MCP servers (P2-M3).
-      const meta = BUILTIN_MCP_SERVERS.has(server)
+      const meta = isBuiltin
         ? ((result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined)
         : undefined;
-      return { text, isError: Boolean(result.isError), conclave: meta };
+      return {
+        text,
+        ...(images.length ? { images } : {}),
+        isError: Boolean(result.isError),
+        conclave: meta,
+      };
     } finally {
       await client.close();
     }

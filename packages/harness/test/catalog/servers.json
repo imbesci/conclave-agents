@@ -282,7 +282,7 @@
  {
   "server": "sandbox",
   "name": "office_create",
-  "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or corporate-branded PowerPoint (.pptx with corporate template inheritance, custom Brand Kits, vector icons, logos, images, KPI cards, high-DPI charts, styled tables, multi-column cards, icon grids, process timelines, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX corporate templates & branding:\n- Approved corporate slide packs: if this workspace has a global/division/group/space default slide pack, `office_create(format='pptx')` automatically uses it (with its Slide Masters, layouts, theme, logos, fonts, and accessibility-labeled corporate icons!). Pass `slide_pack='<slug>'` to pick a specific approved variant (discover packs with `office_slide_packs`, inspect layouts & icons with `office_slide_pack_inspect`), or `slide_pack='none'` / `use_default_slide_pack=False` to opt out.\n- Or pass `template_artifact_id` or `template_path` (a corporate `.pptx` or `.potx` file uploaded to this room) to inherit its real Slide Master, named Slide Layouts, placeholders, slide dimensions, logos, theme colors, fonts, and harvested icons. Inspect the template first with `office_inspect(template_only=True)`.\n- Pass `theme` as a preset ('institutional', 'midnight', 'forest', 'executive_slate', 'burgundy', 'warm_sand', 'cobalt_dark') OR a custom Brand Kit dict (`{primary, accent, bg?, is_dark?, heading_font?, body_font?, chart_palette?, ...}`), and/or `brand`: `{brand_name?, footer_text?, colors?: {...}, heading_font?, body_font?, logo_path?|logo_artifact_id?, logo_dark_path?|logo_dark_artifact_id?, logo_position?, logo_width_in?, font_paths?, font_artifact_ids?, use_theme_colors?, update_template_theme?: bool}` (set `update_template_theme: true` to also rewrite the template's `theme1.xml` color/font scheme).\nFor PPTX, each item in `sections` is one slide and supports:\n- `heading` (str), optional `kicker`, `subtitle`, `layout` ('section' for divider, 'icon_grid', 'process', OR a template layout name/index/role like 'Two Content' or 'Title Only'), `notes` (speaker notes)\n- `clone_slide` (int, with template): clone a specific sample slide from the template intact, with optional `replacements` (`{find: replace}` or `[{find, replace, source_id?}]`), `shape_updates`, `table_updates`, and `image`\n- `metrics` (2-4 KPI cards): `{label, value, delta?, tone?: 'positive'|'negative'|'warning', icon?}`\n- `chart`: `{type: 'bar'|'horizontal_bar'|'grouped_bar'|'stacked_bar'|'line'|'area'|'donut'|'waterfall', title?, labels: [...], series: [{name, values: [...]}], value_prefix?, value_suffix?, totals?: [...]}` (auto-colored from brand/template)\n- `table`: `{columns: [...], rows: [[...]], total_row?: bool, footnote?: str}`\n- `columns` (2-3 cards): `{heading, icon?, bullets?: [...], text?, tone?}`\n- `icon_items` (or `items` with `icon`, 2-6 executive capability cards): `{icon, heading, text?, bullets?, tone?}`\n- `steps` (2-5 horizontal process/timeline stages): `{number?, date?, icon?, heading, text?, bullets?, tone?}`\n- `image`: `{path?|artifact_id?, caption?, position?: 'right'|'left'|'top'|'full', fit?: 'contain'|'cover'}`\n- `bullets` (supports `**Bold lead:** text`), `text`, `callout`: `{title?, text, tone?, icon?}`.\nIcons are offline vector shapes (e.g. dollar, trending_up, shield_check, users, building, globe, target, rocket, layers, lightbulb, clock, calendar, cpu, database, cloud, leaf, gavel, alert_triangle, check_circle — semantic aliases auto-resolve).",
+  "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or corporate-branded PowerPoint (.pptx with corporate template inheritance, custom Brand Kits, vector icons, logos, images, KPI cards, high-DPI charts, styled tables, multi-column cards, icon grids, process timelines, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX corporate templates & branding:\n- Approved corporate slide packs: if this workspace has a global/division/group/space default slide pack, `office_create(format='pptx')` automatically uses it (with its Slide Masters, layouts, theme, logos, fonts, and accessibility-labeled corporate icons!). Pass `slide_pack='<slug>'` to pick a specific approved variant (discover packs with `office_slide_packs`, inspect layouts & icons with `office_slide_pack_inspect`), or `slide_pack='none'` / `use_default_slide_pack=False` to opt out.\n- Or pass `template_artifact_id` or `template_path` (a corporate `.pptx` or `.potx` file uploaded to this room) to inherit its real Slide Master, named Slide Layouts, placeholders, slide dimensions, logos, theme colors, fonts, and harvested icons. Inspect the template first with `office_inspect(template_only=True)`.\n- Pass `theme` as a preset ('institutional', 'midnight', 'forest', 'executive_slate', 'burgundy', 'warm_sand', 'cobalt_dark') OR a custom Brand Kit dict (`{primary, accent, bg?, is_dark?, heading_font?, body_font?, chart_palette?, ...}`), and/or `brand`: `{brand_name?, footer_text?, colors?: {...}, heading_font?, body_font?, logo_path?|logo_artifact_id?, logo_dark_path?|logo_dark_artifact_id?, logo_position?, logo_width_in?, font_paths?, font_artifact_ids?, use_theme_colors?, update_template_theme?: bool}` (set `update_template_theme: true` to also rewrite the template's `theme1.xml` color/font scheme).\nFor PPTX, each item in `sections` is one slide and supports:\n- `heading` (str), optional `kicker`, `subtitle`, `layout` ('section' for divider, 'icon_grid', 'process', OR a template layout name/index/role like 'Two Content' or 'Title Only'), `notes` (speaker notes)\n- `clone_slide` (int, with template): clone a specific sample slide from the template intact, with optional `replacements` (`{find: replace}` or `[{find, replace, source_id?}]`), `shape_updates`, `table_updates`, and `image`\n- `metrics` (2-4 KPI cards): `{label, value, delta?, tone?: 'positive'|'negative'|'warning', icon?}`\n- `chart`: `{type: 'bar'|'horizontal_bar'|'grouped_bar'|'stacked_bar'|'line'|'area'|'donut'|'waterfall', title?, labels: [...], series: [{name, values: [...]}], value_prefix?, value_suffix?, totals?: [...]}` (auto-colored from brand/template)\n- `table`: `{columns: [...], rows: [[...]], total_row?: bool, footnote?: str}`\n- `columns` (2-3 cards): `{heading, icon?, bullets?: [...], text?, tone?}`\n- `icon_items` (or `items` with `icon`, 2-6 executive capability cards): `{icon, heading, text?, bullets?, tone?}`\n- `steps` (2-5 horizontal process/timeline stages): `{number?, date?, icon?, heading, text?, bullets?, tone?}`\n- `image`: `{path?|artifact_id?, caption?, position?: 'right'|'left'|'top'|'full', fit?: 'contain'|'cover'}`\n- `bullets` (supports `**Bold lead:** text`), `text`, `callout`: `{title?, text, tone?, icon?}`.\nIcons are offline vector shapes (e.g. dollar, trending_up, shield_check, users, building, globe, target, rocket, layers, lightbulb, clock, calendar, cpu, database, cloud, leaf, gavel, alert_triangle, check_circle — semantic aliases auto-resolve).\nEvery created PPTX automatically returns a geometric/visual `qa` report (`score`, `passed`, `issues`); follow up with `office_preview_slides` to visually inspect rendered slide images and verify zero overlap or clipping.",
   "inputSchema": {
    "properties": {
     "format": {
@@ -602,7 +602,7 @@
  {
   "server": "sandbox",
   "name": "office_mutate",
-  "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck/template (.pptx/.potx; mutating a .potx emits a .pptx deck) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations:\n- replace_text: {op, find, replace, slide_index?, source_id?}\n- update_shape_text: {op, slide_index, source_id?|shape_name?, text?|paragraphs?}\n- update_table_cell: {op, slide_index, table_index?, row, col, text}\n- set_speaker_notes: {op, slide_index, notes}\n- add_slide: {op, heading, layout?, bullets?, text?, metrics?, chart?, table?, columns?, icon_items?, steps?, callout?, image?: {path?|artifact_id?}, insert_at?, theme?, brand?, notes?} (automatically inherits deck theme & Slide Layouts)\n- duplicate_slide: {op, slide_index, insert_at?, copy_notes?, replacements?, shape_updates?, table_updates?, image_path?|image_artifact_id?, notes?}\n- replace_image: {op, slide_index, image_path?|image_artifact_id?, shape_name?|source_id?|image_index?}\n- add_image: {op, slide_index, image_path?|image_artifact_id?, x_in?, y_in?, width_in?, height_in?, fit?, name?}\n- add_icon: {op, slide_index, icon, x_in?, y_in?, size_in?, color?, badge?, badge_color?, name?} (supports corporate slide pack icons when `slide_pack` is passed or a workspace default pack provides a matching `pack:...` icon)\n- update_theme: {op, colors?: {...}, heading_font?, body_font?, theme_name?}\n- delete_slide: {op, slide_index} | reorder_slides: {op, order: [...]}",
+  "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck/template (.pptx/.potx; mutating a .potx emits a .pptx deck) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations:\n- replace_text: {op, find, replace, slide_index?, source_id?, include_masters?: bool} (auto-fits text to prevent box overflow; set `include_masters: true` to also replace static text on Slide Masters/Layouts)\n- update_shape_text: {op, slide_index, source_id?|shape_name?, text?|paragraphs?}\n- update_table_cell: {op, slide_index, table_index?, row, col, text}\n- set_speaker_notes: {op, slide_index, notes}\n- add_slide: {op, heading, layout?, bullets?, text?, metrics?, chart?, table?, columns?, icon_items?, steps?, callout?, image?: {path?|artifact_id?}, insert_at?, theme?, brand?, notes?} (automatically inherits deck theme & Slide Layouts)\n- duplicate_slide: {op, slide_index, insert_at?, copy_notes?, replacements?, shape_updates?, table_updates?, image_path?|image_artifact_id?, notes?}\n- replace_image: {op, slide_index, image_path?|image_artifact_id?, shape_name?|source_id?|image_index?}\n- add_image: {op, slide_index, image_path?|image_artifact_id?, x_in?, y_in?, width_in?, height_in?, fit?, name?}\n- add_icon: {op, slide_index, icon, x_in?, y_in?, size_in?, color?, badge?, badge_color?, name?} (supports corporate slide pack icons when `slide_pack` is passed or a workspace default pack provides a matching `pack:...` icon)\n- update_theme: {op, colors?: {...}, heading_font?, body_font?, theme_name?}\n- delete_slide: {op, slide_index} | reorder_slides: {op, order: [...]}",
   "inputSchema": {
    "properties": {
     "operations": {
@@ -686,6 +686,56 @@
    "required": [
     "operations"
    ],
+   "type": "object"
+  }
+ },
+ {
+  "server": "sandbox",
+  "name": "office_preview_slides",
+  "description": "Visually render PowerPoint (.pptx/.potx) slides to PNG/JPEG images AND run automated geometric/visual QA (checking text overflow, title/body/table overlap, edge clipping, WCAG contrast, invisible accents, and table cramping). Call this after `office_create(format='pptx')` or `office_mutate` to visually inspect your rendered slides and fix any formatting issue before delivering! Renders up to 6 slides per call; pass 0-based `slides` (e.g. `[6, 7, 8]`) to inspect remaining slides in longer decks.",
+  "inputSchema": {
+   "properties": {
+    "path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "artifact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "slides": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "integer"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "include_qa": {
+     "default": true,
+     "type": "boolean"
+    }
+   },
    "type": "object"
   }
  },
