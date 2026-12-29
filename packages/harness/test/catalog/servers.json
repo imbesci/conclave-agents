@@ -692,7 +692,7 @@
  {
   "server": "sandbox",
   "name": "office_preview_slides",
-  "description": "Visually render PowerPoint (.pptx/.potx) slides to PNG/JPEG images AND run automated geometric/visual QA (checking text overflow, title/body/table overlap, edge clipping, WCAG contrast, invisible accents, and table cramping). Call this after `office_create(format='pptx')` or `office_mutate` to visually inspect your rendered slides and fix any formatting issue before delivering! Renders up to 6 slides per call; pass 0-based `slides` (e.g. `[6, 7, 8]`) to inspect remaining slides in longer decks.",
+  "description": "Render approximate offline PNG/JPEG slide previews of a PowerPoint (.pptx/.potx) deck AND run automated geometric/visual QA (checking text overflow, title/body/table overlap, edge clipping, WCAG contrast, invisible accents, and table cramping). Previews are an offline raster approximation (useful for spotting layout, spacing, clipping, and color issues; font substitution, rotation, picture backgrounds, and native XML charts are approximate). Call this after `office_create(format='pptx')` or `office_mutate` to inspect your slides before delivering. Renders up to 6 slides per call; pass 0-based `slides` (e.g. `[6, 7, 8]`) to inspect remaining slides in longer decks.",
   "inputSchema": {
    "properties": {
     "path": {

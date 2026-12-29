@@ -587,6 +587,7 @@ function stepLabel(full: string): string {
     "sandbox.office_slide_packs": "List corporate slide packs",
     "sandbox.office_slide_pack_inspect": "Inspect corporate slide pack",
     "sandbox.office_inspect": "Inspect Office document",
+    "sandbox.office_preview_slides": "Preview PowerPoint slides",
     "sandbox.office_export_html": "Extract Office document content",
     "sandbox.office_create": "Create Office document",
     "sandbox.office_mutate": "Edit Office document",
@@ -1688,6 +1689,49 @@ const FINAL_TURN_NOTICE =
  * own would be a second user turn in a row there, and Bedrock wants the turns to alternate. System messages are looked
  * past: one that brings new tools comes last, and Bedrock moves it to the front.
  */
+export const MAX_TOOL_IMAGES_PER_TURN = 12;
+
+/** Keep tool-result images only from the current turn (after the latest assistant message) and cap
+ * them to stay well under Bedrock's 20-image-per-message and Anthropic's 100-image-per-request limits (M5).
+ * Never alters user-uploaded images or persisted history (runs in `beforeRequest` only). */
+export function pruneToolImages(
+  messages: readonly Message[],
+  maxPerTurn = MAX_TOOL_IMAGES_PER_TURN,
+): { messages: Message[]; changed: boolean } {
+  const lastAssistantIdx = messages.findLastIndex((m) => m.role === "assistant");
+  let changed = false;
+  let keptThisTurn = 0;
+  const out = messages.map((msg, idx) => {
+    if (msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
+    const isEarlierTurn = idx <= lastAssistantIdx;
+    let strippedEarlier = 0;
+    let strippedCap = 0;
+    const nextContent: typeof msg.content = [];
+    for (const part of msg.content) {
+      if (part && typeof part === "object" && part.type === "image") {
+        if (isEarlierTurn) {
+          strippedEarlier += 1;
+          changed = true;
+          continue;
+        }
+        if (keptThisTurn >= maxPerTurn) {
+          strippedCap += 1;
+          changed = true;
+          continue;
+        }
+        keptThisTurn += 1;
+      }
+      nextContent.push(part);
+    }
+    if (!strippedEarlier && !strippedCap) return msg;
+    const note = strippedEarlier
+      ? `[${strippedEarlier} earlier slide preview image(s) omitted from prior turn to stay within model image limits; call sandbox__office_preview_slides again if you need to re-inspect them.]`
+      : `[${strippedCap} additional slide preview image(s) omitted to stay within the ${maxPerTurn}-image per-turn limit; inspect remaining slides in a follow-up call.]`;
+    return { ...msg, content: [...nextContent, { type: "text" as const, text: note }] } as Message;
+  });
+  return { messages: changed ? out : [...messages], changed };
+}
+
 export function withNotice(messages: readonly Message[], notice: string, timestamp: number): Message[] {
   const at = messages.findLastIndex((m) => m.role !== "system");
   const last = messages[at];
@@ -1727,7 +1771,7 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
     );
     if (preview) {
       lines.push(
-        "- Every PowerPoint created or edited returns an automated geometric/visual `qa` report (`score`, `passed`, `issues`). Always inspect `qa` and call `sandbox__office_preview_slides` to visually inspect rendered slide images before finishing, fixing any overlap, clipping, contrast, or layout issue with `sandbox__office_mutate` or a revised build.",
+        "- Every PowerPoint created or edited returns an automated geometric/visual `qa` report (`score`, `passed`, `issues`) for the built or edited slides. Inspect `qa` and call `sandbox__office_preview_slides` to visually inspect approximate rendered slide previews before finishing, fixing any overlap, clipping, contrast, or layout issue you introduced with `sandbox__office_mutate` or a revised build.",
       );
     }
   }
@@ -2517,24 +2561,29 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
     },
   });
 
-  // A subagent that calls a tool on its last turn ends without an answer and its work is lost. It is told in time, in
-  // what is sent to the model only: the notices are never part of its history.
+  // Runs before every LLM request (modifies what is sent to the model only; persisted history is untouched):
+  // 1. Prunes tool-result images from earlier turns and caps current-turn tool images (M5).
+  // 2. For subagents nearing maxTurns, appends a wrap-up notice so work is not lost on the final turn.
   const wrapUpHook = hook(GenerationTask, {
     async beforeRequest(request, api, context) {
+      const pruned = pruneToolImages(request.messages);
+      const baseMessages = pruned.messages;
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.delegateTaskId) return undefined;
+      if (!task?.delegateTaskId) return pruned.changed ? { messages: baseMessages } : undefined;
       const maxTurns = (await api.snapshot(AgentDoc, api.conversationId, context))?.maxTurns;
       const turns = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.turns;
-      if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number") return undefined;
+      if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number") {
+        return pruned.changed ? { messages: baseMessages } : undefined;
+      }
       const wrapUp = turns >= maxTurns - 2;
       // Files take the longest to put right, so one that is asked for and not there yet is asked for again earlier.
       const early = task.deliverables?.length && turns > 0 && (turns === Math.floor((maxTurns * 2) / 3) || turns === maxTurns - 4);
-      if (!wrapUp && !early) return undefined;
+      if (!wrapUp && !early) return pruned.changed ? { messages: baseMessages } : undefined;
       const files = task.deliverables?.length
         ? (await api.snapshot(ConclaveSeen, api.conversationId, context))?.files
         : undefined;
       const missing = missingDeliverables(task.deliverables, files);
-      if (!wrapUp && !missing.length) return undefined;
+      if (!wrapUp && !missing.length) return pruned.changed ? { messages: baseMessages } : undefined;
       const final = turns >= maxTurns - 1;
       const told = final ? FINAL_TURN_NOTICE : wrapUp ? WRAP_UP_NOTICE : turnsLeftNotice(maxTurns - turns);
       const left = !missing.length
@@ -2542,7 +2591,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         : final
           ? ` Not exported: ${missing.join(", ")}. Any of these that you saved under that name in your work folder is exported for you.`
           : ` Not exported yet: ${missing.join(", ")}. Export a complete version of each now${wrapUp ? "" : ", then improve it if turns are left"}.`;
-      return { messages: withNotice(request.messages, told + left, api.now()) };
+      return { messages: withNotice(baseMessages, told + left, api.now()) };
     },
   });
 

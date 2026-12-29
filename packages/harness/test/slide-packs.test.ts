@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { describe, expect, it } from "vitest";
 import { slidePackRules, slidePacksSummary } from "../src/slide-packs.ts";
-import { conclaveExtension, ConclaveTask, EAGER_LEAD_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
+import { conclaveExtension, ConclaveTask, EAGER_LEAD_TOOLS, MAX_TOOL_IMAGES_PER_TURN, pruneToolImages, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
 import { McpBridge } from "../src/mcp.ts";
 import type { TaskSlidePackCatalogItem } from "../src/core.ts";
 
@@ -169,5 +169,41 @@ describe("slide-packs context helpers", () => {
     expect(textOnlyOut.output).toHaveLength(1);
     expect(textOnlyOut.output[0].type).toBe("text");
     expect(textOnlyOut.output[0].text).toContain("Visual slide images omitted");
+  });
+
+  it("pruneToolImages strips earlier-turn preview images, preserves user images, and caps current-turn images (M5)", () => {
+    const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" as const };
+    const msgs = [
+      { role: "user" as const, content: [{ type: "text" as const, text: "Check deck" }, img], timestamp: 1 },
+      { role: "assistant" as const, content: [{ type: "text" as const, text: "Checking slide 1-6" }], timestamp: 2 },
+      { role: "toolResult" as const, toolCallId: "c1", toolName: "sandbox__office_preview_slides", content: [{ type: "text" as const, text: "batch 1" }, img, img, img], isError: false, timestamp: 3 },
+      { role: "assistant" as const, content: [{ type: "text" as const, text: "Checking remaining 24 slides in parallel" }], timestamp: 4 },
+      // 4 parallel tool results of 6 images each = 24 images in the current turn (must be capped to 12)
+      ...Array.from({ length: 4 }, (_, i) => ({
+        role: "toolResult" as const,
+        toolCallId: `p${i}`,
+        toolName: "sandbox__office_preview_slides",
+        content: [{ type: "text" as const, text: `p${i}` }, img, img, img, img, img, img],
+        isError: false,
+        timestamp: 5 + i,
+      })),
+    ];
+
+    const res = pruneToolImages(msgs as never);
+    expect(res.changed).toBe(true);
+    // User image untouched
+    expect((res.messages[0].content as unknown[]).filter((c: any) => c.type === "image")).toHaveLength(1);
+    // Earlier-turn toolResult images stripped with notice
+    const oldTr = (res.messages[2] as unknown as { content: { type: string; text?: string }[] }).content;
+    expect(oldTr.filter((c) => c.type === "image")).toHaveLength(0);
+    expect(oldTr.some((c) => c.type === "text" && c.text?.includes("earlier slide preview"))).toBe(true);
+    // Current-turn toolResult images strictly capped at MAX_TOOL_IMAGES_PER_TURN (12)
+    const currentImgs = res.messages
+      .slice(4)
+      .flatMap((m) => (Array.isArray(m.content) ? (m.content as readonly unknown[]) : []))
+      .filter((c: any) => c.type === "image");
+    expect(currentImgs).toHaveLength(MAX_TOOL_IMAGES_PER_TURN);
+    const lastTr = (res.messages[res.messages.length - 1] as unknown as { content: { type: string; text?: string }[] }).content;
+    expect(lastTr.some((c) => c.type === "text" && c.text?.includes("per-turn limit"))).toBe(true);
   });
 });
