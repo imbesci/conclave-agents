@@ -320,6 +320,7 @@ export class CoreClient {
     checkAnswer?: boolean,
     sourceTaintLabelIds?: number[],
     canAsk?: boolean,
+    prompt?: string,
   ): Promise<TaskRecord> {
     const body: Record<string, unknown> = {
       space_id: spaceId,
@@ -334,6 +335,7 @@ export class CoreClient {
       body.source_taint_label_ids = sourceTaintLabelIds;
     if (checkAnswer) body.check_answer = true;
     if (canAsk) body.can_ask = true;
+    if (prompt) body.prompt = prompt;
     return this.ok("POST", "/v1/tasks", body);
   }
 

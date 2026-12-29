@@ -249,6 +249,7 @@ export function createApi(deps: Deps) {
           }
           sourceTaintLabelIds = b.source_taint_label_ids;
         }
+        const promptText = String(b.prompt ?? "");
         const task = await deps.core.createTask(
           b.space_id,
           b.requested_by,
@@ -261,9 +262,9 @@ export function createApi(deps: Deps) {
           b.check_answer === true,
           sourceTaintLabelIds,
           b.can_ask === true,
+          promptText || undefined,
         );
         let workflowId: string;
-        const promptText = String(b.prompt ?? "");
         try {
           workflowId = await startTask(
             deps.temporal,
