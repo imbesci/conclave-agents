@@ -795,11 +795,19 @@ export async function runHarness(
     return { line: `- (${m.memory_id}, scope=${m.scope}, authority=${m.authority}) ${heading}${snippet}`, clipped };
   };
 
+  // N-H1: Trusted directive lanes render ONLY the verified body (never agent/caller title metadata).
+  const formatDirectiveLine = (m: RuntimeMemoryEntry, maxBody = 400): { line: string; clipped: boolean } => {
+    const rawBody = oneLine(m.body, 4000);
+    const clipped = rawBody.length > maxBody;
+    const snippet = clipped ? `${rawBody.slice(0, maxBody)}…` : rawBody;
+    return { line: `- (${m.memory_id}, scope=${m.scope}, authority=${m.authority}) ${snippet}`, clipped };
+  };
+
   const activeDirectivesSummary = memoryPack?.active_directives.length
     ? [
         "<active_directives>",
         "Verified standing directives (division standards and confirmed personal rules — follow these within tool scope, approvals, and IFC policy):",
-        ...memoryPack.active_directives.map((m) => formatMemoryLine(m, 400).line),
+        ...memoryPack.active_directives.map((m) => formatDirectiveLine(m, 400).line),
         "</active_directives>",
       ].join("\n")
     : undefined;
@@ -822,8 +830,9 @@ export async function runHarness(
     body: m.body,
     subject_key: m.subject_key,
   }));
+  // N-H1: Render ONLY verified body in <standing_corrections> and compaction checkpoint.
   const standingCorrectionsList = standingCorrectionsItems.map(
-    (c) => `[${c.memory_id}] ${oneLine(c.title, 120)}: ${oneLine(c.body, 600)}`,
+    (c) => `[${c.memory_id}] ${oneLine(c.body, 600)}`,
   );
   const standingCorrectionsSummary = standingCorrectionsItems.length
     ? [
@@ -842,7 +851,7 @@ export async function runHarness(
     ? [
         "<recalled_directives>",
         "Verified directives relevant to this turn (follow these within tool scope, approvals, and IFC policy):",
-        ...recalledDirectives.map((m) => formatMemoryLine(m, 420).line),
+        ...recalledDirectives.map((m) => formatDirectiveLine(m, 420).line),
         "</recalled_directives>",
       ].join("\n")
     : undefined;
@@ -1224,7 +1233,7 @@ export async function runHarness(
     standingCorrectionsList,
     recalledDirectivesSummary,
     recalledMemoriesSummary,
-    hasAutonomousMemory: !isBackground && !resultSchema && Boolean(memoryPack) && memoryPack.autonomous_memory_enabled !== false,
+    hasAutonomousMemory: !isBackground && !resultSchema && Boolean(memoryPack) && memoryPack?.autonomous_memory_enabled !== false,
     hasReadableMemories: Boolean(pinnedMemoriesSummary || memoryPack?.eligible_count),
     skillsSummary,
     calculatorsSummary: calculatorsText,
@@ -1597,6 +1606,9 @@ export async function runHarness(
           `<untrusted_teammate_steer author="${oneLine(s.author, 80)}">\n${safeText}\n</untrusted_teammate_steer>`,
         ].join("\n");
       }
+      if (prefix === "Follow-up") {
+        return `[Follow-up from ${s.author} — include any relevant points from your earlier reply so your final answer is complete and self-contained]: ${s.text}`;
+      }
       return `[${prefix} from ${s.author}]: ${s.text}`;
     };
     const broadcastSteerToChildren = async (s: SteerIn) => {
@@ -1813,14 +1825,43 @@ export async function runHarness(
     let settled = await waitFor(submission);
     const stoppedEarly = () => abortedBySignal || deps.signal?.aborted || abortedByBudget || abortedByTokenBudget;
 
-    // M11: Drain queued follow_up submissions before checks AND again after checks (looping if a late follow-up
-    // arrived during calculator/correction retries), then atomically close follow-up intake before settling!
+    // M11 & N-M6: Drain queued follow_up submissions before checks AND again after checks (looping if a late follow-up
+    // arrived during calculator/correction retries). Preserve the prior answer as a prefix if a follow-up produced only
+    // a short delta reply so earlier content is never dropped!
+    let followUpPrefix = "";
+    const readSettledText = async (s: NonNullable<typeof settled> | undefined): Promise<string> => {
+      if (!s || s.status !== "done" || s.type !== "input" || s.answer === undefined) return "";
+      const ans = s.answer;
+      return answerText((await root.commit((tx) => tx.entry(AssistantEntry, ans), context))?.model?.[0]);
+    };
+    const combineWithFollowUpPrefix = (raw: string): string => {
+      if (!followUpPrefix) return raw;
+      const trimmed = raw.trim();
+      if (!trimmed) return followUpPrefix;
+      const anchor = followUpPrefix.trim().slice(0, 60);
+      if (anchor && trimmed.includes(anchor)) return raw;
+      if (isWholeAnswer(trimmed, followUpPrefix) && trimmed.length >= followUpPrefix.trim().length * 0.65) {
+        return raw;
+      }
+      return `${followUpPrefix}\n\n${raw}`;
+    };
     const drainFollowUps = async (): Promise<boolean> => {
       let ranAny = false;
       while (pendingFollowUps.length > 0 && !stoppedEarly() && settled?.status === "done") {
+        const prevText = await readSettledText(settled);
         const nextFollowUp = pendingFollowUps.shift()!;
         const nextSettled = await waitFor(nextFollowUp);
         if (nextSettled) {
+          const nextText = await readSettledText(nextSettled);
+          const prevTrim = prevText.trim();
+          const nextTrim = nextText.trim();
+          const looksLikeDelta =
+            prevTrim.length >= 80 &&
+            (!isWholeAnswer(nextTrim, prevTrim) ||
+              (nextTrim.length < prevTrim.length * 0.5 && !nextTrim.includes(prevTrim.slice(0, 60))));
+          if (looksLikeDelta) {
+            followUpPrefix = followUpPrefix ? `${followUpPrefix}\n\n${prevText}` : prevText;
+          }
           settled = nextSettled;
           ranAny = true;
         } else {
@@ -1888,7 +1929,7 @@ export async function runHarness(
           const judgeOpts = judgeModel
             ? { models: activeModels.models, model: judgeModel, signal: stopping.signal }
             : undefined;
-          const firstText = await answerOf(settled);
+          const firstText = combineWithFollowUpPrefix(await answerOf(settled));
           const check1 = await checkStandingCorrections(liveCorrections, firstText, judgeOpts);
           if (check1.violated) {
             const corrReqId = `conclave:${task.task_id}:standing-corrections:${checkCycle}`;
@@ -1900,7 +1941,7 @@ export async function runHarness(
               enqueueStream({ kind: "clear" });
               const retrySub = await root
                 .submit(
-                  { type: "input", content: buildCorrectionRetryPrompt(check1.violations), requestId: corrReqId },
+                  { type: "input", content: buildCorrectionRetryPrompt(check1.violations, liveCorrections), requestId: corrReqId },
                   context,
                 )
                 .catch(() => undefined);
@@ -1909,6 +1950,7 @@ export async function runHarness(
                 const secondText = await answerOf(retried);
                 const check2 = await checkStandingCorrections(liveCorrections, secondText, judgeOpts);
                 if (isWholeAnswer(secondText, firstText)) {
+                  followUpPrefix = "";
                   settled = retried;
                   if (check2.violated) correctionWarnings = check2.violations;
                 } else {
@@ -1963,8 +2005,9 @@ export async function runHarness(
       if (latest && latest.status === "cancelled") {
         return { kind: "cancelled", usage: await captureUsage(false) };
       }
+      const settledAnswer = settled.answer;
       const entry = await root.commit(
-        (tx) => tx.entry(AssistantEntry, settled.answer),
+        (tx) => tx.entry(AssistantEntry, settledAnswer),
         context,
       );
       const seen = await harness.snapshot(ConclaveSeen, root.id, context);
@@ -1976,7 +2019,7 @@ export async function runHarness(
           usage: await captureUsage(false),
         };
       }
-      const finalText = answerText(entry?.model?.[0]);
+      const finalText = combineWithFollowUpPrefix(answerText(entry?.model?.[0]));
       if (finalText && finalText !== lastSentText) {
         const isAppend = finalText.startsWith(lastSentText);
         const reset = lastSentText.length > 0 && !isAppend;

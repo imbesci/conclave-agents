@@ -294,14 +294,14 @@ export function createApi(deps: Deps) {
             );
           });
         }
-        // M16: Fire non-blocking prompt-time memory extraction immediately on substantial interactive chat prompts
-        // so fast follow-up turns inherit corrections even before delivery finishes!
+        // M16 & N-M5: Fire non-blocking prompt-time memory extraction immediately on substantial interactive chat prompts;
+        // worker fetches the canonical stored display prompt from core's extract-context (never rendered templates).
         if (!String(b.requested_by).startsWith("svc:") && promptText.trim().length >= 12) {
           void startMemoryExtract(
             deps.temporal,
             {
               rootTaskId: task.task_id,
-              userText: promptText.slice(0, 6_000),
+              userText: "",
               extractKey: `prompt:${task.task_id}`,
               ...(modelId ? { modelId } : {}),
             },

@@ -155,6 +155,7 @@ export class FakeCore {
     recalled: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
     eligible_count: number;
     has_restricted_discoverable: boolean;
+    autonomous_memory_enabled?: boolean;
   } | null = null;
   memoryToolCalls: Array<{ task: string; op: string; memoryId?: string; body?: unknown }> = [];
   skills: {

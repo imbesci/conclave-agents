@@ -151,8 +151,8 @@ export type MemoryExtractWorkflowInput = {
   userText: string;
   steerId?: string;
   sourceMessageId?: string;
-  steers?: { steerId?: string; text: string }[];
-  assistantSummary?: string;
+  steers?: { steerId?: string; messageId?: string; text: string }[];
+  extractKey?: string;
   modelId?: string;
 };
 

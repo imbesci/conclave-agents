@@ -42,7 +42,7 @@ describe("Autonomous Memory harness primitives", () => {
       [{ role: "user", content: [{ type: "text", text: "Summarize Q4 results." }] }],
       {
         models: models.models,
-        model: models.model,
+        model: models.models.getModel(models.model.provider, models.model.modelId)!,
         now: Date.now(),
         standingCorrections: [],
       },
@@ -61,7 +61,7 @@ describe("Autonomous Memory harness primitives", () => {
       ],
       {
         models: models.models,
-        model: models.model,
+        model: models.models.getModel(models.model.provider, models.model.modelId)!,
         now: Date.now(),
         standingCorrections: ["No bullet points — use prose only.", "Always report leverage to 2 decimals."],
       },
@@ -161,12 +161,16 @@ describe("Autonomous Memory harness primitives", () => {
     const judgeRes = await checkStandingCorrections(
       [{ memory_id: "mem_3", title: "USD only", body: "Report figures in USD millions." }],
       longDraft,
-      { models: models.models, model: models.model },
+      { models: models.models, model: models.models.getModel(models.model.provider, models.model.modelId)! },
     );
     expect(judgeRes.violated).toBe(true);
     expect(judgeRes.violations[0]!.memory_id).toBe("mem_3");
     expect(judgeRes.violations[0]!.detail).not.toContain("INJECTED");
-    expect(buildCorrectionRetryPrompt(judgeRes.violations)).not.toContain("INJECTED");
+    const judgeRetry = buildCorrectionRetryPrompt(judgeRes.violations, [
+      { memory_id: "mem_3", title: "USD only", body: "Report figures in USD millions." },
+    ]);
+    expect(judgeRetry).not.toContain("INJECTED");
+    expect(judgeRetry).toContain("Report figures in USD millions.");
   });
 
   it("marks memory write tools as non-replay-safe and read/search as replay-safe", () => {
@@ -317,6 +321,14 @@ describe("Autonomous Memory harness integration", () => {
     expect(posCorr).toBeGreaterThan(posIdx);
     expect(posRec).toBeGreaterThan(posCorr);
 
+    // 2b. N-H1: Trusted directive blocks render ONLY verified body (never title metadata)!
+    const activeDirBlock = seenSystem.slice(posDir, posIdx);
+    const standingBlock = seenSystem.slice(posCorr, posRec);
+    expect(activeDirBlock).toContain("Always show adjusted EBITDA margin.");
+    expect(activeDirBlock).not.toContain("Credit Margin Standard");
+    expect(standingBlock).toContain("Do not use bullet points; write concise prose paragraphs.");
+    expect(standingBlock).not.toContain("No bullets");
+
     // 3. Locked Decision #10: retried once via sendBack, then delivered with correctionWarnings!
     if (outcome.kind === "done") {
       expect(outcome.correctionWarnings).toBeDefined();
@@ -325,16 +337,18 @@ describe("Autonomous Memory harness integration", () => {
     }
   });
 
-  it("drains mode='follow_up' cleanly without losing it to harness shutdown race", async () => {
+  it("drains mode='follow_up' cleanly and preserves prior answer when follow-up replies with a short delta (N-M6)", async () => {
     core.memoryContextPack = null;
     const task = core.root("lead", "room_followup");
     task.scope = ["memory.*"];
     const models = createConclaveModels("faux");
     const deps = makeDeps(models);
 
+    const longInitial =
+      "Q4 revenue reached $142.5M (+14% YoY) with adjusted EBITDA of $38.2M (26.8% margin), driven by enterprise renewals and lower hosting costs across all core regions.";
     models.faux!.setResponses([
-      fauxAssistantMessage([fauxText("Initial answer.")]),
-      fauxAssistantMessage([fauxText("Updated answer incorporating follow-up.")]),
+      fauxAssistantMessage([fauxText(longInitial)]),
+      fauxAssistantMessage([fauxText("Also note Q4 leverage is 3.2x.")]),
     ]);
 
     const outcome = await runHarness(
@@ -356,7 +370,8 @@ describe("Autonomous Memory harness integration", () => {
 
     expect(outcome.kind).toBe("done");
     if (outcome.kind === "done") {
-      expect(outcome.text).toContain("Updated answer incorporating follow-up.");
+      expect(outcome.text).toContain("Q4 revenue reached $142.5M");
+      expect(outcome.text).toContain("Also note Q4 leverage is 3.2x.");
     }
   });
 

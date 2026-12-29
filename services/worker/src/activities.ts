@@ -352,7 +352,34 @@ export async function extractTurnMemory(input: MemoryExtractInput): Promise<Memo
   } catch {
     return { status: "skipped", reason: "task_unavailable" };
   }
-  return extractTurnMemories(input, {
+  // N-M5: For prompt-time extraction (no steerId), always fetch the canonical stored display prompt from
+  // core's /memories/extract-context rather than extracting from rendered skill templates / attachment notes.
+  // Retry briefly because edge-api posts the kind='task' message immediately after POST /v1/runs returns.
+  let effectiveInput: MemoryExtractInput = input;
+  if (!input.steerId) {
+    let extractCtx: Awaited<ReturnType<typeof core.getMemoryExtractContext>> | undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (ctx.cancellationSignal.aborted) {
+        return { status: "skipped", reason: "cancelled" };
+      }
+      extractCtx = await core.getMemoryExtractContext(input.rootTaskId, 5_000).catch(() => undefined);
+      if (extractCtx?.eligible && extractCtx.prompt.trim()) break;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    if (!extractCtx?.eligible || !extractCtx.prompt.trim()) {
+      return { status: "skipped", reason: "no_eligible_prompt_message" };
+    }
+    effectiveInput = {
+      rootTaskId: input.rootTaskId,
+      userText: extractCtx.prompt,
+      ...(extractCtx.message_id ? { sourceMessageId: extractCtx.message_id } : {}),
+      ...(input.extractKey ? { extractKey: input.extractKey } : {}),
+      ...(input.modelId ? { modelId: input.modelId } : {}),
+    };
+  }
+  return extractTurnMemories(effectiveInput, {
     core,
     models,
     signal: ctx.cancellationSignal,

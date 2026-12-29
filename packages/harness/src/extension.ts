@@ -2722,13 +2722,25 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
       }
       const model = api.models.getModel(ref.provider, ref.modelId);
       if (!model) return undefined;
+      // N-M7 & N-H1: Fetch live standing corrections at compaction time (so mid-run steer corrections
+      // captured after run start are preserved!), rendering ONLY verified bodies (never titles).
+      const task = await api.snapshot(ConclaveTask, api.conversationId, context);
+      let liveCorrections = deps.standingCorrectionsList;
+      if (task?.taskId && deps.core.listTaskCorrections) {
+        const fetched = await deps.core.listTaskCorrections(task.taskId).catch(() => undefined);
+        if (fetched?.corrections) {
+          liveCorrections = fetched.corrections.map(
+            (c) => `[${c.memory_id}] ${clipLog(c.body.replace(/[\r\n\t]+/g, " "), 600)}`,
+          );
+        }
+      }
       try {
         const summary = await summarizeHistory(compaction.messages, {
           models: api.models,
           model,
           now: api.now(),
           ...(compaction.instructions ? { focus: compaction.instructions } : {}),
-          ...(deps.standingCorrectionsList?.length ? { standingCorrections: deps.standingCorrectionsList } : {}),
+          ...(liveCorrections?.length ? { standingCorrections: liveCorrections } : {}),
           ...(deps.stopping ? { signal: deps.stopping } : {}),
           ...(deps.recordUsage ? { onUsage: deps.recordUsage } : {}),
         });

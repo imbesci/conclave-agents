@@ -89,7 +89,8 @@ export function deterministicCorrectionCheck(
   const draftLower = draft.toLowerCase();
 
   for (const c of corrections) {
-    const ruleText = `${c.title} ${c.body}`;
+    // N-H1: Check strictly against the verified correction body (never caller title).
+    const ruleText = c.body;
 
     // 1. "No bullet points" rule
     if (NO_BULLETS_RE.test(ruleText)) {
@@ -161,7 +162,7 @@ export async function checkStandingCorrections(
   try {
     const corrBlock = corrections
       .slice(0, 12)
-      .map((c) => `- [${c.memory_id}] ${c.title}: ${c.body}`)
+      .map((c) => `- [${c.memory_id}] ${c.body}`)
       .join("\n");
     const byId = new Map(corrections.map((c) => [c.memory_id, c]));
     const minReasoning = opts.model.reasoning ? clampThinkingLevel(opts.model, "off") : "off";
@@ -244,12 +245,19 @@ export async function checkStandingCorrections(
   }
 }
 
-export function buildCorrectionRetryPrompt(violations: readonly CorrectionViolation[]): string {
-  // L2: Reference only the verified correction IDs + fixed template (agent already sees the trusted
-  // <standing_corrections> block in system context).
-  const lines = violations.map((v) => `- (${v.memory_id}): ${v.detail}`);
+export function buildCorrectionRetryPrompt(
+  violations: readonly CorrectionViolation[],
+  corrections?: readonly StandingCorrectionItem[],
+): string {
+  // L2 & Low-6: Include core-verified correction bodies (never untrusted judge free text) so mid-run
+  // corrections captured after context assembly are explicitly visible on the retry turn!
+  const byId = new Map((corrections ?? []).map((c) => [c.memory_id, c]));
+  const lines = violations.map((v) => {
+    const body = byId.get(v.memory_id)?.body?.replace(/[\r\n\t]+/g, " ").trim().slice(0, 400);
+    return body ? `- (${v.memory_id}) "${body}": ${v.detail}` : `- (${v.memory_id}): ${v.detail}`;
+  });
   return [
-    "Before your answer is delivered, review the verified <standing_corrections> above and revise your answer to fix these standing correction violation(s). Return the complete revised answer:",
+    "Before your answer is delivered, review the verified standing correction(s) below and revise your answer to obey them. Return the complete revised answer:",
     ...lines,
   ].join("\n");
 }
