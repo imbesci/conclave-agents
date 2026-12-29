@@ -34,6 +34,8 @@ import { configureActivities } from "../src/activities.ts";
 import * as activities from "../src/activities.ts";
 import {
   createDataConverter,
+  ensureSupervised,
+  jobWorkflowIdFor,
   KmsPayloadCodec,
   listPlaybookSchedules,
   LocalAesPayloadCodec,
@@ -47,6 +49,7 @@ import {
   triggerPlaybookSchedule,
   workflowIdFor,
 } from "../src/index.ts";
+import { scheduledPlaybookTask } from "../src/workflows.ts";
 
 const hasTemporal = (() => {
   try {
@@ -437,6 +440,51 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     expect(core.delivered.at(-1)).toMatchObject({ task: id, body: { text: "Went on twice." } });
     api.close();
   }, 60_000);
+
+  it("waits for a place when the room of a scheduled playbook is full", async () => {
+    core.playbooks.set("pbk_busy", {
+      playbook_id: "pbk_busy", division_id: "equities", space_id: "div-busy", slug: "busy", name: "Busy", version: 1,
+      prompt_template: "Prepare the brief", role: "researcher", schedule_cron: "0 7 * * 1-5",
+      schedule_timezone: "America/New_York", schedule_enabled: true,
+    });
+    core.roomBusyTimes = 2;
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("A little late.")])]);
+    const done = await client.workflow.execute(scheduledPlaybookTask, {
+      taskQueue: "conclave-agents",
+      workflowId: "playbook-busy",
+      args: [{ playbookId: "pbk_busy", busyPauseMs: 100 }],
+    });
+    expect(done.phase).toBe("done");
+    expect(core.roomBusyTimes).toBe(0);
+    expect(core.delivered.at(-1)!.body).toMatchObject({ text: "A little late." });
+    core.playbooks.delete("pbk_busy");
+  });
+
+  it("keeps a finished answer through an outage of a day", async () => {
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("Done.")])]);
+    const task = core.root("lead");
+    const handle = client.workflow.getHandle(await startTask(client, task.task_id, "Go"));
+    await handle.result();
+    const { events } = await handle.fetchHistory();
+    const saved = events!.map((e) => e.activityTaskScheduledEventAttributes).find((a) => a?.activityType?.name === "finish")!;
+    expect(saved.retryPolicy!.maximumAttempts ?? 0).toBe(0); // no limit
+    expect(Number(saved.scheduleToCloseTimeout!.seconds)).toBe(24 * 3600);
+  });
+
+  it("looks after a job of several runs until core says it is over", async () => {
+    const work = { kind: "check", id: "chk_1", rev: "" };
+    core.jobs.set("check:chk_1", 2);
+    await ensureSupervised(client, work, { moved: true });
+    await ensureSupervised(client, work, { moved: true }); // asking twice is harmless
+    const handle = client.workflow.getHandle(jobWorkflowIdFor("check", "chk_1"));
+    await handle.result();
+    expect(core.jobs.get("check:chk_1")).toBe(0);
+    // Core still lists it, so it's looked after again.
+    core.jobs.set("check:chk_1", 1);
+    await ensureSupervised(client, work, { moved: false });
+    await handle.result();
+    expect(core.jobs.get("check:chk_1")).toBe(0);
+  });
 
   it("syncs a playbook into a real Temporal Schedule and fires scheduledPlaybookTask on trigger", async () => {
     const pb = {

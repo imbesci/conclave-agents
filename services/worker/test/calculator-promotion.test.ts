@@ -27,12 +27,21 @@ import * as activities from "../src/activities.ts";
 import { configureActivities } from "../src/activities.ts";
 import {
   calculatorPromotionWorkflowIdFor,
-  cancelCalculatorPromotion,
   createDataConverter,
-  signalCalculatorPromotionDecision,
-  startCalculatorPromotion,
   temporalClient,
 } from "../src/index.ts";
+import { calculatorPromotionApproval, calculatorPromotionDecisionSignal, cancelCalculatorPromotionSignal } from "../src/workflows.ts";
+
+/** Starts it with short times. In the product, `ensureSupervised` starts it with those that core has. */
+async function startCalculatorPromotion(client: Client, input: Parameters<typeof calculatorPromotionApproval>[0]): Promise<string> {
+  const workflowId = calculatorPromotionWorkflowIdFor(input.requestId);
+  await client.workflow.start(calculatorPromotionApproval, { taskQueue: "conclave-agents", workflowId, args: [input] });
+  return workflowId;
+}
+const signalCalculatorPromotionDecision = (client: Client, requestId: string, decidedBy?: string) =>
+  client.workflow.getHandle(calculatorPromotionWorkflowIdFor(requestId)).signal(calculatorPromotionDecisionSignal, { decidedBy });
+const cancelCalculatorPromotion = (client: Client, requestId: string) =>
+  client.workflow.getHandle(calculatorPromotionWorkflowIdFor(requestId)).signal(cancelCalculatorPromotionSignal);
 
 const hasTemporal = (() => {
   try {
@@ -175,7 +184,6 @@ describe.runIf(hasTemporal)("calculatorPromotionApproval Temporal workflow", () 
       title: "Fund Net IRR",
       desired_agent_discoverable: true,
       requested_by: "ana",
-      workflow_id: calculatorPromotionWorkflowIdFor(rid),
       stages: [
         { stage: 1, kind: "role", id: "platform_admin", status: "pending" },
         { stage: 2, kind: "permission", id: "approvals.compliance", status: "pending" },
@@ -219,7 +227,6 @@ describe.runIf(hasTemporal)("calculatorPromotionApproval Temporal workflow", () 
       title: "Credit Cover",
       desired_agent_discoverable: true,
       requested_by: "ana",
-      workflow_id: calculatorPromotionWorkflowIdFor(rid),
       stages: [{ stage: 1, kind: "permission", id: "calculators.approve", status: "pending" }],
       current_stage: 0,
       status: "pending",
@@ -248,7 +255,6 @@ describe.runIf(hasTemporal)("calculatorPromotionApproval Temporal workflow", () 
       title: "Withdrawn Calc",
       desired_agent_discoverable: false,
       requested_by: "ana",
-      workflow_id: calculatorPromotionWorkflowIdFor(rid),
       stages: [{ stage: 1, kind: "permission", id: "calculators.approve", status: "pending" }],
       current_stage: 0,
       status: "pending",

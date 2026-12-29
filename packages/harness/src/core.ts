@@ -9,7 +9,6 @@ export type FeatureRequestRecord = {
   desired_state: Record<string, unknown>;
   reason: string;
   requested_by: string;
-  workflow_id: string;
   stages: Array<{
     stage: number;
     kind: string;
@@ -21,6 +20,7 @@ export type FeatureRequestRecord = {
   }>;
   current_stage: number;
   status: "pending" | "approved" | "scheduled" | "applied" | "declined" | "expired" | "cancelled";
+  created_at?: string | null;
   scheduled_for?: string | null;
   expires_at?: string | null;
   applied_at?: string | null;
@@ -41,7 +41,6 @@ export type CalculatorPromotionRecord = {
   title: string;
   desired_agent_discoverable: boolean;
   requested_by: string;
-  workflow_id: string;
   stages: Array<{
     stage: number;
     kind: string;
@@ -158,8 +157,12 @@ export type PlaybookRecord = {
   updated_at?: string;
 };
 
+/** Something in core that needs a workflow until it is over. A new `rev` means it moved on. */
+export type SupervisedWork = { kind: string; id: string; rev: string };
+
 export type PlaybookTriggerResult =
-  | { skipped: true; reason: string }
+  /** `busy`: the room has no place for another run right now, so it's worth asking again. */
+  | { skipped: true; reason: string; busy?: boolean }
   | {
       skipped: false;
       run_id: string;
@@ -425,14 +428,18 @@ export class CoreClient {
     return status === 200 ? data : undefined;
   }
 
-  async getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
-    return this.ok("GET", `/v1/feature-requests/${encodeURIComponent(requestId)}`);
+  /** The approvals and jobs that core still has open. Each should have a workflow. */
+  supervised(): Promise<SupervisedWork[]> {
+    return this.ok("GET", "/v1/supervised");
   }
 
-  async bindFeatureWorkflow(requestId: string, workflowId: string): Promise<FeatureRequestRecord> {
-    return this.ok("POST", `/v1/feature-requests/${encodeURIComponent(requestId)}/workflow`, {
-      workflow_id: workflowId,
-    });
+  /** Have core end whatever ran out of time in one job. Returns the seconds until the next look, or null when it's over. */
+  tend(kind: string, id: string): Promise<{ again_in: number | null }> {
+    return this.ok("POST", `/v1/supervised/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tend`, {});
+  }
+
+  async getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
+    return this.ok("GET", `/v1/feature-requests/${encodeURIComponent(requestId)}`);
   }
 
   async notifyFeatureRequest(requestId: string, reminder = false): Promise<{ notified: string[] }> {
@@ -455,17 +462,6 @@ export class CoreClient {
 
   async getCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
     return this.ok("GET", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}`);
-  }
-
-  async bindCalculatorPromotionWorkflow(
-    requestId: string,
-    workflowId: string,
-  ): Promise<{ request_id: string; workflow_id: string }> {
-    return this.ok(
-      "POST",
-      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/bind-workflow`,
-      { workflow_id: workflowId },
-    );
   }
 
   async notifyCalculatorPromotion(

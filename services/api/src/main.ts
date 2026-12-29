@@ -38,14 +38,8 @@ import {
 } from "@conclave/harness";
 import {
   cancel,
-  cancelCalculatorPromotion,
-  cancelFeatureApproval,
   listPlaybookSchedules,
   reconcilePlaybookSchedules,
-  signalCalculatorPromotionDecision,
-  signalFeatureDecision,
-  startCalculatorPromotion,
-  startFeatureApproval,
   startSessionTitle,
   startTask,
   state,
@@ -59,6 +53,7 @@ import { routeDecision, runLauncher, wakeAnswered } from "./launcher.ts";
 import { runLostSweep } from "./lost-sweep.ts";
 import { runScheduleSync } from "./schedule-sync.ts";
 import { runStopSweep } from "./stop-sweep.ts";
+import { runSupervisor } from "./supervisor.ts";
 
 type Deps = {
   core: CoreClient;
@@ -411,84 +406,6 @@ export function createApi(deps: Deps) {
         await wakeAnswered(deps.core, deps.temporal);
         return send(res, 202, { routed: true });
       }
-      if (
-        req.method === "POST" &&
-        parts[1] === "feature-requests" &&
-        parts[3] === "start" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        const workflowId = await startFeatureApproval(deps.temporal, { requestId });
-        await deps.core.bindFeatureWorkflow(requestId, workflowId).catch(() => undefined);
-        return send(res, 202, { started: true, workflow_id: workflowId });
-      }
-      if (
-        req.method === "POST" &&
-        parts[1] === "feature-requests" &&
-        parts[3] === "signal" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        let b: any = {};
-        try {
-          b = await json(req);
-        } catch {
-          /* optional body */
-        }
-        await signalFeatureDecision(deps.temporal, requestId, typeof b.decided_by === "string" ? b.decided_by : undefined);
-        return send(res, 202, { signaled: true });
-      }
-      if (
-        req.method === "POST" &&
-        parts[1] === "feature-requests" &&
-        parts[3] === "cancel" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        await cancelFeatureApproval(deps.temporal, requestId).catch(() => undefined);
-        return send(res, 202, { cancelled: true });
-      }
-      if (
-        req.method === "POST" &&
-        parts[1] === "calculator-promotions" &&
-        parts[3] === "start" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        const workflowId = await startCalculatorPromotion(deps.temporal, { requestId });
-        await deps.core.bindCalculatorPromotionWorkflow(requestId, workflowId).catch(() => undefined);
-        return send(res, 202, { started: true, workflow_id: workflowId });
-      }
-      if (
-        req.method === "POST" &&
-        parts[1] === "calculator-promotions" &&
-        parts[3] === "signal" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        let b: any = {};
-        try {
-          b = await json(req);
-        } catch {
-          /* optional body */
-        }
-        await signalCalculatorPromotionDecision(
-          deps.temporal,
-          requestId,
-          typeof b.decided_by === "string" ? b.decided_by : undefined,
-        ).catch(() => undefined);
-        return send(res, 202, { signaled: true });
-      }
-      if (
-        req.method === "POST" &&
-        parts[1] === "calculator-promotions" &&
-        parts[3] === "cancel" &&
-        parts.length === 4
-      ) {
-        const requestId = parts[2]!;
-        await cancelCalculatorPromotion(deps.temporal, requestId).catch(() => undefined);
-        return send(res, 202, { cancelled: true });
-      }
       if (req.method === "GET" && url.pathname === "/v1/schedules") {
         const idsParam = url.searchParams.get("ids");
         const filterIds = idsParam
@@ -589,6 +506,7 @@ if (import.meta.main) {
   runLauncher(core, temporal, state_);
   runStopSweep(core, temporal);
   runLostSweep(core, temporal);
+  runSupervisor(core, temporal);
   runScheduleSync(core, temporal, state_);
   const server = createApi({
     core,

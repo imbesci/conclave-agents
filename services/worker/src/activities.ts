@@ -205,6 +205,13 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
   }
 }
 
+// ---------------------------------------------------------------- jobs made of several agent runs
+
+export async function tendJob(kind: string, id: string): Promise<{ again_in: number | null }> {
+  const { core } = need();
+  return orStop(core.tend(kind, id));
+}
+
 // ---------------------------------------------------------------- feature flag approval activities
 
 export async function getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {

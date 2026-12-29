@@ -5,10 +5,12 @@ import {
   ScheduleAlreadyRunning,
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
+  WorkflowExecutionAlreadyStartedError,
   WorkflowIdReusePolicy,
+  WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { Duration } from "@temporalio/common";
-import type { CoreClient, PlaybookRecord } from "@conclave/harness";
+import type { CoreClient, PlaybookRecord, SupervisedWork } from "@conclave/harness";
 
 import { createDataConverter } from "./codec.ts";
 import {
@@ -17,16 +19,8 @@ import {
   approvalDecided,
   calculatorPromotionApproval,
   calculatorPromotionDecisionSignal,
-  type CalculatorPromotionInput,
-  type CalculatorPromotionState,
-  calculatorPromotionState,
-  cancelCalculatorPromotionSignal,
-  cancelFeatureRequest,
   cancelTask,
   type Decision,
-  type FeatureApprovalInput,
-  type FeatureApprovalState,
-  featureApprovalState,
   featureChangeApproval,
   featureDecisionSignal,
   questionAnswered,
@@ -36,6 +30,7 @@ import {
   type SessionTitleWorkflowInput,
   type Steer,
   steerTask,
+  superviseJob,
   type TaskInput,
   type TaskState,
   type TaskThinkingLevel,
@@ -49,6 +44,7 @@ export const sessionTitleWorkflowIdFor = (rootTaskId: string) => `conclave-title
 export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
 export const calculatorPromotionWorkflowIdFor = (requestId: string) =>
   `conclave-calc-promo-${requestId}`;
+export const jobWorkflowIdFor = (kind: string, id: string) => `conclave-job-${kind}-${id}`;
 
 /** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
 export const scheduleIdFor = (
@@ -185,88 +181,47 @@ export async function state(
   return client.workflow.getHandle(workflowIdFor(rootTaskId)).query(taskState);
 }
 
-export async function startFeatureApproval(
-  client: Client,
-  input: FeatureApprovalInput,
-): Promise<string> {
-  const workflowId = featureWorkflowIdFor(input.requestId);
-  await client.workflow.start(featureChangeApproval, {
-    taskQueue: TASK_QUEUE,
-    workflowId,
-    args: [input],
-    workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-  });
-  return workflowId;
+/** How each kind of work that core has open is looked after. Approvals also listen for a decision. */
+const APPROVALS = {
+  feature: { workflow: featureChangeApproval, workflowId: featureWorkflowIdFor, decided: featureDecisionSignal },
+  calculator: {
+    workflow: calculatorPromotionApproval,
+    workflowId: calculatorPromotionWorkflowIdFor,
+    decided: calculatorPromotionDecisionSignal,
+  },
+};
+const isApproval = (kind: string): kind is keyof typeof APPROVALS => Object.hasOwn(APPROVALS, kind);
+
+/**
+ * See to it that this work has a running workflow. Its id follows from the work, so asking twice starts one. A workflow
+ * that ended while core still has the work open is started again, and picks up from what core has.
+ */
+export async function ensureSupervised(client: Client, work: SupervisedWork, opts: { moved: boolean }): Promise<void> {
+  const common = { taskQueue: TASK_QUEUE, workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE };
+  try {
+    if (!isApproval(work.kind)) {
+      const { kind, id } = work;
+      await client.workflow.start(superviseJob, { ...common, workflowId: jobWorkflowIdFor(kind, id), args: [{ kind, id }] });
+      return;
+    }
+    const { workflow, workflowId, decided } = APPROVALS[work.kind];
+    const start = { ...common, workflowId: workflowId(work.id), args: [{ requestId: work.id }] as [{ requestId: string }] };
+    if (opts.moved) await client.workflow.signalWithStart(workflow, { ...start, signal: decided, signalArgs: [{}] });
+    else await client.workflow.start(workflow, start);
+  } catch (err) {
+    if (!(err instanceof WorkflowExecutionAlreadyStartedError)) throw err;
+  }
 }
 
-export async function signalFeatureDecision(
-  client: Client,
-  requestId: string,
-  decidedBy?: string,
-): Promise<void> {
-  await client.workflow
-    .getHandle(featureWorkflowIdFor(requestId))
-    .signal(featureDecisionSignal, { decidedBy });
-}
-
-export async function cancelFeatureApproval(
-  client: Client,
-  requestId: string,
-): Promise<void> {
-  await client.workflow
-    .getHandle(featureWorkflowIdFor(requestId))
-    .signal(cancelFeatureRequest);
-}
-
-export async function featureApprovalStatus(
-  client: Client,
-  requestId: string,
-): Promise<FeatureApprovalState> {
-  return client.workflow
-    .getHandle(featureWorkflowIdFor(requestId))
-    .query(featureApprovalState);
-}
-
-export async function startCalculatorPromotion(
-  client: Client,
-  input: CalculatorPromotionInput,
-): Promise<string> {
-  const workflowId = calculatorPromotionWorkflowIdFor(input.requestId);
-  await client.workflow.start(calculatorPromotionApproval, {
-    taskQueue: TASK_QUEUE,
-    workflowId,
-    args: [input],
-    workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-  });
-  return workflowId;
-}
-
-export async function signalCalculatorPromotionDecision(
-  client: Client,
-  requestId: string,
-  decidedBy?: string,
-): Promise<void> {
-  await client.workflow
-    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
-    .signal(calculatorPromotionDecisionSignal, { decidedBy });
-}
-
-export async function cancelCalculatorPromotion(
-  client: Client,
-  requestId: string,
-): Promise<void> {
-  await client.workflow
-    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
-    .signal(cancelCalculatorPromotionSignal);
-}
-
-export async function calculatorPromotionStatus(
-  client: Client,
-  requestId: string,
-): Promise<CalculatorPromotionState> {
-  return client.workflow
-    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
-    .query(calculatorPromotionState);
+/** Core has closed this work: let its approval workflow see that now rather than at its next reminder. */
+export async function workClosed(client: Client, work: Pick<SupervisedWork, "kind" | "id">): Promise<void> {
+  if (!isApproval(work.kind)) return;
+  const { workflowId, decided } = APPROVALS[work.kind];
+  try {
+    await client.workflow.getHandle(workflowId(work.id)).signal(decided, {});
+  } catch (err) {
+    if (!(err instanceof WorkflowNotFoundError)) throw err; // it is over already
+  }
 }
 
 function parseNoteMeta(note?: string): {
@@ -523,11 +478,7 @@ export {
   LocalAesPayloadCodec,
 } from "./codec.ts";
 export type {
-  CalculatorPromotionInput,
-  CalculatorPromotionState,
   Decision,
-  FeatureApprovalInput,
-  FeatureApprovalState,
   SessionTitleWorkflowInput,
   Steer,
   TaskState,

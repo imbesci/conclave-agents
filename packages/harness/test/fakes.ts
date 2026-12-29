@@ -189,6 +189,10 @@ export class FakeCore {
     to_people?: boolean;
   }[] = [];
   historyEarlierHidden = false;
+  /** How often a playbook is told that its room has no place. */
+  roomBusyTimes = 0;
+  /** Jobs of several runs, with how many more times each wants to be looked at. */
+  jobs = new Map<string, number>();
   playbooks = new Map<
     string,
     {
@@ -442,6 +446,13 @@ export class FakeCore {
         ...(this.historyEarlierHidden ? { earlier_messages_hidden: true } : {}),
       });
     }
+    if (req.method === "POST" && parts[1] === "supervised" && parts[4] === "tend") {
+      const key = `${parts[2]}:${parts[3]}`;
+      const left = this.jobs.get(key);
+      if (!left) return send(res, 200, { again_in: null });
+      this.jobs.set(key, left - 1);
+      return send(res, 200, { again_in: 0.2 });
+    }
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
       return send(res, 200, [...this.playbooks.values()]);
     }
@@ -455,6 +466,10 @@ export class FakeCore {
       const b = await body(req);
       if ((b?.trigger_kind ?? "scheduled") === "scheduled" && !pb.schedule_enabled) {
         return send(res, 200, { skipped: true, reason: "playbook schedule is paused" });
+      }
+      if (this.roomBusyTimes > 0) {
+        this.roomBusyTimes -= 1;
+        return send(res, 200, { skipped: true, busy: true, reason: "room concurrency limit (3) reached" });
       }
       const t = this.root(pb.role, pb.space_id);
       return send(res, 200, {

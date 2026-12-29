@@ -105,6 +105,19 @@ The API also looks every 15 s for open workflows whose run was stopped in core, 
 haven't ended by themselves 45 s after the stop: their worker is gone, or their agent hangs. An agent that hangs and
 ignores this still takes up its place in the worker until that call returns or the worker restarts.
 
+**Core's long jobs have a workflow each.** Approvals in stages (features, calculators), answer checks, review grids and
+monitor checks live in core's database. `supervisor.ts` reads the open ones from `GET /v1/supervised` every 2 s and sees
+to it that each has its workflow, so one that failed to start, or was lost, is started again. An approval's workflow
+reminds, applies, expires and reverts; every other job has a `superviseJob` workflow, which asks core for the next step
+(`/tend`) and waits as long as core says. Core decides everything; the workflows only keep time and try again.
+
+**Schedules and answers don't get lost.** A scheduled playbook that finds its room full waits up to three hours for a
+place. A finished answer is delivered to core for up to a day, however often core refuses.
+
+**Changing a workflow.** Runs that wait at that moment go on with the new code. `services/worker/test/histories` holds
+recordings of earlier versions, and `replay.test.ts` replays them. If it fails, guard the change with `patched(...)`.
+After a change, add a recording with `record-histories.ts`; never replace the old ones.
+
 **Restarts and outages.** A worker that shuts down closes its harnesses without aborting them, and Temporal gives each
 run to another worker, which carries on from the stored history. Only a cancel somebody asked for ends a run. A run
 doesn't start while a data server it may use is unreachable: it tries again for about ten minutes, then says so. If core

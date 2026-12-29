@@ -8,6 +8,7 @@ export {
   type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
+  type SupervisedWork,
   type QuestionOutcome,
   type QuestionWake,
   type TaskCalculatorCatalogItem,

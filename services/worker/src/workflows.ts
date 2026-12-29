@@ -14,6 +14,7 @@ import {
   CancellationScope,
   ChildWorkflowCancellationType,
   condition,
+  continueAsNew,
   defineQuery,
   defineSignal,
   executeChild,
@@ -54,6 +55,8 @@ export type ScheduledPlaybookInput = {
   triggeredBy?: string;
   spaceId?: string;
   input?: string;
+  /** The first pause (ms) while the room is busy, for tests. */
+  busyPauseMs?: number;
 };
 export type Decision = { approvalId: string; piTaskId: string; status: string };
 /** A question of this run that core has settled. How it ended, the waiting call reads from core. */
@@ -93,25 +96,31 @@ const { activate } = proxyActivities<typeof activities>({
   },
 });
 
-const {
-  finish,
-  triggerPlaybookRun,
-  getFeatureRequest,
-  notifyFeatureStage,
-  expireFeatureRequest,
-  getCalculatorPromotion,
-  notifyCalculatorPromotionStage,
-  expireCalculatorPromotion,
-} = proxyActivities<typeof activities>({
+/** A finished answer waits out an outage of core, for as long as core itself keeps trying to start a run. */
+const { finish } = proxyActivities<typeof activities>({
+  startToCloseTimeout: "2 minutes",
+  scheduleToCloseTimeout: "24 hours",
+  retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "2 minutes" },
+});
+
+const { triggerPlaybookRun, notifyFeatureStage, notifyCalculatorPromotionStage } = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumAttempts: 20 },
 });
 
-/** M6: Apply and revert must never give up during a prolonged core outage and leave a time-boxed rollout permanent. */
+/**
+ * Nothing else applies, reverts or expires these, so they never give up: a time-boxed change must not stay for good
+ * because core was away. Only a final refusal by core ends them.
+ */
 const {
+  getFeatureRequest,
   applyFeatureRequest,
   revertFeatureRequest,
+  expireFeatureRequest,
+  getCalculatorPromotion,
   applyCalculatorPromotion,
+  expireCalculatorPromotion,
+  tendJob,
 } = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
@@ -141,6 +150,9 @@ const MAX_SLEEP_MS = 24 * 60 * 60 * 1000;
 /** Cumulative active runtime safety ceiling across wakes (actual task cap comes from platform_config.max_task_runtime_seconds). */
 const MAX_ACTIVE_MS = 4 * 60 * 60 * 1000;
 
+/** How long a playbook waits for a place in a busy room. */
+const PLAYBOOK_WAIT_MS = 3 * 60 * 60 * 1000;
+
 export async function agentTask(input: TaskInput): Promise<TaskState> {
   return runTaskLoop(input);
 }
@@ -155,12 +167,21 @@ export async function scheduledPlaybookTask(
   input: ScheduledPlaybookInput,
 ): Promise<TaskState> {
   const wf = workflowInfo();
-  const trigger = await triggerPlaybookRun({
-    ...input,
-    // Combine workflowId + firstExecutionRunId so workflow-level retries and activity retries stay idempotent
-    // while two distinct manual triggers firing within the same UTC second never collide (L9).
-    idempotencyKey: `${wf.workflowId}:${wf.firstExecutionRunId}`,
-  });
+  const { busyPauseMs = 60_000, ...asked } = input;
+  const ask = () =>
+    triggerPlaybookRun({
+      ...asked,
+      // Combine workflowId + firstExecutionRunId so workflow-level retries and activity retries stay idempotent
+      // while two distinct manual triggers firing within the same UTC second never collide (L9).
+      idempotencyKey: `${wf.workflowId}:${wf.firstExecutionRunId}`,
+    });
+  let trigger = await ask();
+  // The room is full: wait for a place instead of leaving out this brief. Late is better than not at all, for a while.
+  const giveUpAt = Date.now() + PLAYBOOK_WAIT_MS;
+  for (let wait = busyPauseMs; trigger.skipped && trigger.busy && Date.now() + wait <= giveUpAt; wait = Math.min(wait * 2, 300_000)) {
+    await sleep(wait);
+    trigger = await ask();
+  }
   if (trigger.skipped) {
     return {
       phase: "done",
@@ -324,6 +345,26 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   }
 }
 
+// ---------------------------------------------------------------- jobs made of several agent runs
+
+export type JobInput = { kind: string; id: string };
+
+const LOOKS_PER_RUN = 500;
+
+/**
+ * Looks after one job that core splits into agent runs: the check of an answer, a review grid, a monitor's check. The runs
+ * wait their turn in core's queue, and core puts their results together. This only keeps the time: it has core end what
+ * ran out of time, so that one lost run can't hold up the whole job.
+ */
+export async function superviseJob(input: JobInput): Promise<void> {
+  for (let i = 0; i < LOOKS_PER_RUN; i++) {
+    const { again_in } = await tendJob(input.kind, input.id);
+    if (again_in === null) return;
+    await sleep(again_in * 1000);
+  }
+  await continueAsNew<typeof superviseJob>(input);
+}
+
 // ---------------------------------------------------------------- unified multi-stage approval workflow engine
 
 type StagedApprovalBaseState = {
@@ -345,6 +386,14 @@ type StagedRecord = {
   approval_policy?: { reminder_hours?: number; ttl_hours?: number };
 };
 
+function ignoreUnlessCancelled(err: unknown): void {
+  if (isCancellation(err)) throw err;
+}
+
+/**
+ * Looks after one approval request. Core makes every change; this keeps the time for reminders, expiry, a delayed start
+ * and the end of a time-boxed change. It may start late or for the second time, so it goes by what core has now.
+ */
 async function runStagedApproval<T extends StagedRecord>(opts: {
   requestId: string;
   reminderMs?: number;
@@ -358,8 +407,6 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
   expire: (id: string) => Promise<unknown>;
   revert?: (id: string) => Promise<unknown>;
   reverifyCancel?: boolean;
-  deadlineFromCreatedAt?: boolean;
-  maxPollMs?: number;
 }): Promise<StagedApprovalBaseState> {
   let decisionSeq = 0;
   let cancelled = false;
@@ -377,6 +424,9 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
   });
   setHandler(opts.stateQuery, () => st);
 
+  // A decision that comes in while people are being told counts too. Runs from before this go on as they started.
+  const countEarly = patched("approval-decision-while-telling-v1");
+  let seenSeq = decisionSeq;
   let req = await opts.fetch(opts.requestId);
   st.currentStage = req.current_stage ?? 0;
 
@@ -385,12 +435,12 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
   const reminderMs = opts.reminderMs ?? Math.max(1, reminderHours) * 60 * 60 * 1000;
   const ttlMs = opts.ttlMs ?? Math.max(1, ttlHours) * 60 * 60 * 1000;
   const parsedCreated =
-    opts.deadlineFromCreatedAt && opts.ttlMs === undefined && req.created_at
-      ? Date.parse(req.created_at)
-      : Number.NaN;
+    opts.ttlMs === undefined && req.created_at ? Date.parse(req.created_at) : Number.NaN;
   const deadline = Number.isFinite(parsedCreated) ? parsedCreated + ttlMs : Date.now() + ttlMs;
-  const maxPollMs = opts.maxPollMs ? Math.min(reminderMs, opts.maxPollMs) : reminderMs;
   let nextReminderAt = Date.now() + reminderMs;
+
+  /** Telling people is not worth the approval itself: its deadline holds even when nobody could be told. */
+  const tell = (reminder: boolean) => opts.notify(opts.requestId, reminder).catch(ignoreUnlessCancelled);
 
   let lastStageNotified = -1;
   while (req.status === "pending") {
@@ -407,7 +457,7 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
     st.currentStage = req.current_stage ?? 0;
 
     if (lastStageNotified !== st.currentStage) {
-      await opts.notify(opts.requestId, false);
+      await tell(false);
       lastStageNotified = st.currentStage;
       nextReminderAt = Date.now() + reminderMs;
     }
@@ -420,8 +470,8 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
       return st;
     }
 
-    const waitMs = Math.min(maxPollMs, Math.max(1, nextReminderAt - now), remaining);
-    const seenSeq = decisionSeq;
+    const waitMs = Math.min(Math.max(1, nextReminderAt - now), remaining);
+    if (!countEarly) seenSeq = decisionSeq;
     const woke = await condition(() => decisionSeq > seenSeq || cancelled, waitMs);
 
     if (cancelled && !opts.reverifyCancel) {
@@ -429,11 +479,12 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
       return st;
     }
 
+    seenSeq = decisionSeq;
     req = await opts.fetch(opts.requestId);
     if (req.status === "pending") {
       if (cancelled) cancelled = false;
       if (!woke && Date.now() >= nextReminderAt && Date.now() < deadline) {
-        await opts.notify(opts.requestId, true);
+        await tell(true);
         st.remindersSent += 1;
         nextReminderAt = Date.now() + reminderMs;
       }
@@ -471,6 +522,11 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
 
   if (req.status !== "applied") {
     req = await opts.apply(opts.requestId);
+  }
+  if (req.status === "cancelled") {
+    // It could no longer be applied. Core has told the person who asked.
+    st.phase = "cancelled";
+    return st;
   }
   st.phase = "applied";
 
@@ -553,7 +609,5 @@ export async function calculatorPromotionApproval(
     apply: applyCalculatorPromotion,
     expire: expireCalculatorPromotion,
     reverifyCancel: true,
-    deadlineFromCreatedAt: true,
-    maxPollMs: 5 * 60 * 1000,
   })) as CalculatorPromotionState;
 }

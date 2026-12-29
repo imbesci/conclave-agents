@@ -38,6 +38,7 @@ const change = (id: string, to: Record<string, unknown>) => {
   return request(id);
 };
 let playbookCalls = 0;
+let looks = 0;
 const asked = new Map<string, number>();
 
 const activities = {
@@ -51,6 +52,7 @@ const activities = {
   finish: async (rootTaskId: string, outcome: { kind: string }) => {
     if (rootTaskId.includes("refused") && outcome.kind === "done") throw ApplicationFailure.nonRetryable("refused");
   },
+  tendJob: async () => ({ again_in: ++looks < 3 ? 0.2 : null }),
   titleSession: async () => ({ title: "A title" }),
   triggerPlaybookRun: async ({ playbookId }: { playbookId: string }) => {
     if (playbookId === "paused") return { skipped: true, reason: "playbook schedule is paused" };
@@ -134,6 +136,16 @@ try {
     },
     "playbook-run": async () => {
       const h = await start(wf.scheduledPlaybookTask, "playbook-run", { playbookId: "brief" });
+      await h.result();
+      return h;
+    },
+    "playbook-busy": async () => {
+      const h = await start(wf.scheduledPlaybookTask, "playbook-busy", { playbookId: "busy", busyPauseMs: 200 });
+      await h.result();
+      return h;
+    },
+    "job": async () => {
+      const h = await start(wf.superviseJob, "job", { kind: "check", id: "c" });
       await h.result();
       return h;
     },
