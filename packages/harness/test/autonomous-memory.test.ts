@@ -20,6 +20,7 @@ import {
   CoreClient,
   createConclaveModels,
   deterministicCorrectionCheck,
+  isMemoryRemovalCommand,
   isReplaySafe,
   McpBridge,
   MemoryState,
@@ -496,5 +497,60 @@ describe("Autonomous Memory harness integration", () => {
     expect(seenCtx).not.toContain("memory__update");
     expect(seenCtx).not.toContain("memory__request_removal");
     expect(seenCtx).toContain("memory__read");
+  });
+
+  it("blocks memory-removal meta-commands in parseExtractedMemories while preserving real corrections", () => {
+    // Removal commands must route to approval-gated memory__request_removal, never supersede!
+    for (const cmd of [
+      "Actually remove my bullet point rule",
+      "Please delete my currency preference",
+      "Can you forget the GBP memory?",
+      "Remove the rule about bullet points",
+      "Actually, forget that",
+      "Stop enforcing my formatting directive",
+      "Turn off my bullet point rule for this session",
+    ]) {
+      expect(isMemoryRemovalCommand(cmd)).toBe(true);
+    }
+
+    // Real positive/formatting/replacement rules must NOT be falsely rejected!
+    for (const rule of [
+      "Stop using paragraphs — write strictly in short high value bullet points",
+      "report every figure in GBP millions",
+      "Remove bullet points from the table",
+      "Always remove footnotes from executive summaries",
+      "Actually switch to EUR millions",
+      "Delete empty rows before exporting CSV",
+      "Change my currency rule to EUR millions",
+    ]) {
+      expect(isMemoryRemovalCommand(rule)).toBe(false);
+    }
+
+    const parsed = parseExtractedMemories(
+      JSON.stringify({
+        items: [
+          {
+            scope: "session",
+            kind: "correction",
+            title: "Remove bullet point rule",
+            body: "Actually remove my bullet point rule",
+            subject_key: "format.bullets",
+            quote: "Actually remove my bullet point rule",
+            explicit_permanent: false,
+          },
+          {
+            scope: "session",
+            kind: "correction",
+            title: "Use EUR millions",
+            body: "Actually switch to EUR millions",
+            subject_key: "output.currency",
+            quote: "Actually switch to EUR millions",
+            explicit_permanent: false,
+          },
+        ],
+      }),
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.subject_key).toBe("output.currency");
   });
 });

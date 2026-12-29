@@ -63,6 +63,7 @@ export {
   buildExtractorUserMessage,
   EXTRACTOR_SYSTEM_PROMPT,
   extractTurnMemories,
+  isMemoryRemovalCommand,
   parseExtractedMemories,
   type MemoryExtractDeps,
   type MemoryExtractInput,

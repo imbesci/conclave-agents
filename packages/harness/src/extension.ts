@@ -2237,7 +2237,7 @@ function memoryTools(deps: Deps): Array<{ full: string; tool: ToolRegistration }
   const removeReqTool = defineTool<object, JsonValue, GateCheckpoint>({
     name: MEMORY_REQUEST_REMOVAL,
     description:
-      "Request removal of an outdated or wrong memory. Unconfirmed candidates are removed immediately; active memories stay in effect and queue a non-blocking approval card in the user's Inbox (max 3 per run).",
+      "Request removal of an outdated, wrong, or user-cancelled memory. Always use this tool when the user asks to remove, delete, drop, or forget an existing rule or memory — never use memory__remember or memory__update to remove it. Unconfirmed candidates are removed immediately; active memories stay in effect and queue a non-blocking approval card in the user's Inbox (max 3 per run).",
     parameters: obj({
       memory_id: str({ description: "The memory_id to remove or propose removing" }),
       rationale: str({ description: "Clear explanation of why this memory should be removed" }),
@@ -2917,7 +2917,8 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           if (enabledNames.has(MEMORY_SEARCH) || enabledNames.has(MEMORY_REMEMBER)) {
             guideLines.push(
               "- Check `<eligible_memory_directory>` and call `memory__search` / `memory__read` when prior preferences, conventions, or labelled notes may apply.",
-              "- When the user corrects your output or explicitly asks you to remember a rule, call `memory__remember` with an exact verbatim `quote` copied from their message. Use `memory__request_removal` if an active memory is clearly obsolete; never store secrets or volatile deal figures in memory.",
+              "- When the user corrects your output or explicitly asks you to remember a rule, call `memory__remember` with an exact verbatim `quote` copied from their message; never store secrets or volatile deal figures in memory.",
+              "- When the user asks to remove, delete, drop, or forget an existing rule or memory, call `memory__request_removal` with its `memory_id` (never call `memory__remember` or `memory__update` to replace it with a removal note). If `memory__request_removal` returns `removed_directly: false`, tell the user accurately that a removal request is pending approval in their Inbox and the rule remains active until they approve it.",
             );
           }
           guideLines.push("</workspace_guidelines>");
