@@ -1654,8 +1654,9 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
   const makers = ["sandbox__office_create", "sandbox__render_deliverable"].filter((t) => tools.has(t));
   if (makers.length) {
     const pdf = tools.has("sandbox__render_deliverable");
+    const inspect = tools.has("sandbox__office_inspect");
     lines.push(
-      `- Make .pptx, .docx${pdf ? " and .pdf" : ""} files with ${makers.map((t) => `\`${t}\``).join(" or ")}, never by writing their XML, unless the request can't be met that way. Limits: charts in a .pptx are pictures (tables are native); a .docx takes no charts or images${pdf ? "; a .pdf is a plain text memo, so use `reportlab` for one with charts, images or styled tables" : ""}.`,
+      `- Make .pptx, .docx${pdf ? " and .pdf" : ""} files with ${makers.map((t) => `\`${t}\``).join(" or ")}, never by writing their XML, unless the request can't be met that way. For branded or corporate .pptx/.potx templates${inspect ? " (inspect them first with `sandbox__office_inspect` to read their layouts, theme colors and sample slides)" : ""}, pass \`template_artifact_id\`/\`template_path\`, custom \`theme\`/\`brand\` (colors, fonts, logos, footer), vector \`icon\` fields, \`icon_items\`, \`steps\`, or \`clone_slide\`. Limits: charts in a .pptx are pictures (tables and icons are native vectors); a .docx takes no charts or images${pdf ? "; a .pdf is a plain text memo, so use `reportlab` for one with charts, images or styled tables" : ""}.`,
     );
   }
   if (tools.has("sandbox__export")) {

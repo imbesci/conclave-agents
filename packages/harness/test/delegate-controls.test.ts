@@ -391,6 +391,7 @@ describe("the facts about the sandbox", () => {
       expect(t.system).toMatch(/Be (brief|quick)\./);
       expect(t.system).toContain("no `pip install`, no LibreOffice, no python-pptx");
       expect(t.system).toContain("`sandbox__office_create` or `sandbox__render_deliverable`");
+      expect(t.system).toContain("template_artifact_id");
       expect(t.system).toContain("Export a complete first version");
     }
   });
@@ -398,7 +399,7 @@ describe("the facts about the sandbox", () => {
   it("name only tools the conversation has", async () => {
     const { turns } = await one({ allowed_tools: ["sandbox.python"] });
     expect(turns.child[0]!.system).toContain("no LibreOffice");
-    expect(turns.child[0]!.system).not.toMatch(/<sandbox>[^]*sandbox__(load_data|export|office_create)[^]*<\/sandbox>/);
+    expect(turns.child[0]!.system).not.toMatch(/<sandbox>[^]*sandbox__(load_data|export|office_create|office_inspect|office_mutate)[^]*<\/sandbox>/);
     expect((await one({ allowed_tools: ["store1.search"] })).turns.child[0]!.system).not.toContain("<sandbox>");
   });
 });

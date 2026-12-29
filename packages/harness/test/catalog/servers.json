@@ -282,7 +282,7 @@
  {
   "server": "sandbox",
   "name": "office_create",
-  "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or 16:9 widescreen PowerPoint (.pptx with KPI cards, high-DPI charts, styled tables, multi-column cards, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor PPTX, each item in `sections` is one slide and supports:\n- `heading` (str, required): slide title; optional `kicker` (short category tag), `subtitle` (takeaway line), `layout` ('section' for a dark divider slide), `notes` (speaker notes)\n- `metrics` (list of 2-4 KPI cards): `{label, value, delta?, tone?: 'positive'|'negative'|'warning'}`\n- `chart`: `{type: 'bar'|'horizontal_bar'|'grouped_bar'|'stacked_bar'|'line'|'area'|'donut'|'waterfall', title?, labels: [...], series: [{name, values: [...]}], value_prefix?, value_suffix?}` (auto-splits side-by-side with bullets/text)\n- `table`: `{columns: [...], rows: [[...]], total_row?: bool, footnote?: str}` (auto-proportioned, numeric right-aligned)\n- `columns` (list of 2-3 cards): `{heading, bullets?: [...], text?, tone?}`\n- `bullets` (list[str], supports `**Bold lead:** text`), `text` (str), `callout`: `{title?, text, tone?}`.\nPass `theme`: 'institutional' (crisp light + navy, default), 'midnight' (dark executive), or 'forest' (emerald).",
+  "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or corporate-branded PowerPoint (.pptx with corporate template inheritance, custom Brand Kits, vector icons, logos, images, KPI cards, high-DPI charts, styled tables, multi-column cards, icon grids, process timelines, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor PPTX corporate templates & branding:\n- Pass `template_artifact_id` or `template_path` (a corporate `.pptx` or `.potx` file) to inherit its real Slide Master, named Slide Layouts, placeholders, slide dimensions, logos, theme colors, and fonts.\n- Pass `theme` as a preset ('institutional', 'midnight', 'forest', 'executive_slate', 'burgundy', 'warm_sand', 'cobalt_dark') OR a custom Brand Kit dict, and/or `brand` (colors, fonts, logos, footer).\n- Sections support `layout`, `clone_slide`, `metrics` (with `icon`), `chart`, `table`, `columns` (with `icon`), `icon_items`, `steps`, `image`, `bullets`, `text`, and `callout`.",
   "inputSchema": {
    "properties": {
     "format": {
@@ -379,13 +379,54 @@
      "default": null
     },
     "theme": {
-     "default": "institutional",
-     "enum": [
-      "institutional",
-      "midnight",
-      "forest"
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      }
      ],
-     "type": "string"
+     "default": "institutional"
+    },
+    "brand": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "template_path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "template_artifact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "skip_cover": {
+     "default": false,
+     "type": "boolean"
     },
     "include_provenance_slide": {
      "default": false,
@@ -478,7 +519,7 @@
  {
   "server": "sandbox",
   "name": "office_inspect",
-  "description": "Inspect a Word (.docx/.doc/.odt), Excel (.xlsx/.xlsm/.xlsb/.xls/.csv), or PowerPoint (.pptx/.ppt/.odp/.odg) file using Extend-HQ's Rust processors (extend-pages, duke-sheets, extend-slides). Returns structured blocks/sheets/slides, evaluated Excel formulas, comments, tracked revisions, and citation sourceRefs.",
+  "description": "Inspect a Word (.docx/.doc/.odt), Excel (.xlsx/.xlsm/.xlsb/.xls/.csv), or PowerPoint (.pptx/.potx/.ppt/.odp/.odg) file using Extend-HQ's Rust processors (extend-pages, duke-sheets, extend-slides). Returns structured blocks/sheets/slides, evaluated Excel formulas, comments, tracked revisions, citation sourceRefs, and for PowerPoint files `template_info` (slide dimensions, corporate theme colors & fonts, named Slide Layouts with placeholders/roles, styling mode, and sample slides).",
   "inputSchema": {
    "properties": {
     "path": {
@@ -542,7 +583,7 @@
  {
   "server": "sandbox",
   "name": "office_mutate",
-  "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck (.pptx) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations: replace_text, update_shape_text, update_table_cell, set_speaker_notes, add_slide, delete_slide, reorder_slides.",
+  "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck/template (.pptx/.potx) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations: replace_text, update_shape_text, update_table_cell, set_speaker_notes, add_slide (inherits deck theme & Slide Layouts), duplicate_slide, replace_image, add_image, add_icon, update_theme, delete_slide, reorder_slides.",
   "inputSchema": {
    "properties": {
     "operations": {
@@ -666,7 +707,7 @@
  {
   "server": "sandbox",
   "name": "render_deliverable",
-  "description": "Generate a board-ready deliverable (.docx Word memo via extend-pages, .xlsx financial model with live evaluated Excel formulas via DukeSheets, 16:9 widescreen .pptx IC deck with KPI cards, high-DPI charts, styled tables & callouts via extend-slides, or .pdf IC memo) carrying embedded Conclave provenance, and export it as an artifact.\nFor PPTX `sections`, pass `{heading, kicker?, subtitle?, layout?, metrics?, chart?, table?, columns?, bullets?, text?, callout?, notes?}`.",
+  "description": "Generate a board-ready deliverable (.docx Word memo via extend-pages, .xlsx financial model with live evaluated Excel formulas via DukeSheets, corporate-branded .pptx IC deck with template inheritance, Brand Kits, vector icons, logos, KPI cards, high-DPI charts, styled tables & callouts via extend-slides, or .pdf IC memo) carrying embedded Conclave provenance, and export it as an artifact.\nFor PPTX, pass `template_artifact_id`/`template_path` (corporate `.pptx`/`.potx`), `theme` (preset or Brand Kit dict), `brand` (colors, fonts, logos, footer), and `sections`: `{heading, kicker?, subtitle?, layout?, clone_slide?, metrics?, chart?, table?, columns?, icon_items?, steps?, image?, bullets?, text?, callout?, notes?}`.",
   "inputSchema": {
    "properties": {
     "format": {
@@ -739,13 +780,54 @@
      "default": null
     },
     "theme": {
-     "default": "institutional",
-     "enum": [
-      "institutional",
-      "midnight",
-      "forest"
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      }
      ],
-     "type": "string"
+     "default": "institutional"
+    },
+    "brand": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "template_path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "template_artifact_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "skip_cover": {
+     "default": false,
+     "type": "boolean"
     },
     "include_provenance_slide": {
      "default": false,
