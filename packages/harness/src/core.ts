@@ -523,8 +523,10 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
   }
 
+  /** Unlogged prompt catalog: requests `for_prompt=true` so core omits non-public-label packs (H3);
+   *  labelled division/group/room packs are discovered on demand via the labeled `sandbox__office_slide_packs` tool. */
   listTaskSlidePacks(taskId: string): Promise<TaskSlidePackCatalogItem[]> {
-    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs`);
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs?for_prompt=true`);
   }
 
   /** The required figures in this answer that didn't come from their house calculator. */
