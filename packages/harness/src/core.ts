@@ -1,6 +1,10 @@
 /** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
 import { readFileSync } from "node:fs";
 
+import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
+
+import { injectTraceHeaders, isTracingSuppressed, normalizePath, startSpan } from "./observability.ts";
+
 export type FeatureRequestRecord = {
   request_id: string;
   feature_key: string;
@@ -233,7 +237,13 @@ export type QuestionOutcome = {
 };
 
 /** A settled question whose run still has to hear about it. */
-export type QuestionWake = { question_id: string; task_id: string; call_id: string; workflow_id: string };
+export type QuestionWake = {
+  question_id: string;
+  task_id: string;
+  call_id: string;
+  workflow_id: string;
+  traceparent?: string | null;
+};
 
 /** A background run core has queued for a feature, with its task already created. */
 export type LaunchSpec = {
@@ -243,6 +253,7 @@ export type LaunchSpec = {
   model_id?: string | null;
   thinking_level?: string | null;
   budget_ms?: number | null;
+  traceparent?: string | null;
 };
 
 export type PlaybookRecord = {
@@ -366,7 +377,7 @@ export class CoreClient {
   }
 
   headers(): Record<string, string> {
-    return serviceHeaders(this.service);
+    return injectTraceHeaders(serviceHeaders(this.service));
   }
 
   private async request<T>(
@@ -375,20 +386,51 @@ export class CoreClient {
     body?: unknown,
     timeoutMs = 30_000,
   ): Promise<{ status: number; data: T }> {
-    const r = await fetch(url, {
-      method,
-      headers: { "content-type": "application/json", ...this.headers() },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await r.text();
-    let data: T;
-    try {
-      data = (text ? JSON.parse(text) : undefined) as T;
-    } catch {
-      data = { detail: text.slice(0, 500) } as unknown as T;
-    }
-    return { status: r.status, data };
+    const parsed = new URL(url);
+    const normPath = normalizePath(parsed.pathname);
+    const execFetch = async (span?: {
+      setAttribute: (k: string, v: number) => void;
+      setStatus: (s: { code: SpanStatusCode; message: string }) => void;
+    }) => {
+      const r = await fetch(url, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          ...(isTracingSuppressed() ? serviceHeaders(this.service) : this.headers()),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (span) {
+        span.setAttribute("http.response.status_code", r.status);
+        if (r.status >= 500) {
+          span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${r.status}` });
+        }
+      }
+      const text = await r.text();
+      let data: T;
+      try {
+        data = (text ? JSON.parse(text) : undefined) as T;
+      } catch {
+        data = { detail: text.slice(0, 500) } as unknown as T;
+      }
+      return { status: r.status, data };
+    };
+    if (isTracingSuppressed()) return execFetch();
+    return startSpan(
+      `HTTP ${method} ${normPath}`,
+      {
+        kind: SpanKind.CLIENT,
+        attributes: {
+          "http.request.method": method,
+          "url.path": normPath,
+          "server.address": parsed.hostname,
+          ...(parsed.port ? { "server.port": Number(parsed.port) } : {}),
+        },
+        tracerName: "conclave-agents.http",
+      },
+      (span) => execFetch(span),
+    );
   }
 
   private async ok<T>(
@@ -1304,6 +1346,7 @@ export class CoreClient {
     task_id: string;
     status: string;
     approver: string;
+    traceparent?: string | null;
   }> {
     return this.ok("GET", `/v1/approvals/${approvalId}`);
   }

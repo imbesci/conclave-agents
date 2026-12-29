@@ -3,6 +3,7 @@ import {
   type CalculatorPromotionRecord,
   type CoreClient,
   CoreHttpError,
+  createLogger,
   extractTurnMemories,
   type FeatureRequestRecord,
   generateSessionTitle,
@@ -17,7 +18,10 @@ import {
   ServerUnavailable,
   type SessionTitleInput,
   type SessionTitleOutcome,
+  withDomainContext,
 } from "@conclave/harness";
+
+const log = createLogger("conclave.agents.activities");
 
 let deps: RunDeps | undefined;
 
@@ -72,34 +76,43 @@ const SERVER_WAIT_ATTEMPTS = 10;
 export async function activate(input: RunInput): Promise<RunOutcome> {
   heartbeat();
   const ctx = Context.current();
-  const cancelled = new AbortController();
-  const interrupted = new AbortController();
-  const onSignal = () => {
-    const reason: unknown = ctx.cancellationSignal.reason;
-    const asked =
-      ctx.cancellationDetails?.cancelRequested || (reason instanceof Error && reason.message === "CANCELLED");
-    (asked ? cancelled : interrupted).abort(reason);
-  };
-  if (ctx.cancellationSignal.aborted) onSignal();
-  else ctx.cancellationSignal.addEventListener("abort", onSignal, { once: true });
-  try {
-    return await runHarness(input, {
-      ...need(),
-      heartbeat: () => heartbeat(),
-      signal: cancelled.signal,
-      interrupted: interrupted.signal,
-      allowPartialServers: ctx.info.attempt >= SERVER_WAIT_ATTEMPTS,
-    });
-  } catch (err) {
-    if (err instanceof ServerUnavailable && ctx.info.attempt >= SERVER_WAIT_ATTEMPTS) {
-      console.error("giving up on a run:", err.message);
-      return {
-        kind: "failed",
-        reason: "one of the data services it needs can't be reached right now. Please ask again later",
+  const workflowId = ctx.info.workflowExecution?.workflowId;
+  return withDomainContext(
+    { task_id: input.rootTaskId, root_task_id: input.rootTaskId, workflow_id: workflowId },
+    async () => {
+      const cancelled = new AbortController();
+      const interrupted = new AbortController();
+      const onSignal = () => {
+        const reason: unknown = ctx.cancellationSignal.reason;
+        const asked =
+          ctx.cancellationDetails?.cancelRequested || (reason instanceof Error && reason.message === "CANCELLED");
+        (asked ? cancelled : interrupted).abort(reason);
       };
-    }
-    throw err;
-  }
+      if (ctx.cancellationSignal.aborted) onSignal();
+      else ctx.cancellationSignal.addEventListener("abort", onSignal, { once: true });
+      try {
+        return await runHarness(input, {
+          ...need(),
+          heartbeat: () => heartbeat(),
+          signal: cancelled.signal,
+          interrupted: interrupted.signal,
+          allowPartialServers: ctx.info.attempt >= SERVER_WAIT_ATTEMPTS,
+        });
+      } catch (err) {
+        if (err instanceof ServerUnavailable && ctx.info.attempt >= SERVER_WAIT_ATTEMPTS) {
+          log.error("giving up on a run after repeated ServerUnavailable", {
+            event: "activity.activate.gave_up",
+            error: err,
+          });
+          return {
+            kind: "failed",
+            reason: "one of the data services it needs can't be reached right now. Please ask again later",
+          };
+        }
+        throw err;
+      }
+    },
+  );
 }
 
 /** An answer from core that stays the same however often we ask. A 401 passes once the service token is renewed. */
@@ -154,91 +167,93 @@ async function setStatus(
  * Safe to run again after any failure.
  */
 export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<void> {
-  const { core } = need();
-  const usage = "usage" in outcome ? outcome.usage : undefined;
-  if (outcome.kind === "cancelled") {
-    await setStatus(core, rootTaskId, "cancelled", usage);
-    return;
-  }
-  const current = await orStop(core.getTask(rootTaskId));
-  if (current.status !== "running") {
-    // Task was cancelled or revoked while finishing; discard its output without delivering.
-    return;
-  }
-  if (!current.purpose) throw new Error("core did not say what this run was for");
-  if (current.purpose !== "chat" && current.purpose !== "workflow") {
-    // Structured background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
-    await orStop(
-      core.submitResult(
-        rootTaskId,
-        outcome.kind === "done"
-          ? outcome.result === undefined
-            ? { error: "the agent finished without submitting a result" }
-            : { result: storable(outcome.result) }
-          : { error: storable(outcome.kind === "failed" ? outcome.reason : "the run ended early") },
-        usage,
-      ),
-    );
-    return;
-  }
-  const author = `agent:${current.agent_role || "lead"}`;
-  if (outcome.kind === "done") {
-    await orStop(
-      core.deliver(
-        rootTaskId,
-        {
-          text: storable(outcome.text),
-          artifacts: outcome.artifacts,
-          ...(outcome.correctionWarnings?.length
-            ? { correction_warnings: storable(outcome.correctionWarnings) }
-            : {}),
-        },
-        author,
-        false,
-        usage,
-      ),
-    );
-    // Best-effort post-turn memory extraction after interactive chat delivery (never fails delivery).
-    const { models } = need();
-    if (
-      current.purpose === "chat" &&
-      !current.requested_by.startsWith("svc:") &&
-      models.liveSwitchable
-    ) {
-      const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
-      if (ctx?.eligible) {
-        // C1, M10, M16: NEVER pass assistantSummary; pass per-steer messageId & idempotent extractKey!
-        await extractTurnMemories(
-          {
-            rootTaskId,
-            userText: ctx.prompt,
-            ...(ctx.message_id ? { sourceMessageId: ctx.message_id } : {}),
-            steers: ctx.steers.map((s) => ({
-              ...(s.steer_id ? { steerId: s.steer_id } : {}),
-              ...(s.message_id ? { messageId: s.message_id } : {}),
-              text: s.text,
-            })),
-            extractKey: `finish:${rootTaskId}`,
-          },
-          { core, models, timeoutMs: 12_000 },
-        ).catch(() => undefined);
-      }
+  return withDomainContext({ task_id: rootTaskId, root_task_id: rootTaskId }, async () => {
+    const { core } = need();
+    const usage = "usage" in outcome ? outcome.usage : undefined;
+    if (outcome.kind === "cancelled") {
+      await setStatus(core, rootTaskId, "cancelled", usage);
+      return;
     }
-  } else if (outcome.kind === "failed") {
-    // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
-    try {
-      await core.deliver(
-        rootTaskId,
-        { text: storable(`I couldn't finish this: ${outcome.reason}.`) },
-        author,
-        true,
-        usage,
+    const current = await orStop(core.getTask(rootTaskId));
+    if (current.status !== "running") {
+      // Task was cancelled or revoked while finishing; discard its output without delivering.
+      return;
+    }
+    if (!current.purpose) throw new Error("core did not say what this run was for");
+    if (current.purpose !== "chat" && current.purpose !== "workflow") {
+      // Structured background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
+      await orStop(
+        core.submitResult(
+          rootTaskId,
+          outcome.kind === "done"
+            ? outcome.result === undefined
+              ? { error: "the agent finished without submitting a result" }
+              : { result: storable(outcome.result) }
+            : { error: storable(outcome.kind === "failed" ? outcome.reason : "the run ended early") },
+          usage,
+        ),
       );
-    } catch (err) {
-      if (!isFinal(err)) throw err;
+      return;
     }
-    await setStatus(core, rootTaskId, "failed", usage);
-  }
+    const author = `agent:${current.agent_role || "lead"}`;
+    if (outcome.kind === "done") {
+      await orStop(
+        core.deliver(
+          rootTaskId,
+          {
+            text: storable(outcome.text),
+            artifacts: outcome.artifacts,
+            ...(outcome.correctionWarnings?.length
+              ? { correction_warnings: storable(outcome.correctionWarnings) }
+              : {}),
+          },
+          author,
+          false,
+          usage,
+        ),
+      );
+      // Best-effort post-turn memory extraction after interactive chat delivery (never fails delivery).
+      const { models } = need();
+      if (
+        current.purpose === "chat" &&
+        !current.requested_by.startsWith("svc:") &&
+        models.liveSwitchable
+      ) {
+        const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
+        if (ctx?.eligible) {
+          // C1, M10, M16: NEVER pass assistantSummary; pass per-steer messageId & idempotent extractKey!
+          await extractTurnMemories(
+            {
+              rootTaskId,
+              userText: ctx.prompt,
+              ...(ctx.message_id ? { sourceMessageId: ctx.message_id } : {}),
+              steers: ctx.steers.map((s) => ({
+                ...(s.steer_id ? { steerId: s.steer_id } : {}),
+                ...(s.message_id ? { messageId: s.message_id } : {}),
+                text: s.text,
+              })),
+              extractKey: `finish:${rootTaskId}`,
+            },
+            { core, models, timeoutMs: 12_000 },
+          ).catch(() => undefined);
+        }
+      }
+    } else if (outcome.kind === "failed") {
+      // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
+      try {
+        await core.deliver(
+          rootTaskId,
+          { text: storable(`I couldn't finish this: ${outcome.reason}.`) },
+          author,
+          true,
+          usage,
+        );
+      } catch (err) {
+        if (!isFinal(err)) throw err;
+      }
+      await setStatus(core, rootTaskId, "failed", usage);
+    }
+  });
 }
 
 // ---------------------------------------------------------------- jobs made of several agent runs

@@ -42,8 +42,11 @@ import {
   type CorrectionViolation,
   type StandingCorrectionItem,
 } from "./memory-check.ts";
+import { createLogger } from "./observability.ts";
 import { resolveTitleModel } from "./session-title.ts";
 import { slidePackRules, slidePacksSummary } from "./slide-packs.ts";
+
+const runLog = createLogger("conclave.harness.run");
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -585,7 +588,11 @@ export async function runHarness(
           if (sec.configured && sec.token.trim()) return { c, url, bearerToken: sec.token.trim() };
           if (sec.blocked_reason) return { c, url, blocked: sec.blocked_reason };
         } catch (err) {
-          console.warn(`conclave-harness: failed to fetch secret for connector ${c.server_id}:`, err);
+          runLog.warn(`failed to fetch secret for connector ${c.server_id}`, {
+            event: "harness.connector_secret_failed",
+            fields: { server_id: c.server_id, task_id: task.task_id },
+            error: err,
+          });
         }
       } else if (c.auth_type === "user_oauth") {
         try {
@@ -595,7 +602,11 @@ export async function runHarness(
           }
           return { c, url, blocked: sec?.blocked_reason ?? "" };
         } catch (err) {
-          console.warn(`conclave-harness: failed to fetch user OAuth token for ${c.server_id}:`, err);
+          runLog.warn(`failed to fetch user OAuth token for ${c.server_id}`, {
+            event: "harness.connector_oauth_failed",
+            fields: { server_id: c.server_id, task_id: task.task_id },
+            error: err,
+          });
           return { c, url, blocked: "" };
         }
       }
@@ -652,7 +663,11 @@ export async function runHarness(
       return fallback;
     }
     if (!(err instanceof CoreHttpError && err.status === 404)) {
-      console.warn(`conclave-harness: failed to fetch ${label}:`, err);
+      runLog.warn(`failed to fetch ${label}`, {
+        event: "harness.init_fetch_failed",
+        fields: { label, task_id: task.task_id },
+        error: err,
+      });
     }
     return fallback;
   };
@@ -1041,7 +1056,10 @@ export async function runHarness(
       enabled(requestedModelId) ?? enabled(force[tier]) ?? force.models.find((m) => enabled(m.id))?.id;
     const wanted = requestedModelId ?? configured;
     if (picked && wanted && picked !== wanted) {
-      console.warn(`${wanted} isn't enabled or can't run here; task ${task.task_id} uses ${picked}`);
+      runLog.warn(`${wanted} isn't enabled or can't run here; task ${task.task_id} uses ${picked}`, {
+        event: "harness.model_fallback",
+        fields: { task_id: task.task_id, wanted, picked },
+      });
     }
     return picked;
   };
@@ -1111,8 +1129,9 @@ export async function runHarness(
       if (callable(candidate)) {
         return { provider: "amazon-bedrock", modelId: candidate };
       }
-      console.warn(
+      runLog.warn(
         `ignoring malformed amazon-bedrock model override "${candidate}" for ${wanted}; falling back to "${baseModelId}"`,
+        { event: "harness.bedrock_model_fallback", fields: { task_id: task.task_id } },
       );
       return { provider: "amazon-bedrock", modelId: baseModelId };
     }
@@ -1168,9 +1187,15 @@ export async function runHarness(
     ];
   };
   const pool = configuredPool.length || inForce?.restricted ? configuredPool : ownPool();
-  /** Why a conversation stopped. What the provider said may name accounts and roles, so it only goes to the log. */
+  /** Why a conversation stopped. What the provider said may name accounts and roles, so it is scrubbed in logs. */
   const explainFailure = (reason: string, detail: unknown, ref: ModelRef | undefined): string => {
-    if (reason === "model_error") console.warn(`${ref?.modelId ?? "the model"} failed in task ${task.task_id}:`, detail);
+    if (reason === "model_error") {
+      runLog.warn(`${ref?.modelId ?? "the model"} failed in task ${task.task_id}`, {
+        event: "harness.model_error",
+        fields: { task_id: task.task_id, provider: ref?.provider, model_id: ref?.modelId },
+        error: detail,
+      });
+    }
     const name = served.find((m) => m.id === ref?.modelId)?.name;
     return failureReason(reason, detail, ref && { provider: ref.provider, name: name || ref.modelId });
   };
@@ -1563,7 +1588,11 @@ export async function runHarness(
       let content = "";
       if (!sent) {
         const missing = await deps.core.checkHouseFigures(task.task_id, draft).catch((err) => {
-          console.warn("conclave-harness: could not check the answer's required figures:", err);
+          runLog.warn("could not check the answer's required figures", {
+            event: "harness.house_figures_failed",
+            fields: { task_id: task.task_id },
+            error: err,
+          });
           return [];
         });
         if (!missing.length) return undefined;
@@ -1574,7 +1603,11 @@ export async function runHarness(
       }
       // The same request id gives back the one that was sent before a restart.
       return root.submit({ type: "input", content, requestId }, context).catch((err) => {
-        console.warn("conclave-harness: could not send the answer back:", err);
+        runLog.warn("could not send the answer back", {
+          event: "harness.house_resubmit_failed",
+          fields: { task_id: task.task_id },
+          error: err,
+        });
         return undefined;
       });
     };

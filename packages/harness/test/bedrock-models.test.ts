@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { bedrockCatalog, bedrockGroup, bedrockModel } from "../src/bedrock-models.ts";
 import {
@@ -199,15 +199,20 @@ describe("a Bedrock model", () => {
 
 describe("a run on an ARN", () => {
   let core: FakeCore;
-  let warn: ReturnType<typeof vi.spyOn>;
+  let stderr: MockInstance;
+  let logLines: string[];
   beforeAll(async () => {
     core = await new FakeCore().start();
   });
   afterAll(() => core.stop());
   beforeEach(() => {
-    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    logLines = [];
+    stderr = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      logLines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
   });
-  afterEach(() => warn.mockRestore());
+  afterEach(() => stderr.mockRestore());
 
   const pool = [
     { id: APP, name: "Team Sonnet", note: "", base_model: SONNET },
@@ -240,7 +245,18 @@ describe("a run on an ARN", () => {
     expect(out).toMatchObject({ kind: "failed", reason: expect.stringContaining('refused the model "Team Sonnet"') });
     // What AWS said has an account and a role in it, so only the log gets it.
     expect(JSON.stringify(out)).not.toContain("assumed-role");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(APP), expect.stringContaining("assumed-role"));
+    const parsedLogs = logLines
+      .flatMap((l) => l.split("\n"))
+      .filter((l) => l.startsWith("{"))
+      .map((l) => JSON.parse(l) as { event?: string; msg?: string; error?: { message?: string } });
+    expect(
+      parsedLogs.some(
+        (rec) =>
+          rec.event === "harness.model_error" &&
+          rec.msg?.includes(APP) &&
+          rec.error?.message?.includes("assumed-role"),
+      ),
+    ).toBe(true);
     expect(new Set(sent.map((s) => s.model))).toEqual(new Set([APP]));
     expect(sent[0]!.body.additionalModelRequestFields.thinking).toBeTruthy();
     expect(sent).toHaveLength(1);

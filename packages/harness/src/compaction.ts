@@ -6,6 +6,7 @@
  * from the middle of a long analysis is seen by the model like one from the start.
  */
 import type { Api, AssistantMessage, Model, Models, Usage } from "@earendil-works/pi-ai";
+import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 
 const SYSTEM_PROMPT = `You are a financial context compaction assistant inside Conclave. Summarize the prior conversation turns accurately into a compact checkpoint for the next model turn.
 Do NOT continue the conversation or answer user questions. ONLY output the structured checkpoint summary.`;
@@ -113,6 +114,7 @@ export async function summarizeHistory(
     standingCorrections?: readonly string[];
     signal?: AbortSignal;
     onUsage?: (key: string, usage: Usage) => Promise<void>;
+    telemetry?: TelemetryContext;
   },
 ): Promise<string | undefined> {
   const parts = splitTranscript(transcriptOf(messages), partSize(opts.model.contextWindow));
@@ -131,16 +133,27 @@ export async function summarizeHistory(
       `<conversation part="${i + 1}" of="${parts.length}">\n${part}\n</conversation>`,
       `${INSTRUCTIONS}${focus}`,
     ].join("\n\n");
-    const message = await opts.models.completeSimple(
-      opts.model,
-      {
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT, timestamp: opts.now },
-          { role: "user", content: [{ type: "text", text }], timestamp: opts.now },
-        ],
-      },
-      { maxTokens, ...(opts.signal ? { signal: opts.signal } : {}) },
-    );
+    const call = (telSpan?: import("@earendil-works/pi-telemetry").TelemetrySpan) =>
+      opts.models.completeSimple(
+        opts.model,
+        {
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT, timestamp: opts.now },
+            { role: "user", content: [{ type: "text", text }], timestamp: opts.now },
+          ],
+        },
+        {
+          maxTokens,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(telSpan ? { telemetry: telSpan } : {}),
+        },
+      );
+    const message = opts.telemetry
+      ? await opts.telemetry.startSpan(
+          { name: "conclave.compaction.summarize", attributes: { "conclave.part": i + 1, "conclave.parts": parts.length } },
+          (telSpan) => call(telSpan),
+        )
+      : await call();
     await opts.onUsage?.(`${message.provider}/${message.model}`, message.usage);
     checkpoint = answerOf(message);
     if (!checkpoint) return undefined;

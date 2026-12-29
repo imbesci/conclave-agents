@@ -214,17 +214,25 @@ describe("the agents API", () => {
   });
 
   it("runs a queued workflow on the default when its model was turned off", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const lines: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
     const launch = (launch_id: string, model_id: string) => ({ launch_id, task_id: core.root("lead").task_id, prompt: "Go", model_id });
     core.launches.push(launch("lnc_on", CUSTOM.id), launch("lnc_off", "openai/gpt-5.4"));
     expect(await launchOnce(client, temporal)).toBe(2);
     expect(started.map((a) => a.modelId)).toEqual([CUSTOM.id, undefined]);
-    expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
+    const events = lines
+      .flatMap((l) => l.split("\n"))
+      .filter((l) => l.startsWith("{"))
+      .map((l) => JSON.parse(l) as { event?: string });
+    expect(events.filter((e) => e.event === "launcher.model_fallback")).toHaveLength(1);
+    stderr.mockRestore();
   });
 
   it("moves queued runs to the Bedrock default when an admin leaves OpenRouter, and offers only Bedrock", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
     core.runtimeConfigOverride = {
       model_provider: "bedrock",
@@ -237,7 +245,7 @@ describe("the agents API", () => {
     core.launches.push(launch("lnc_or", SONNET.id), launch("lnc_arn", arn));
     expect(await launchOnce(client, temporal)).toBe(2);
     expect(started.map((a) => a.modelId)).toEqual([undefined, arn]);
-    warn.mockRestore();
+    stderr.mockRestore();
 
     expect((await run(SONNET.id)).status).toBe(400);
     expect((await run(arn)).status).toBe(201);

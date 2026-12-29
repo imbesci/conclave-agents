@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { z } from "zod";
 
 import {
@@ -27,7 +27,8 @@ const NOVA = "amazon.nova-pro-v1:0";
 const UNKNOWN = "Made.Up/v9"; // saved before core checked the shape
 
 let core: FakeCore;
-let warn: ReturnType<typeof vi.spyOn>;
+let stderr: MockInstance;
+let logLines: string[];
 beforeAll(async () => {
   core = await new FakeCore().start();
 });
@@ -37,11 +38,15 @@ beforeEach(() => {
   vi.stubEnv("CONCLAVE_MODEL_ID", SONNET);
   vi.stubEnv("CONCLAVE_SPECIALIST_MODEL_ID", HAIKU);
   vi.stubEnv("CONCLAVE_TITLE_MODEL_ID", undefined);
-  warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  logLines = [];
+  stderr = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+    logLines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
-  warn.mockRestore();
+  stderr.mockRestore();
   core.runtimeConfigOverride = {};
 });
 
@@ -110,7 +115,11 @@ describe("a run with a provider an admin chose", () => {
   it("uses an enabled model in place of a malformed default", async () => {
     core.runtimeConfigOverride = bedrock([UNKNOWN, NOVA], UNKNOWN);
     for (const role of ["lead", "researcher"]) expect((await run(role)).used).toEqual([NOVA]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(UNKNOWN));
+    const parsedLogs = logLines
+      .flatMap((l) => l.split("\n"))
+      .filter((l) => l.startsWith("{"))
+      .map((l) => JSON.parse(l) as { event?: string; msg?: string });
+    expect(parsedLogs.some((r) => r.event === "harness.model_fallback" && r.msg?.includes(UNKNOWN))).toBe(true);
     // A specialist that can't run gives way to the lead model.
     core.runtimeConfigOverride = bedrock([NOVA, SONNET, UNKNOWN], SONNET, UNKNOWN);
     expect((await run("researcher")).used).toEqual([SONNET]);
@@ -120,7 +129,11 @@ describe("a run with a provider an admin chose", () => {
     core.runtimeConfigOverride = bedrock([NOVA, SONNET], NOVA);
     expect((await run("lead", { modelId: SONNET })).used).toEqual([SONNET]);
     expect((await run("lead", { modelId: HAIKU })).used).toEqual([NOVA]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(HAIKU));
+    const parsedLogs = logLines
+      .flatMap((l) => l.split("\n"))
+      .filter((l) => l.startsWith("{"))
+      .map((l) => JSON.parse(l) as { event?: string; msg?: string });
+    expect(parsedLogs.some((r) => r.event === "harness.model_fallback" && r.msg?.includes(HAIKU))).toBe(true);
   });
 
   it("uses the Bedrock default for a run that names an OpenRouter model, for every role", async () => {

@@ -9,6 +9,10 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { Signer } from "@aws-sdk/rds-signer";
 import pg from "pg";
 
+import { createLogger } from "./observability.ts";
+
+const stateLog = createLogger("conclave.agents.state");
+
 export const SCHEMA = `
 create table if not exists harness_lease (
   root_task_id text primary key,
@@ -207,7 +211,10 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }
     // Pass2-#24: Prevent idle DB disconnects from crashing the Node process with unhandled 'error' events!
     this.pool.on("error", (err) => {
-      console.warn("conclave-agents pg pool idle client error:", err.message);
+      stateLog.warn("conclave-agents pg pool idle client error", {
+        event: "state.pg_pool_error",
+        error: err,
+      });
     });
   }
 

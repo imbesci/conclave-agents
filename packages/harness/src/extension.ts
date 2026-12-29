@@ -38,10 +38,11 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { trace, SpanStatusCode } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
 import { summarizeHistory } from "./compaction.ts";
+import { recordScrubbedException } from "./observability.ts";
 import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
@@ -190,6 +191,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "sandbox.office_slide_packs",
   "sandbox.office_slide_pack_inspect",
   "sandbox.office_inspect",
+  "sandbox.office_preview_slides",
   "sandbox.office_export_html",
   "memory.search",
   "memory.read",
@@ -260,6 +262,7 @@ const SERVER_GATED_TOOLS = new Set([
   "sandbox.export",
   "sandbox.snapshot",
   "sandbox.office_inspect",
+  "sandbox.office_preview_slides",
   "sandbox.office_export_html",
   "sandbox.office_create",
   "sandbox.office_mutate",
@@ -307,6 +310,7 @@ export const EAGER_LEAD_TOOLS = new Set([
   "sandbox__export",
   "sandbox__office_create",
   "sandbox__office_inspect",
+  "sandbox__office_preview_slides",
   "sandbox__render_deliverable",
   "sandbox__copy_from_subagent",
   "memory__read",
@@ -618,6 +622,7 @@ function stepLabel(full: string): string {
     "sandbox.office_slide_packs": "List corporate slide packs",
     "sandbox.office_slide_pack_inspect": "Inspect corporate slide pack",
     "sandbox.office_inspect": "Inspect Office document",
+    "sandbox.office_preview_slides": "Preview PowerPoint slides",
     "sandbox.office_export_html": "Extract Office document content",
     "sandbox.office_create": "Create Office document",
     "sandbox.office_mutate": "Edit Office document",
@@ -1044,8 +1049,24 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           }
           const summary = summarizeBridgeResult(full, result.text, result.isError);
           await recordStep(summary.status, { detail: summary.detail, error: summary.error });
+          let output: (({ type: "text"; text: string }) | { type: "image"; data: string; mimeType: string })[] = text(result.text);
+          if (isBuiltin && !result.isError && result.images?.length) {
+            const agentState = await api.snapshot(AgentDoc, api.conversationId, context).catch(() => undefined);
+            const activeModel = agentState?.model
+              ? api.models.getModel(agentState.model.provider, agentState.model.modelId)
+              : undefined;
+            const supportsImage =
+              !activeModel || !Array.isArray(activeModel.input) || activeModel.input.includes("image");
+            if (supportsImage) {
+              output = [...output, ...result.images];
+            } else {
+              output = text(
+                `${result.text}\n[Visual slide images omitted because the active model does not accept image inputs; inspect the structured qa report above.]`,
+              );
+            }
+          }
           return {
-            output: text(result.text),
+            output,
             isError: result.isError,
             details: {
               labels: meta?.label_ids ?? [],
@@ -1057,7 +1078,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           await recordStep("failed", {
             error: clipLog(err instanceof Error ? err.message : String(err), 900),
           });
-          span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
+          recordScrubbedException(span, err);
           throw err;
         } finally {
           span.end();
@@ -1703,6 +1724,49 @@ const FINAL_TURN_NOTICE =
  * own would be a second user turn in a row there, and Bedrock wants the turns to alternate. System messages are looked
  * past: one that brings new tools comes last, and Bedrock moves it to the front.
  */
+export const MAX_TOOL_IMAGES_PER_TURN = 12;
+
+/** Keep tool-result images only from the current turn (after the latest assistant message) and cap
+ * them to stay well under Bedrock's 20-image-per-message and Anthropic's 100-image-per-request limits (M5).
+ * Never alters user-uploaded images or persisted history (runs in `beforeRequest` only). */
+export function pruneToolImages(
+  messages: readonly Message[],
+  maxPerTurn = MAX_TOOL_IMAGES_PER_TURN,
+): { messages: Message[]; changed: boolean } {
+  const lastAssistantIdx = messages.findLastIndex((m) => m.role === "assistant");
+  let changed = false;
+  let keptThisTurn = 0;
+  const out = messages.map((msg, idx) => {
+    if (msg.role !== "toolResult" || !Array.isArray(msg.content)) return msg;
+    const isEarlierTurn = idx <= lastAssistantIdx;
+    let strippedEarlier = 0;
+    let strippedCap = 0;
+    const nextContent: typeof msg.content = [];
+    for (const part of msg.content) {
+      if (part && typeof part === "object" && part.type === "image") {
+        if (isEarlierTurn) {
+          strippedEarlier += 1;
+          changed = true;
+          continue;
+        }
+        if (keptThisTurn >= maxPerTurn) {
+          strippedCap += 1;
+          changed = true;
+          continue;
+        }
+        keptThisTurn += 1;
+      }
+      nextContent.push(part);
+    }
+    if (!strippedEarlier && !strippedCap) return msg;
+    const note = strippedEarlier
+      ? `[${strippedEarlier} earlier slide preview image(s) omitted from prior turn to stay within model image limits; call sandbox__office_preview_slides again if you need to re-inspect them.]`
+      : `[${strippedCap} additional slide preview image(s) omitted to stay within the ${maxPerTurn}-image per-turn limit; inspect remaining slides in a follow-up call.]`;
+    return { ...msg, content: [...nextContent, { type: "text" as const, text: note }] } as Message;
+  });
+  return { messages: changed ? out : [...messages], changed };
+}
+
 export function withNotice(messages: readonly Message[], notice: string, timestamp: number): Message[] {
   const at = messages.findLastIndex((m) => m.role !== "system");
   const last = messages[at];
@@ -1735,10 +1799,16 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
   if (makers.length) {
     const pdf = tools.has("sandbox__render_deliverable");
     const inspect = tools.has("sandbox__office_inspect");
+    const preview = tools.has("sandbox__office_preview_slides");
     const packs = tools.has("sandbox__office_slide_packs") || tools.has("sandbox__office_slide_pack_inspect");
     lines.push(
       `- Make .pptx, .docx${pdf ? " and .pdf" : ""} files with ${makers.map((t) => `\`${t}\``).join(" or ")}, never by writing their XML, unless the request can't be met that way. For branded or corporate .pptx/.potx decks${packs ? " (discover approved firm, division, group, or room slide packs on demand with `sandbox__office_slide_packs` / `sandbox__office_slide_pack_inspect` — active defaults apply automatically!)" : ""}${inspect ? " or uploaded room templates (inspect them first with `sandbox__office_inspect` to read their layouts, theme colors, sample slides and harvested icons)" : ""}, pass \`slide_pack\`, \`template_artifact_id\`/\`template_path\`, custom \`theme\`/\`brand\` (colors, fonts, logos, footer), corporate/vector \`icon\` fields, \`icon_items\`, \`steps\`, or \`clone_slide\`. Limits: charts in a .pptx are pictures (tables and icons are native vectors/SVGs); a .docx takes no charts or images${pdf ? "; a .pdf is a plain text memo, so use `reportlab` for one with charts, images or styled tables" : ""}.`,
     );
+    if (preview) {
+      lines.push(
+        "- Every PowerPoint created or edited returns an automated geometric/visual `qa` report (`score`, `passed`, `issues`) for the built or edited slides. Inspect `qa` and call `sandbox__office_preview_slides` to visually inspect approximate rendered slide previews before finishing, fixing any overlap, clipping, contrast, or layout issue you introduced with `sandbox__office_mutate` or a revised build.",
+      );
+    }
   }
   if (tools.has("sandbox__export")) {
     lines.push("- Export a complete first version of a file early with `sandbox__export` (the Office tools export what they make), then improve it and export it again.");
@@ -2521,37 +2591,59 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
       const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api, context, push, startedAt);
       if (!gated.proceed) return gated.result;
       await push("running");
-      try {
-        const res = await spec.run(
-          { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
-          args,
-        );
-        if (res.labelIds?.length || res.artifactIds?.length) {
-          const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
-          await api.commit(
-            (tx) => addSeen(tx, api.conversationId, { labelIds: res.labelIds, artifacts: res.artifactIds, files }),
-            context,
-          );
-        }
-        const named = res.names
-          ? toolsNamedIn(
-              res.names,
-              (await api.agent(context)).deferred.map((t) => ({ name: t.name, full: deps.fullNames?.get(t.name) ?? t.name })),
-            )
-          : [];
-        await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
-        return {
-          output: [
-            ...text(JSON.stringify(res.value)),
-            ...(named.length ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`) : []),
-          ],
-          ...(named.length ? { control: { addTools: named } } : {}),
-          details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
-        };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+      return tracer.startActiveSpan(
+        `execute_tool ${spec.name}`,
+        {
+          attributes: {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": spec.name,
+            "conclave.task_id": task.taskId,
+            "conclave.root_task_id": rootId,
+            "conclave.role": task.role,
+            "conclave.space_id": task.spaceId,
+            "conclave.replay_safe": effectiveReplay === "safe",
+          },
+        },
+        async (span) => {
+          try {
+            const res = await spec.run(
+              { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
+              args,
+            );
+            span.setAttribute("conclave.status", "ok");
+            if (res.labelIds?.length) span.setAttribute("conclave.labels", res.labelIds.length);
+            if (res.labelIds?.length || res.artifactIds?.length) {
+              const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
+              await api.commit(
+                (tx) => addSeen(tx, api.conversationId, { labelIds: res.labelIds, artifacts: res.artifactIds, files }),
+                context,
+              );
+            }
+            const named = res.names
+              ? toolsNamedIn(
+                  res.names,
+                  (await api.agent(context)).deferred.map((t) => ({ name: t.name, full: deps.fullNames?.get(t.name) ?? t.name })),
+                )
+              : [];
+            await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
+            return {
+              output: [
+                ...text(JSON.stringify(res.value)),
+                ...(named.length ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`) : []),
+              ],
+              ...(named.length ? { control: { addTools: named } } : {}),
+              details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
+            };
+          } catch (err) {
+            span.setAttribute("conclave.status", "error");
+            recordScrubbedException(span, err);
+            await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
+            return await handleCore409(deps, task.taskId, err);
+          } finally {
+            span.end();
+          }
+        },
+      );
     }),
   });
 }
@@ -2743,6 +2835,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           ...(liveCorrections?.length ? { standingCorrections: liveCorrections } : {}),
           ...(deps.stopping ? { signal: deps.stopping } : {}),
           ...(deps.recordUsage ? { onUsage: deps.recordUsage } : {}),
+          telemetry: context.telemetry,
         });
         if (summary) return { kind: "summary" as const, summary };
       } catch {
@@ -2752,24 +2845,29 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
     },
   });
 
-  // A subagent that calls a tool on its last turn ends without an answer and its work is lost. It is told in time, in
-  // what is sent to the model only: the notices are never part of its history.
+  // Runs before every LLM request (modifies what is sent to the model only; persisted history is untouched):
+  // 1. Prunes tool-result images from earlier turns and caps current-turn tool images (M5).
+  // 2. For subagents nearing maxTurns, appends a wrap-up notice so work is not lost on the final turn.
   const wrapUpHook = hook(GenerationTask, {
     async beforeRequest(request, api, context) {
+      const pruned = pruneToolImages(request.messages);
+      const baseMessages = pruned.messages;
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.delegateTaskId) return undefined;
+      if (!task?.delegateTaskId) return pruned.changed ? { messages: baseMessages } : undefined;
       const maxTurns = (await api.snapshot(AgentDoc, api.conversationId, context))?.maxTurns;
       const turns = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.turns;
-      if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number") return undefined;
+      if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number") {
+        return pruned.changed ? { messages: baseMessages } : undefined;
+      }
       const wrapUp = turns >= maxTurns - 2;
       // Files take the longest to put right, so one that is asked for and not there yet is asked for again earlier.
       const early = task.deliverables?.length && turns > 0 && (turns === Math.floor((maxTurns * 2) / 3) || turns === maxTurns - 4);
-      if (!wrapUp && !early) return undefined;
+      if (!wrapUp && !early) return pruned.changed ? { messages: baseMessages } : undefined;
       const files = task.deliverables?.length
         ? (await api.snapshot(ConclaveSeen, api.conversationId, context))?.files
         : undefined;
       const missing = missingDeliverables(task.deliverables, files);
-      if (!wrapUp && !missing.length) return undefined;
+      if (!wrapUp && !missing.length) return pruned.changed ? { messages: baseMessages } : undefined;
       const final = turns >= maxTurns - 1;
       const told = final ? FINAL_TURN_NOTICE : wrapUp ? WRAP_UP_NOTICE : turnsLeftNotice(maxTurns - turns);
       const left = !missing.length
@@ -2777,7 +2875,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         : final
           ? ` Not exported: ${missing.join(", ")}. Any of these that you saved under that name in your work folder is exported for you.`
           : ` Not exported yet: ${missing.join(", ")}. Export a complete version of each now${wrapUp ? "" : ", then improve it if turns are left"}.`;
-      return { messages: withNotice(request.messages, told + left, api.now()) };
+      return { messages: withNotice(baseMessages, told + left, api.now()) };
     },
   });
 
