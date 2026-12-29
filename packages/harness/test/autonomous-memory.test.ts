@@ -499,10 +499,32 @@ describe("Autonomous Memory harness integration", () => {
     expect(seenCtx).toContain("memory__read");
   });
 
-  it("blocks memory-removal meta-commands in parseExtractedMemories while preserving real corrections", () => {
-    // Removal commands must route to approval-gated memory__request_removal, never supersede!
+  it("blocks memory-removal meta-commands in parseExtractedMemories while preserving real corrections (H1, H2, M1)", () => {
+    // H1 ReDoS timing regression guard (must stay strictly linear / <50ms)
+    for (const [adversarial, expected] of [
+      ["Remove the rule about " + "a".repeat(80) + "@x", false],
+      ["Remove the rule about " + "a".repeat(80) + "!x", true],
+      ["Remove the rule about " + "a".repeat(500) + "@x", false],
+      ["Remove the instructions for environmental-social-governance disclosures, please", false],
+    ] as const) {
+      const t0 = performance.now();
+      const hit = isMemoryRemovalCommand(adversarial);
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(hit).toBe(expected);
+    }
+
+    // H2: Removal commands & natural phrasings must route to approval-gated memory__request_removal, never supersede!
     for (const cmd of [
       "Actually remove my bullet point rule",
+      "Actually remove my bullet point rule and redo the summary",
+      "Remove my bullet point rule, please",
+      "Remove my bullet point rule, thanks",
+      'Remove my "bullet points" rule',
+      "Never mind, remove my bullet point rule",
+      "You can remove my bullet point rule",
+      "Ignore my bullet point rule",
+      "I don't want the bullet point rule anymore",
+      "Remove the bullet points rule we set",
       "Please delete my currency preference",
       "Can you forget the GBP memory?",
       "Remove the rule about bullet points",
@@ -513,8 +535,13 @@ describe("Autonomous Memory harness integration", () => {
       expect(isMemoryRemovalCommand(cmd)).toBe(true);
     }
 
-    // Real positive/formatting/replacement rules must NOT be falsely rejected!
+    // M1: Genuine domain corrections & formatting/replacement rules must NOT be falsely rejected!
     for (const rule of [
+      "Do not apply the old IFRS 16 rules",
+      "Stop using the 2019 accounting rules",
+      "Don't use the default chart settings",
+      "Don't follow the LMA drafting instructions",
+      "Remove all footnotes to the rules",
       "Stop using paragraphs — write strictly in short high value bullet points",
       "report every figure in GBP millions",
       "Remove bullet points from the table",
@@ -526,29 +553,33 @@ describe("Autonomous Memory harness integration", () => {
       expect(isMemoryRemovalCommand(rule)).toBe(false);
     }
 
+    // H2: Partial quote inside a removal clause in a mixed prompt is dropped, while the non-removal clause survives!
     const parsed = parseExtractedMemories(
       JSON.stringify({
         items: [
           {
             scope: "session",
             kind: "correction",
-            title: "Remove bullet point rule",
-            body: "Actually remove my bullet point rule",
+            title: "Drop bullets",
+            body: "Use normal formatting",
             subject_key: "format.bullets",
-            quote: "Actually remove my bullet point rule",
+            quote: "my bullet point rule",
             explicit_permanent: false,
           },
           {
             scope: "session",
             kind: "correction",
             title: "Use EUR millions",
-            body: "Actually switch to EUR millions",
+            body: "use EUR millions",
             subject_key: "output.currency",
-            quote: "Actually switch to EUR millions",
+            quote: "use EUR millions",
             explicit_permanent: false,
           },
         ],
       }),
+      {
+        userText: "Remove my bullet point rule and use EUR millions",
+      },
     );
     expect(parsed).toHaveLength(1);
     expect(parsed[0]!.subject_key).toBe("output.currency");
