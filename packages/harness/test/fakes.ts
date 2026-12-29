@@ -157,6 +157,7 @@ export class FakeCore {
     has_restricted_discoverable: boolean;
     autonomous_memory_enabled?: boolean;
   } | null = null;
+  liveCorrections: Array<{ memory_id: string; title: string; body: string; subject_key?: string }> | null = null;
   memoryToolCalls: Array<{ task: string; op: string; memoryId?: string; body?: unknown }> = [];
   skills: {
     skill_id: string;
@@ -752,7 +753,7 @@ export class FakeCore {
       parts[4] === "corrections"
     ) {
       return send(res, 200, {
-        standing_corrections: this.memoryContextPack?.standing_corrections ?? [],
+        corrections: this.liveCorrections ?? this.memoryContextPack?.standing_corrections ?? [],
       });
     }
     if (

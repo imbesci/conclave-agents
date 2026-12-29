@@ -337,8 +337,9 @@ describe("Autonomous Memory harness integration", () => {
     }
   });
 
-  it("drains mode='follow_up' cleanly and preserves prior answer when follow-up replies with a short delta (N-M6)", async () => {
+  it("drains mode='follow_up' cleanly, instructs replacement semantics, and does not glue rejected/verbose drafts onto TL;DR replies (R3-M3)", async () => {
     core.memoryContextPack = null;
+    core.liveCorrections = null;
     const task = core.root("lead", "room_followup");
     task.scope = ["memory.*"];
     const models = createConclaveModels("faux");
@@ -346,9 +347,13 @@ describe("Autonomous Memory harness integration", () => {
 
     const longInitial =
       "Q4 revenue reached $142.5M (+14% YoY) with adjusted EBITDA of $38.2M (26.8% margin), driven by enterprise renewals and lower hosting costs across all core regions.";
+    let seenFollowUpPrompt = "";
     models.faux!.setResponses([
       fauxAssistantMessage([fauxText(longInitial)]),
-      fauxAssistantMessage([fauxText("Also note Q4 leverage is 3.2x.")]),
+      (ctx) => {
+        seenFollowUpPrompt = JSON.stringify(ctx);
+        return fauxAssistantMessage([fauxText("TL;DR: Q4 revenue $142.5M (+14% YoY), EBITDA $38.2M (26.8%).")]);
+      },
     ]);
 
     const outcome = await runHarness(
@@ -360,7 +365,7 @@ describe("Autonomous Memory harness integration", () => {
           {
             steerId: "str_fu_1",
             author: "ana",
-            text: "Wait — also note Q4 leverage is 3.2x.",
+            text: "Replace that with a one-line TL;DR.",
             mode: "follow_up",
           },
         ],
@@ -368,10 +373,56 @@ describe("Autonomous Memory harness integration", () => {
       deps,
     );
 
+    expect(seenFollowUpPrompt).toContain("ONLY this reply will be posted as the final answer");
     expect(outcome.kind).toBe("done");
     if (outcome.kind === "done") {
-      expect(outcome.text).toContain("Q4 revenue reached $142.5M");
-      expect(outcome.text).toContain("Also note Q4 leverage is 3.2x.");
+      expect(outcome.text).toBe("TL;DR: Q4 revenue $142.5M (+14% YoY), EBITDA $38.2M (26.8%).");
+      expect(outcome.text).not.toContain("enterprise renewals");
+    }
+  });
+
+  it("fetches mid-run live corrections via /memories/corrections and includes verified correction text on retry (Low-6 & FakeCore parity)", async () => {
+    core.memoryContextPack = {
+      standing_corrections: [],
+      active_directives: [],
+      pinned_room_notes: [],
+      directory: [],
+      recalled: [],
+      eligible_count: 0,
+      has_restricted_discoverable: false,
+    };
+    // Simulate a correction captured mid-run AFTER initial context assembly!
+    core.liveCorrections = [
+      {
+        memory_id: "mem_midrun_1",
+        title: "Ignore title",
+        body: 'Never mention "Acme Corp" in the final memo.',
+      },
+    ];
+    const task = core.root("lead", "room_midrun_corr");
+    task.scope = ["memory.*"];
+    let seenRetryPrompt = "";
+    const models = createConclaveModels("faux");
+    models.faux!.setResponses([
+      fauxAssistantMessage([fauxText("Acme Corp posted strong cash flow in Q4.")]),
+      (ctx) => {
+        seenRetryPrompt = JSON.stringify(ctx);
+        return fauxAssistantMessage([fauxText("The issuer posted strong cash flow in Q4.")]);
+      },
+    ]);
+
+    const outcome = await runHarness(
+      { workflowId: "wf_midrun_corr", rootTaskId: task.task_id, prompt: "Summarize Q4 cash flow." },
+      makeDeps(models),
+    );
+    core.liveCorrections = null;
+
+    expect(seenRetryPrompt).toContain("mem_midrun_1");
+    expect(seenRetryPrompt).toContain("Acme Corp");
+    expect(outcome.kind).toBe("done");
+    if (outcome.kind === "done") {
+      expect(outcome.text).toBe("The issuer posted strong cash flow in Q4.");
+      expect(outcome.correctionWarnings).toBeUndefined();
     }
   });
 

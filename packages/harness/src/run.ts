@@ -1607,7 +1607,10 @@ export async function runHarness(
         ].join("\n");
       }
       if (prefix === "Follow-up") {
-        return `[Follow-up from ${s.author} — include any relevant points from your earlier reply so your final answer is complete and self-contained]: ${s.text}`;
+        return [
+          `[Follow-up from ${s.author}]: ${s.text}`,
+          "Important: ONLY this reply will be posted as the final answer (your earlier draft will be replaced). Keep any parts of your earlier reply that still apply and incorporate this follow-up, or replace/shorten your earlier reply completely if the user asked you to redo or shorten it.",
+        ].join("\n");
       }
       return `[${prefix} from ${s.author}]: ${s.text}`;
     };
@@ -1825,44 +1828,24 @@ export async function runHarness(
     let settled = await waitFor(submission);
     const stoppedEarly = () => abortedBySignal || deps.signal?.aborted || abortedByBudget || abortedByTokenBudget;
 
-    // M11 & N-M6: Drain queued follow_up submissions before checks AND again after checks (looping if a late follow-up
-    // arrived during calculator/correction retries). Preserve the prior answer as a prefix if a follow-up produced only
-    // a short delta reply so earlier content is never dropped!
-    let followUpPrefix = "";
+    // M11 & R3-M3: Drain queued follow_up submissions before checks AND again after checks (looping if a late
+    // follow-up arrived during calculator/correction retries). Because formatSteerContent instructs the model
+    // that ONLY its follow-up reply is posted, trust its complete/shortened/redone reply directly (never
+    // guess-merge from length, which broke TL;DR and redo follow-ups!), skipping only truly empty replies.
     const readSettledText = async (s: NonNullable<typeof settled> | undefined): Promise<string> => {
       if (!s || s.status !== "done" || s.type !== "input" || s.answer === undefined) return "";
       const ans = s.answer;
       return answerText((await root.commit((tx) => tx.entry(AssistantEntry, ans), context))?.model?.[0]);
     };
-    const combineWithFollowUpPrefix = (raw: string): string => {
-      if (!followUpPrefix) return raw;
-      const trimmed = raw.trim();
-      if (!trimmed) return followUpPrefix;
-      const anchor = followUpPrefix.trim().slice(0, 60);
-      if (anchor && trimmed.includes(anchor)) return raw;
-      if (isWholeAnswer(trimmed, followUpPrefix) && trimmed.length >= followUpPrefix.trim().length * 0.65) {
-        return raw;
-      }
-      return `${followUpPrefix}\n\n${raw}`;
-    };
     const drainFollowUps = async (): Promise<boolean> => {
       let ranAny = false;
       while (pendingFollowUps.length > 0 && !stoppedEarly() && settled?.status === "done") {
-        const prevText = await readSettledText(settled);
         const nextFollowUp = pendingFollowUps.shift()!;
         const nextSettled = await waitFor(nextFollowUp);
         if (nextSettled) {
-          const nextText = await readSettledText(nextSettled);
-          const prevTrim = prevText.trim();
-          const nextTrim = nextText.trim();
-          const looksLikeDelta =
-            prevTrim.length >= 80 &&
-            (!isWholeAnswer(nextTrim, prevTrim) ||
-              (nextTrim.length < prevTrim.length * 0.5 && !nextTrim.includes(prevTrim.slice(0, 60))));
-          if (looksLikeDelta) {
-            followUpPrefix = followUpPrefix ? `${followUpPrefix}\n\n${prevText}` : prevText;
+          if (nextSettled.status !== "done" || (await readSettledText(nextSettled)).trim().length > 0) {
+            settled = nextSettled;
           }
-          settled = nextSettled;
           ranAny = true;
         } else {
           break;
@@ -1929,7 +1912,7 @@ export async function runHarness(
           const judgeOpts = judgeModel
             ? { models: activeModels.models, model: judgeModel, signal: stopping.signal }
             : undefined;
-          const firstText = combineWithFollowUpPrefix(await answerOf(settled));
+          const firstText = await answerOf(settled);
           const check1 = await checkStandingCorrections(liveCorrections, firstText, judgeOpts);
           if (check1.violated) {
             const corrReqId = `conclave:${task.task_id}:standing-corrections:${checkCycle}`;
@@ -1950,7 +1933,6 @@ export async function runHarness(
                 const secondText = await answerOf(retried);
                 const check2 = await checkStandingCorrections(liveCorrections, secondText, judgeOpts);
                 if (isWholeAnswer(secondText, firstText)) {
-                  followUpPrefix = "";
                   settled = retried;
                   if (check2.violated) correctionWarnings = check2.violations;
                 } else {
@@ -2019,7 +2001,7 @@ export async function runHarness(
           usage: await captureUsage(false),
         };
       }
-      const finalText = combineWithFollowUpPrefix(answerText(entry?.model?.[0]));
+      const finalText = answerText(entry?.model?.[0]);
       if (finalText && finalText !== lastSentText) {
         const isAppend = finalText.startsWith(lastSentText);
         const reset = lastSentText.length > 0 && !isAppend;
