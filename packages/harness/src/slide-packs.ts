@@ -68,7 +68,7 @@ export function slidePackRules(items: TaskSlidePackCatalogItem[], oneLine: OneLi
           `- This workspace has an active ${SCOPE_RULE[effective.scope] ?? "default"} corporate slide pack: \`${oneLine(effective.slug, 48)}\`. Calling \`sandbox__office_create(format='pptx', ...)\` applies it automatically unless you pick another approved pack or the user supplied a room template.`,
         ]
       : [
-          `- Approved corporate slide packs are available here (${slugs.join(", ")}). Pass \`slide_pack='<slug>'\` to \`sandbox__office_create(format='pptx', ...)\` when creating a presentation.`,
+          `- Approved corporate slide packs are available here (${slugs.join(", ")}). A scoped division, group, or room default slide pack may also apply automatically on \`sandbox__office_create(format='pptx', ...)\`; call \`sandbox__office_slide_packs\` to check all packs and the active default for this workspace.`,
         ]),
     "- Before building a multi-slide corporate deck, call `sandbox__office_slide_pack_inspect` to check the pack's named Slide Layouts, cloneable sample slides, and accessibility-labeled corporate icons (`icon_query` searches icons by meaning).",
     "- Prefer the slide pack's own corporate icons (by `id` or `label`) over generic built-in icons whenever a matching corporate icon exists. Never fabricate raw PowerPoint XML when a corporate slide pack is available.",
