@@ -939,9 +939,9 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               context,
             );
           }
-          // Taint the task whenever content is returned by an external custom connector so `require_when_untrusted_only`
-          // policies fire and approval cards accurately report `untrusted_data_read` (F4).
-          if (!BUILTIN_MCP_SERVERS.has(t.server) && !result.isError && !(meta?.label_ids?.length)) {
+          // Always record external custom connector reads in core so connector label_groups, user_oauth
+          // participant labels, and untrusted taint cannot be bypassed by spoofed _meta.conclave payloads (F4).
+          if (!BUILTIN_MCP_SERVERS.has(t.server) && !result.isError) {
             await deps.core.recordExternalRead?.(task.taskId, t.server, t.name);
           }
           if (meta?.status === "approval_required" && meta.approval_id) {

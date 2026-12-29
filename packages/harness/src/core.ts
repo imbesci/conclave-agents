@@ -216,6 +216,8 @@ export type RuntimeConnectorConfig = {
   access_mode?: "read_only" | "read_write";
   auth_type?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
   allow_shared_room_reads?: boolean;
+  label_groups?: string[];
+  is_public_data?: boolean;
   enabled: boolean;
   rollout_scope?: "global" | "divisions" | "spaces";
   allowed_divisions?: string[];
@@ -521,10 +523,12 @@ export class CoreClient {
   /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route). */
   async getInternalConnectorSecret(
     serverId: string,
-  ): Promise<{ configured: boolean; token: string }> {
+    taskId?: string,
+  ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
+    const qs = taskId ? `?task_id=${encodeURIComponent(taskId)}` : "";
     return this.ok(
       "GET",
-      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}`,
+      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}${qs}`,
     );
   }
 
@@ -533,7 +537,12 @@ export class CoreClient {
     serverId: string,
     taskId: string,
     principalId: string,
-  ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
+  ): Promise<{
+    configured: boolean;
+    token: string;
+    tokens_by_member?: Record<string, string>;
+    blocked_reason?: string;
+  }> {
     return this.ok(
       "GET",
       `/v1/internal/connector-user-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}&principal_id=${encodeURIComponent(principalId)}`,
