@@ -291,6 +291,26 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
     expect(seen.size).toBe(0);
   }, 30_000);
 
+  it("keeps a scheduled change waiting when the supervisor restarts, and ends when it is cancelled", async () => {
+    const rid = "freq_next_month";
+    const rec = pending(rid, { status: "scheduled", scheduled_for: new Date(Date.now() + 30 * 86_400_000).toISOString() });
+    requests.set(rid, rec);
+    let open = [{ kind: "feature" as const, id: rid, rev: "scheduled:1" }];
+    const core = { supervised: async () => open } as unknown as CoreClient;
+    await superviseOnce(core, client, new Map());
+    const handle = client.workflow.getHandle(featureWorkflowIdFor(rid));
+    const seen: Seen = new Map(); // a new process has seen nothing, so it signals every approval again
+    await superviseOnce(core, client, seen);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect((await handle.describe()).status.name).toBe("RUNNING");
+    expect(rec.status).toBe("scheduled");
+
+    rec.status = "cancelled";
+    open = [];
+    await superviseOnce(core, client, seen);
+    expect((await handle.result()).phase).toBe("cancelled");
+  }, 30_000);
+
   it("ends an approved change that core could no longer apply", async () => {
     const rid = "freq_too_late";
     requests.set(rid, pending(rid, { status: "scheduled", scheduled_for: new Date().toISOString(), reason: "refuse" }));

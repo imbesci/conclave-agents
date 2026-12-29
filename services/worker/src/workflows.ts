@@ -504,19 +504,25 @@ async function runStagedApproval<T extends StagedRecord>(opts: {
 
   // Optional scheduled future rollout wait (used by feature flag changes).
   if (req.status === "scheduled" || (req.status === "approved" && req.scheduled_for)) {
-    const delay = (req.scheduled_for ? Date.parse(req.scheduled_for) : 0) - Date.now();
-    if (delay > 0) {
+    // Any signal is a reason to look again, not to go ahead: core may have cancelled the change, or changed nothing.
+    let wakes: boolean | undefined;
+    for (;;) {
+      const delay = (req.scheduled_for ? Date.parse(req.scheduled_for) : 0) - Date.now();
+      if (delay <= 0) break;
       st.phase = "scheduled";
-      await condition(() => cancelled, delay);
+      wakes ??= patched("scheduled-change-wakes-v1");
+      await condition(() => cancelled || (wakes === true && decisionSeq > seenSeq), delay);
       if (cancelled) {
         st.phase = "cancelled";
         return st;
       }
+      seenSeq = decisionSeq;
       req = await opts.fetch(opts.requestId);
       if (req.status === "cancelled") {
         st.phase = "cancelled";
         return st;
       }
+      if (!wakes || req.status === "applied") break;
     }
   }
 

@@ -2,7 +2,7 @@
   "events": [
     {
       "eventId": "1",
-      "eventTime": "2026-12-29T01:28:56.973831Z",
+      "eventTime": "2026-12-29T02:11:25.189467Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
       "taskId": "1049284",
       "workflowExecutionStartedEventAttributes": {
@@ -24,9 +24,9 @@
           ]
         },
         "workflowTaskTimeout": "10s",
-        "originalExecutionRunId": "01a2bf6a-2f8d-7cae-9d4b-6d1b02b8c579",
+        "originalExecutionRunId": "01a2bf91-1185-771c-9d40-3acd6dbde767",
         "identity": "recorder",
-        "firstExecutionRunId": "01a2bf6a-2f8d-7cae-9d4b-6d1b02b8c579",
+        "firstExecutionRunId": "01a2bf91-1185-771c-9d40-3acd6dbde767",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
         "header": {},
@@ -35,7 +35,7 @@
     },
     {
       "eventId": "2",
-      "eventTime": "2026-12-29T01:28:56.973863Z",
+      "eventTime": "2026-12-29T02:11:25.189502Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "taskId": "1049285",
       "workflowTaskScheduledEventAttributes": {
@@ -49,22 +49,22 @@
     },
     {
       "eventId": "3",
-      "eventTime": "2026-12-29T01:28:56.974655Z",
+      "eventTime": "2026-12-29T02:11:25.190417Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "taskId": "1049290",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
         "identity": "recorder",
-        "requestId": "31424e47-5823-4ff4-9e43-8c6323307a26",
-        "historySizeBytes": "277",
+        "requestId": "0726c7c7-6a25-4df9-90d9-342c9ae1f977",
+        "historySizeBytes": "275",
         "workerVersion": {
-          "buildId": "@temporalio/worker@1.28.0+02961c4b9cce034eecad2690c35ef688ce92a7f0921a8877b74bd9674b532a2a"
+          "buildId": "@temporalio/worker@1.28.0+f1b020a55271b48580391cc5ada9f163a804732cda438875239fdc34aa33703d"
         }
       }
     },
     {
       "eventId": "4",
-      "eventTime": "2026-12-29T01:28:56.976668Z",
+      "eventTime": "2026-12-29T02:11:25.193148Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "taskId": "1049295",
       "workflowTaskCompletedEventAttributes": {
@@ -72,14 +72,14 @@
         "startedEventId": "3",
         "identity": "recorder",
         "workerVersion": {
-          "buildId": "@temporalio/worker@1.28.0+02961c4b9cce034eecad2690c35ef688ce92a7f0921a8877b74bd9674b532a2a"
+          "buildId": "@temporalio/worker@1.28.0+f1b020a55271b48580391cc5ada9f163a804732cda438875239fdc34aa33703d"
         },
         "sdkMetadata": {
           "coreUsedFlags": [
-            1,
-            2,
             3,
-            4
+            4,
+            1,
+            2
           ],
           "sdkName": "temporal-typescript",
           "sdkVersion": "1.28.0"
@@ -89,7 +89,7 @@
     },
     {
       "eventId": "5",
-      "eventTime": "2026-12-29T01:28:56.976693Z",
+      "eventTime": "2026-12-29T02:11:25.193172Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
       "taskId": "1049296",
       "activityTaskScheduledEventAttributes": {
@@ -128,22 +128,22 @@
     },
     {
       "eventId": "6",
-      "eventTime": "2026-12-29T01:28:56.976705Z",
+      "eventTime": "2026-12-29T02:11:25.193186Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
       "taskId": "1049300",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "5",
         "identity": "recorder",
-        "requestId": "a9f4ecfb-60c5-4340-ba1a-a8b279d47bae",
+        "requestId": "5129ab5d-b32a-4afb-8140-102c5600559f",
         "attempt": 1,
         "workerVersion": {
-          "buildId": "@temporalio/worker@1.28.0+02961c4b9cce034eecad2690c35ef688ce92a7f0921a8877b74bd9674b532a2a"
+          "buildId": "@temporalio/worker@1.28.0+f1b020a55271b48580391cc5ada9f163a804732cda438875239fdc34aa33703d"
         }
       }
     },
     {
       "eventId": "7",
-      "eventTime": "2026-12-29T01:28:56.977508Z",
+      "eventTime": "2026-12-29T02:11:25.194153Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
       "taskId": "1049301",
       "activityTaskCompletedEventAttributes": {
@@ -164,12 +164,12 @@
     },
     {
       "eventId": "8",
-      "eventTime": "2026-12-29T01:28:56.977515Z",
+      "eventTime": "2026-12-29T02:11:25.194160Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "taskId": "1049302",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "recorder-40ca5b9d8daa4aa780a715834fe53d51",
+          "name": "recorder-53fc65b90bd44f98b66be510d44560b1",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "record"
         },
@@ -179,22 +179,22 @@
     },
     {
       "eventId": "9",
-      "eventTime": "2026-12-29T01:28:56.977957Z",
+      "eventTime": "2026-12-29T02:11:25.194781Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "taskId": "1049306",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "8",
         "identity": "recorder",
-        "requestId": "d0e7b3ca-86a2-4388-9eca-777f7870d77d",
-        "historySizeBytes": "1140",
+        "requestId": "ca3ff9da-c9dd-43a7-bd53-e999f6806555",
+        "historySizeBytes": "1132",
         "workerVersion": {
-          "buildId": "@temporalio/worker@1.28.0+02961c4b9cce034eecad2690c35ef688ce92a7f0921a8877b74bd9674b532a2a"
+          "buildId": "@temporalio/worker@1.28.0+f1b020a55271b48580391cc5ada9f163a804732cda438875239fdc34aa33703d"
         }
       }
     },
     {
       "eventId": "10",
-      "eventTime": "2026-12-29T01:28:56.979103Z",
+      "eventTime": "2026-12-29T02:11:25.196206Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "taskId": "1049310",
       "workflowTaskCompletedEventAttributes": {
@@ -202,7 +202,7 @@
         "startedEventId": "9",
         "identity": "recorder",
         "workerVersion": {
-          "buildId": "@temporalio/worker@1.28.0+02961c4b9cce034eecad2690c35ef688ce92a7f0921a8877b74bd9674b532a2a"
+          "buildId": "@temporalio/worker@1.28.0+f1b020a55271b48580391cc5ada9f163a804732cda438875239fdc34aa33703d"
         },
         "sdkMetadata": {},
         "meteringMetadata": {}
@@ -210,7 +210,7 @@
     },
     {
       "eventId": "11",
-      "eventTime": "2026-12-29T01:28:56.979116Z",
+      "eventTime": "2026-12-29T02:11:25.196220Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
       "taskId": "1049311",
       "workflowExecutionCompletedEventAttributes": {
