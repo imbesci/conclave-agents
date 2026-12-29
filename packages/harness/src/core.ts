@@ -79,6 +79,28 @@ export type TaskCalculatorCatalogItem = {
   required_for?: string[];
 };
 
+export type TaskSlidePackCatalogItem = {
+  pack_id: string;
+  slug: string;
+  scope: "global" | "division" | "group" | "space" | string;
+  scope_label?: string;
+  name: string;
+  description?: string;
+  when_to_use?: string;
+  tags?: string[];
+  is_default?: boolean;
+  is_effective_default?: boolean;
+  layout_count?: number;
+  sample_slide_count?: number;
+  icon_count?: number;
+  icon_categories?: string[];
+  sample_icon_labels?: string[];
+  has_logo_light?: boolean;
+  has_logo_dark?: boolean;
+  font_count?: number;
+  version: number;
+};
+
 /** A required figure an answer states that no house calculator backs. */
 export type MissingHouseFigure = {
   figure: string;
@@ -499,6 +521,10 @@ export class CoreClient {
 
   listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
+  }
+
+  listTaskSlidePacks(taskId: string): Promise<TaskSlidePackCatalogItem[]> {
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs`);
   }
 
   /** The required figures in this answer that didn't come from their house calculator. */

@@ -31,8 +31,10 @@ import {
   type RuntimeConnectorConfig,
   type TaskCalculatorCatalogItem,
   type TaskRecord,
+  type TaskSlidePackCatalogItem,
 } from "./core.ts";
 import { calculatorRules, calculatorsSummary, houseCorrection, isWholeAnswer } from "./house-calculators.ts";
+import { slidePackRules, slidePacksSummary } from "./slide-packs.ts";
 import {
   ApprovalDecided,
   ConclaveSeen,
@@ -652,6 +654,10 @@ export async function runHarness(
   const wantCalculators =
     (!isBackground || inScope("scenarios.list") || inScope("scenarios.run")) &&
     (inScope("scenarios.list") || inScope("scenarios.run"));
+  const wantSlidePacks =
+    inScope("sandbox.office_create") ||
+    inScope("sandbox.office_slide_packs") ||
+    inScope("sandbox.office_slide_pack_inspect");
   const wantHistory = !isBackground;
   let calculatorsFailed = false;
   // Without the list a run doesn't know what it must use, so one hiccup is not enough to go on without it.
@@ -665,7 +671,7 @@ export async function runHarness(
     }
   };
 
-  const [roomFiles, pinnedMemRes, taskSkills, taskCalculators, historyRes] = await Promise.all([
+  const [roomFiles, pinnedMemRes, taskSkills, taskCalculators, taskSlidePacks, historyRes] = await Promise.all([
     (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
       handleInitErr("room-files", []),
     ) ?? Promise.resolve([]),
@@ -679,6 +685,9 @@ export async function runHarness(
       calculatorsFailed = !(err instanceof CoreHttpError && (err.status === 404 || err.status === 409));
       return handleInitErr<TaskCalculatorCatalogItem[]>("calculators", [])(err);
     }) ?? Promise.resolve([]),
+    (wantSlidePacks ? deps.core.listTaskSlidePacks?.(task.task_id) : undefined)?.catch(
+      handleInitErr<TaskSlidePackCatalogItem[]>("slide-packs", []),
+    ) ?? Promise.resolve([]),
     // Room history is context for a conversation; for a background run it would only add labels and cost.
     (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
       handleInitErr("history", { turns: [], truncated: false, earlier_messages_hidden: false }),
@@ -752,6 +761,8 @@ export async function runHarness(
 
   const calculatorsText = calculatorsSummary(taskCalculators, oneLine);
   const calculatorRulesText = calculatorRules(taskCalculators, oneLine, calculatorsFailed);
+  const slidePacksText = slidePacksSummary(taskSlidePacks, oneLine);
+  const slidePackRulesText = slidePackRules(taskSlidePacks, oneLine);
 
   // HIGH-3 & Pass2-LOW-2: Strip control/zero-width/bidi/tag characters, serialize each turn as a
   // single-line JSON record, and escape `<`/`>` as reversible JSON unicode escapes (`\u003c`/`\u003e`)
@@ -1095,6 +1106,9 @@ export async function runHarness(
     calculatorsSummary: calculatorsText,
     calculatorRules: calculatorRulesText,
     hasDiscoverableCalculators: taskCalculators.length > 0 || calculatorsFailed,
+    slidePacksSummary: slidePacksText,
+    slidePackRules: slidePackRulesText,
+    hasDiscoverableSlidePacks: taskSlidePacks.length > 0,
     eagerDiagramTools,
     conversationHistorySummary,
     earlierThreadMessagesHidden: Boolean(historyRes.earlier_messages_hidden),
