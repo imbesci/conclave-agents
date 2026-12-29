@@ -147,6 +147,16 @@ export class FakeCore {
     created_by: string;
     created_by_name?: string;
   }[] = [];
+  memoryContextPack: {
+    standing_corrections: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
+    active_directives: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
+    pinned_room_notes: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; created_by?: string; created_by_name?: string; truncated?: boolean }>;
+    directory: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; subject_key?: string }>;
+    recalled: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
+    eligible_count: number;
+    has_restricted_discoverable: boolean;
+  } | null = null;
+  memoryToolCalls: Array<{ task: string; op: string; memoryId?: string; body?: unknown }> = [];
   skills: {
     skill_id: string;
     slug: string;
@@ -723,6 +733,73 @@ export class FakeCore {
     if (req.method === "GET" && parts[1] === "tasks" && parts.length === 3) {
       const t = this.tasks.get(parts[2]!);
       return t ? send(res, 200, t) : send(res, 404, {});
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts[4] === "context"
+    ) {
+      if (!this.memoryContextPack) return send(res, 404, { detail: "no autonomous memory pack" });
+      this.memoriesAsked.push(parts[2]!);
+      return send(res, 200, this.memoryContextPack);
+    }
+    if (
+      req.method === "GET" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts[4] === "corrections"
+    ) {
+      return send(res, 200, {
+        standing_corrections: this.memoryContextPack?.standing_corrections ?? [],
+      });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts[4] === "search"
+    ) {
+      const b = await body(req);
+      this.memoryToolCalls.push({ task: parts[2]!, op: "search", body: b });
+      return send(res, 200, {
+        memories: this.memoryContextPack?.recalled ?? [],
+      });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts[4] === "remember"
+    ) {
+      const b = await body(req);
+      this.memoryToolCalls.push({ task: parts[2]!, op: "remember", body: b });
+      return send(res, 200, {
+        memory_id: "mem_fake_new",
+        scope: b?.scope ?? "session",
+        kind: b?.kind ?? "correction",
+        authority: "directive",
+        status: "active",
+        action: "created",
+        quote_verified: true,
+        distinct_sessions: 1,
+        graduation_ready: false,
+      });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "memories" &&
+      parts.length === 6 &&
+      (parts[5] === "update" || parts[5] === "request-removal")
+    ) {
+      const b = await body(req);
+      this.memoryToolCalls.push({ task: parts[2]!, op: parts[5]!, memoryId: parts[4], body: b });
+      return send(res, 200,
+        parts[5] === "request-removal"
+          ? { removed_directly: false, request_id: "mcr_fake_1", status: "pending", untrusted_source: false, message: "queued" }
+          : { memory_id: parts[4], version: 2, authority: "directive", status: "active" },
+      );
     }
     if (
       req.method === "GET" &&

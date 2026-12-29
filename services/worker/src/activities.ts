@@ -3,8 +3,12 @@ import {
   type CalculatorPromotionRecord,
   type CoreClient,
   CoreHttpError,
+  extractTurnMemories,
   type FeatureRequestRecord,
   generateSessionTitle,
+  type MemoryChangeRequestRecord,
+  type MemoryExtractInput,
+  type MemoryExtractOutcome,
   type PlaybookTriggerResult,
   type RunDeps,
   type RunInput,
@@ -182,12 +186,42 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     await orStop(
       core.deliver(
         rootTaskId,
-        { text: storable(outcome.text), artifacts: outcome.artifacts },
+        {
+          text: storable(outcome.text),
+          artifacts: outcome.artifacts,
+          ...(outcome.correctionWarnings?.length
+            ? { correction_warnings: storable(outcome.correctionWarnings) }
+            : {}),
+        },
         author,
         false,
         usage,
       ),
     );
+    // Best-effort post-turn memory extraction after interactive chat delivery (never fails delivery).
+    const { models } = need();
+    if (
+      current.purpose === "chat" &&
+      !current.requested_by.startsWith("svc:") &&
+      models.liveSwitchable
+    ) {
+      const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
+      if (ctx?.eligible) {
+        await extractTurnMemories(
+          {
+            rootTaskId,
+            userText: ctx.prompt,
+            ...(ctx.message_id ? { sourceMessageId: ctx.message_id } : {}),
+            steers: ctx.steers.map((s) => ({
+              ...(s.steer_id ? { steerId: s.steer_id } : {}),
+              text: s.text,
+            })),
+            assistantSummary: outcome.text.slice(0, 1200),
+          },
+          { core, models, timeoutMs: 12_000 },
+        ).catch(() => undefined);
+      }
+    }
   } else if (outcome.kind === "failed") {
     // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
     try {
@@ -264,12 +298,59 @@ export async function expireCalculatorPromotion(requestId: string): Promise<Calc
   return orStop(core.expireCalculatorPromotion(requestId));
 }
 
-// ---------------------------------------------------------------- solo LLM session auto-titling
+// ---------------------------------------------------------------- memory change approval activities
+
+export async function getMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.getMemoryChangeRequest(requestId));
+}
+
+export async function notifyMemoryChangeStage(
+  requestId: string,
+  reminder = false,
+): Promise<{ notified: string[] }> {
+  const { core } = need();
+  return orStop(core.notifyMemoryChangeRequest(requestId, reminder));
+}
+
+export async function applyMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.applyMemoryChangeRequest(requestId));
+}
+
+export async function expireMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.expireMemoryChangeRequest(requestId));
+}
+
+// ---------------------------------------------------------------- solo LLM session auto-titling & memory extraction
 
 export async function titleSession(input: SessionTitleInput): Promise<SessionTitleOutcome> {
   const { core, models } = need();
   const ctx = Context.current();
   return generateSessionTitle(input, {
+    core,
+    models,
+    signal: ctx.cancellationSignal,
+  });
+}
+
+export async function extractTurnMemory(input: MemoryExtractInput): Promise<MemoryExtractOutcome> {
+  const { core, models } = need();
+  if (!models.liveSwitchable) {
+    return { status: "skipped", reason: "non_live_worker" };
+  }
+  const ctx = Context.current();
+  // Only extract on interactive chat runs (never background/workflow/service tasks).
+  try {
+    const task = await core.getTask(input.rootTaskId);
+    if ((task.purpose || "chat") !== "chat" || task.requested_by.startsWith("svc:")) {
+      return { status: "skipped", reason: "not_interactive_chat" };
+    }
+  } catch {
+    return { status: "skipped", reason: "task_unavailable" };
+  }
+  return extractTurnMemories(input, {
     core,
     models,
     signal: ctx.cancellationSignal,

@@ -4,14 +4,18 @@ export {
   BrokerUnavailable,
   MintDenied,
   type CalculatorPromotionRecord,
+  type ExtractedMemoryItem,
   type FeatureRequestRecord,
   type LaunchSpec,
+  type MemoryChangeRequestRecord,
   type PlaybookRecord,
   type PlaybookTriggerResult,
+  type RuntimeMemoryEntry,
   type SupervisedWork,
   type QuestionOutcome,
   type QuestionWake,
   type TaskCalculatorCatalogItem,
+  type TaskMemoryContextPack,
   type TaskRecord,
 } from "./core.ts";
 export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, forRun, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
@@ -55,6 +59,23 @@ export {
   type SessionTitleInput,
   type SessionTitleOutcome,
 } from "./session-title.ts";
+export {
+  buildExtractorUserMessage,
+  EXTRACTOR_SYSTEM_PROMPT,
+  extractTurnMemories,
+  parseExtractedMemories,
+  type MemoryExtractDeps,
+  type MemoryExtractInput,
+  type MemoryExtractOutcome,
+} from "./memory-extractor.ts";
+export {
+  buildCorrectionRetryPrompt,
+  checkStandingCorrections,
+  deterministicCorrectionCheck,
+  type CorrectionCheckResult,
+  type CorrectionViolation,
+  type StandingCorrectionItem,
+} from "./memory-check.ts";
 export {
   fenced,
   LeaseHeld,

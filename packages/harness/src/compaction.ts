@@ -14,6 +14,9 @@ const INSTRUCTIONS = `Create a structured institutional context checkpoint summa
 
 Use this EXACT format:
 
+## Standing User Corrections & Constraints
+- [EVERY user correction, mid-run steer, formatting/unit/currency preference, exclusion, terminology override, or explicit constraint from the requester — preserve VERBATIM; or "(none)"]
+
 ## Objective & Scope
 [User request, target entities/issuers, deliverable format, and constraints]
 
@@ -30,6 +33,7 @@ Use this EXACT format:
 1. [Exact remaining analytical, review, or formatting steps]
 
 CRITICAL RULES:
+- NEVER drop or soften any item in Standing User Corrections & Constraints. Preserve every user correction and steer verbatim.
 - Preserve EVERY primary citation ID, artifact_id, memory_id, numeric figure, unit, and date verbatim. Never round or invent numbers.
 - Respect Information Flow Control: never speculate about withheld or unavailable data.`;
 
@@ -109,6 +113,7 @@ export async function summarizeHistory(
     model: Model<Api>;
     now: number;
     focus?: string;
+    standingCorrections?: readonly string[];
     signal?: AbortSignal;
     onUsage?: (key: string, usage: Usage) => Promise<void>;
   },
@@ -116,6 +121,10 @@ export async function summarizeHistory(
   const parts = splitTranscript(transcriptOf(messages), partSize(opts.model.contextWindow));
   const maxTokens = Math.min(MAX_SUMMARY_TOKENS, opts.model.maxTokens > 0 ? opts.model.maxTokens : MAX_SUMMARY_TOKENS);
   const focus = opts.focus ? `\n\nAdditional compaction focus: ${opts.focus}` : "";
+  const activeCorrections = (opts.standingCorrections ?? []).map((c) => c.trim()).filter(Boolean);
+  const correctionsHint = activeCorrections.length
+    ? `\n\n<active_standing_corrections>\nKeep ALL of these verbatim under "## Standing User Corrections & Constraints":\n${activeCorrections.map((c) => `- ${c}`).join("\n")}\n</active_standing_corrections>`
+    : "";
   let checkpoint: string | undefined;
   for (const [i, part] of parts.entries()) {
     const text = [
@@ -126,7 +135,7 @@ export async function summarizeHistory(
           ]
         : []),
       `<conversation part="${i + 1}" of="${parts.length}">\n${part}\n</conversation>`,
-      `${INSTRUCTIONS}${focus}`,
+      `${INSTRUCTIONS}${correctionsHint}${focus}`,
     ].join("\n\n");
     const message = await opts.models.completeSimple(
       opts.model,
@@ -141,6 +150,12 @@ export async function summarizeHistory(
     await opts.onUsage?.(`${message.provider}/${message.model}`, message.usage);
     checkpoint = answerOf(message);
     if (!checkpoint) return undefined;
+  }
+  if (checkpoint && activeCorrections.length) {
+    const missing = activeCorrections.filter((c) => !checkpoint!.includes(c));
+    if (missing.length) {
+      checkpoint = `## Standing User Corrections & Constraints (preserved verbatim)\n${missing.map((c) => `- ${c}`).join("\n")}\n\n${checkpoint}`;
+    }
   }
   return checkpoint;
 }
