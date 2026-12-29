@@ -294,6 +294,20 @@ export function createApi(deps: Deps) {
             );
           });
         }
+        // M16: Fire non-blocking prompt-time memory extraction immediately on substantial interactive chat prompts
+        // so fast follow-up turns inherit corrections even before delivery finishes!
+        if (!String(b.requested_by).startsWith("svc:") && promptText.trim().length >= 12) {
+          void startMemoryExtract(
+            deps.temporal,
+            {
+              rootTaskId: task.task_id,
+              userText: promptText.slice(0, 6_000),
+              extractKey: `prompt:${task.task_id}`,
+              ...(modelId ? { modelId } : {}),
+            },
+            "prompt",
+          ).catch(() => undefined);
+        }
         return send(res, 201, {
           task_id: task.task_id,
           workflow_id: workflowId,
@@ -359,34 +373,40 @@ export function createApi(deps: Deps) {
           return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
         }
         const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-        // Screen steer text in core before persisting, streaming, or signaling Temporal (P2-H3),
-        // persisting it as a first-class message so subsequent turns retain mid-run corrections.
-        let screened: { allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean };
-        try {
-          screened = await deps.core.screenSteer(taskId, author, text, mode, steerId);
-        } catch (err) {
-          if (err instanceof CoreHttpError && err.status >= 400 && err.status < 500) {
-            return send(res, err.status, { detail: err.detail });
-          }
-          return send(res, 503, { detail: "could not verify message permissions right now" });
-        }
-        // Written to a run that waits for an answer, this is the answer. If core can't say, the run asks it again.
+        // L3: Check if this message answers an open agent question FIRST (questions_api runs full DLP/epoch screening!)
+        // so question answers are NOT persisted as duplicate kind='steer' messages in conversation history!
         const { closed, taken } =
           currentTask?.can_ask === undefined
             ? { closed: false, taken: false }
             : await answerWithMessage(deps.core, taskId, author, text).catch(() => ({ closed: false, taken: false }));
-        // Best-effort fast extraction of mid-run steer corrections (only for requester's own live steers, not Q&A answers).
-        if (!taken && !screened.untrusted) {
-          void startMemoryExtract(
-            deps.temporal,
-            {
-              rootTaskId: taskId,
-              userText: text,
+        let screened: { allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean } = {
+          allowed: true,
+        };
+        if (!taken) {
+          // Screen steer text in core before persisting, streaming, or signaling Temporal (P2-H3),
+          // persisting it as a first-class message so subsequent turns retain mid-run corrections.
+          try {
+            screened = await deps.core.screenSteer(taskId, author, text, mode, steerId);
+          } catch (err) {
+            if (err instanceof CoreHttpError && err.status >= 400 && err.status < 500) {
+              return send(res, err.status, { detail: err.detail });
+            }
+            return send(res, 503, { detail: "could not verify message permissions right now" });
+          }
+          // Best-effort fast extraction of mid-run steer corrections (requester's own live steers only).
+          if (!screened.untrusted) {
+            void startMemoryExtract(
+              deps.temporal,
+              {
+                rootTaskId: taskId,
+                userText: text,
+                steerId,
+                extractKey: `steer:${steerId}`,
+                ...(screened.message_id ? { sourceMessageId: screened.message_id } : {}),
+              },
               steerId,
-              ...(screened.message_id ? { sourceMessageId: screened.message_id } : {}),
-            },
-            steerId,
-          ).catch(() => undefined);
+            ).catch(() => undefined);
+          }
         }
         const record = deps.steers
           ? await deps.steers.addSteer({

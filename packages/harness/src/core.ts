@@ -40,12 +40,12 @@ export type MemoryChangeRequestRecord = {
   target_space_id?: string | null;
   target_division_id?: string | null;
   target_authority: "directive" | "data";
-  target_kind: string;
-  snapshot_title: string;
-  snapshot_body: string;
+  target_kind?: string;
+  snapshot_title?: string;
+  snapshot_body?: string;
   snapshot_sha256: string;
-  rationale: string;
-  requested_by: string;
+  rationale?: string;
+  requested_by?: string;
   untrusted_source?: boolean;
   stages: Array<{
     stage: number;
@@ -97,6 +97,7 @@ export type TaskMemoryContextPack = {
   recalled: RuntimeMemoryEntry[];
   eligible_count: number;
   has_restricted_discoverable: boolean;
+  autonomous_memory_enabled?: boolean;
 };
 
 export type ExtractedMemoryItem = {
@@ -727,12 +728,13 @@ export class CoreClient {
   ingestExtractedMemories(
     taskId: string,
     items: readonly ExtractedMemoryItem[],
+    extractKey?: string,
     timeoutMs = 10_000,
   ): Promise<{ saved: Record<string, unknown>[]; skipped: number }> {
     return this.ok(
       "POST",
       `/v1/tasks/${encodeURIComponent(taskId)}/memories/extract`,
-      { items },
+      { items, ...(extractKey ? { extract_key: extractKey } : {}) },
       timeoutMs,
     );
   }

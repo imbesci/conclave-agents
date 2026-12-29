@@ -207,6 +207,7 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     ) {
       const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
       if (ctx?.eligible) {
+        // C1, M10, M16: NEVER pass assistantSummary; pass per-steer messageId & idempotent extractKey!
         await extractTurnMemories(
           {
             rootTaskId,
@@ -214,9 +215,10 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
             ...(ctx.message_id ? { sourceMessageId: ctx.message_id } : {}),
             steers: ctx.steers.map((s) => ({
               ...(s.steer_id ? { steerId: s.steer_id } : {}),
+              ...(s.message_id ? { messageId: s.message_id } : {}),
               text: s.text,
             })),
-            assistantSummary: outcome.text.slice(0, 1200),
+            extractKey: `finish:${rootTaskId}`,
           },
           { core, models, timeoutMs: 12_000 },
         ).catch(() => undefined);
