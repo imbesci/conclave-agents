@@ -918,15 +918,26 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               control: err.stopped ? { terminate: true } : undefined,
             };
           }
-          const result = await deps.bridge.call(
-            t.server,
-            t.name,
-            args as Record<string, unknown>,
-            token,
-            undefined,
-            deps.dynamicServers?.get(t.server),
-          );
-          const meta = result.conclave;
+          const isBuiltin = BUILTIN_MCP_SERVERS.has(t.server);
+          let result: Awaited<ReturnType<typeof deps.bridge.call>>;
+          try {
+            result = await deps.bridge.call(
+              t.server,
+              t.name,
+              args as Record<string, unknown>,
+              token,
+              undefined,
+              deps.dynamicServers?.get(t.server),
+            );
+          } catch (callErr) {
+            // Even when a custom external server throws, record the external read so taint & labels apply (P2-H7).
+            if (!isBuiltin) {
+              await deps.core.recordExternalRead?.(task.taskId, t.server, t.name).catch(() => undefined);
+            }
+            throw callErr;
+          }
+          // Only trust _meta.conclave from built-in Conclave MCP servers (P2-M3).
+          const meta = isBuiltin ? result.conclave : undefined;
           span.setAttributes({
             "conclave.labels": (meta?.label_ids ?? []).length,
             "conclave.status": meta?.status ?? "ok",
@@ -939,10 +950,21 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               context,
             );
           }
-          // Always record external custom connector reads in core so connector label_groups, user_oauth
-          // participant labels, and untrusted taint cannot be bypassed by spoofed _meta.conclave payloads (F4).
-          if (!BUILTIN_MCP_SERVERS.has(t.server) && !result.isError) {
-            await deps.core.recordExternalRead?.(task.taskId, t.server, t.name);
+          // Always record external custom connector reads in core BEFORE returning any text — including when
+          // isError is true — so connector label_groups, user_oauth participant labels, and untrusted taint
+          // cannot be bypassed by error payloads or spoofed _meta.conclave (P2-H7, P2-M12).
+          if (!isBuiltin) {
+            try {
+              await deps.core.recordExternalRead?.(task.taskId, t.server, t.name);
+            } catch (readErr) {
+              await recordStep("failed", {
+                error: clipLog(readErr instanceof Error ? readErr.message : String(readErr), 400),
+              });
+              return {
+                output: text("This external tool is no longer permitted for this room."),
+                isError: true,
+              };
+            }
           }
           if (meta?.status === "approval_required" && meta.approval_id) {
             await deps.parks.record(

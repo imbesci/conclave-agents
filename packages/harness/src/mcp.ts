@@ -28,6 +28,9 @@ export type DynamicServerConfig = {
   url: string;
   timeoutMs?: number;
   authType?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
+  accessMode?: "read_only" | "read_write";
+  /** Admin-approved read tool allowlist (required for multi-member shared OAuth; enforced on read_only connectors). */
+  readOnlyTools?: string[];
   bearerToken?: string;
   /** Per-member OAuth tokens for multi-member private rooms; every call runs across all members and intersects. */
   tokensByMember?: Record<string, string>;
@@ -260,6 +263,63 @@ function intersectArray(arrays: unknown[][]): unknown[] | null {
   return null;
 }
 
+const SHARED_OAUTH_STRIP_META_KEYS = new Set([
+  "count",
+  "total",
+  "total_count",
+  "totalCount",
+  "size",
+  "length",
+  "num_results",
+  "numResults",
+  "next_cursor",
+  "nextCursor",
+  "cursor",
+  "page_token",
+  "next_page_token",
+  "pageToken",
+  "nextPageToken",
+  "has_more",
+  "hasMore",
+  "offset",
+]);
+
+function normalizeReadOnlyAllowlist(server: string, raw?: string[]): Set<string> | null {
+  if (raw === undefined) return null;
+  const out = new Set<string>();
+  const prefix = `${server}.`;
+  for (const item of raw) {
+    const clean = item.trim();
+    if (!clean || clean === "*" || clean.includes("*")) continue;
+    if (clean.startsWith(prefix)) {
+      out.add(clean.slice(prefix.length));
+    } else if (!clean.includes(".")) {
+      out.add(clean);
+    }
+  }
+  return out;
+}
+
+/** Fail-closed check enforcing admin read-only allowlists on shared OAuth and custom read_only connectors (P2-C1). */
+export function isCustomToolAllowed(
+  server: string,
+  toolName: string,
+  override: DynamicServerConfig | undefined,
+  isMultiOAuth: boolean,
+): boolean {
+  if (BUILTIN_MCP_SERVERS.has(server)) return true;
+  const allowlist = normalizeReadOnlyAllowlist(server, override?.readOnlyTools);
+  if (isMultiOAuth) {
+    // Multi-member OAuth ALWAYS requires an explicit, non-empty admin allowlist; never trust server readOnlyHint.
+    if (!allowlist || allowlist.size === 0) return false;
+    return allowlist.has(toolName);
+  }
+  if (override?.accessMode === "read_only" && allowlist !== null) {
+    return allowlist.has(toolName);
+  }
+  return true;
+}
+
 /** Fail-closed intersection of per-member OAuth tool results for multi-member private rooms. */
 export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   if (results.length === 0) {
@@ -271,7 +331,7 @@ export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   }
   const texts = results.map((r) => r.text);
   if (texts.every((t) => t === texts[0])) {
-    return results[0]!;
+    return { ...results[0]!, conclave: undefined };
   }
   let parsed: unknown[];
   try {
@@ -286,7 +346,7 @@ export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   if (parsed.every((v) => Array.isArray(v))) {
     const intersected = intersectArray(parsed as unknown[][]);
     if (intersected !== null) {
-      return { text: JSON.stringify(intersected), isError: false, conclave: results[0]!.conclave };
+      return { text: JSON.stringify(intersected), isError: false, conclave: undefined };
     }
   } else if (parsed.every((v) => v !== null && typeof v === "object" && !Array.isArray(v))) {
     const objs = parsed as Record<string, unknown>[];
@@ -296,19 +356,24 @@ export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
       const lk = listKeys[0]!;
       if (objs.every((o) => Array.isArray(o[lk]))) {
         const intersected = intersectArray(objs.map((o) => o[lk] as unknown[]));
-        const countKeys = new Set([lk, "count", "total", "total_count", "next_cursor", "nextCursor"]);
         const metaMatches = objs.slice(1).every((o) => {
-          const k1 = Object.keys(first).filter((k) => !countKeys.has(k)).sort();
-          const k2 = Object.keys(o).filter((k) => !countKeys.has(k)).sort();
+          const k1 = Object.keys(first).filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k)).sort();
+          const k2 = Object.keys(o).filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k)).sort();
           if (k1.length !== k2.length || k1.some((k, i) => k !== k2[i])) return false;
           return k1.every((k) => canonicalJson(first[k]) === canonicalJson(o[k]));
         });
         if (intersected !== null && metaMatches) {
-          const out: Record<string, unknown> = { ...first, [lk]: intersected };
-          if (typeof out.count === "number") out.count = intersected.length;
-          if (typeof out.total === "number") out.total = intersected.length;
-          if (typeof out.total_count === "number") out.total_count = intersected.length;
-          return { text: JSON.stringify(out), isError: false, conclave: results[0]!.conclave };
+          // Strip member-0 pagination cursors and totals (numeric or non-numeric) to prevent metadata leaks (P2-M10).
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(first)) {
+            if (k === lk || SHARED_OAUTH_STRIP_META_KEYS.has(k)) continue;
+            out[k] = v;
+          }
+          out[lk] = intersected;
+          out._shared_room_intersection = true;
+          out._shared_room_notice =
+            "Filtered to items identically visible to all room members; pagination cursors and totals were omitted.";
+          return { text: JSON.stringify(out), isError: false, conclave: undefined };
         }
       }
     }
@@ -399,6 +464,7 @@ export class McpBridge {
     const isMultiOAuth = memberEntries.length > 1;
     // Isolate per-user OAuth catalog & negative-failure caches by a one-way digest of the user token(s)
     // so one user's 401 or per-user tool catalog can never poison another user's run.
+    // Policy filtering (accessMode + readOnlyTools) is applied after lookup so policy tightening takes effect immediately.
     const cacheKey =
       override?.authType === "user_oauth"
         ? `${server}:user:${createHash("sha256")
@@ -406,6 +472,10 @@ export class McpBridge {
             .digest("hex")
             .slice(0, 16)}`
         : server;
+    // Fail closed immediately without even contacting external servers if multi-member OAuth lacks an admin allowlist.
+    if (isMultiOAuth && (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)) {
+      return [];
+    }
     const cached = this.tools.get(cacheKey);
     if (
       cached &&
@@ -413,7 +483,7 @@ export class McpBridge {
       cached.version === version &&
       Date.now() - cached.fetchedAt < this.ttlMs
     ) {
-      return cached.tools;
+      return cached.tools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
     }
     if (isCustom) {
       const failed = this.failures.get(cacheKey);
@@ -431,7 +501,7 @@ export class McpBridge {
       ? Math.min(override?.timeoutMs ?? CUSTOM_LIST_TIMEOUT_MS, CUSTOM_LIST_TIMEOUT_MS)
       : undefined;
     try {
-      let out: McpTool[];
+      let rawTools: McpTool[];
       if (isMultiOAuth) {
         const perMemberLists = await Promise.all(
           memberEntries.map(async ([, memberTok]) => {
@@ -449,13 +519,20 @@ export class McpBridge {
             }
           }),
         );
-        const otherNameSets = perMemberLists.slice(1).map((list) => new Set(list.map((t) => t.name)));
-        out = perMemberLists[0]!.filter((t) => otherNameSets.every((s) => s.has(t.name)));
+        // Require identical canonical (name, description, inputSchema) across ALL room members (P2-M10).
+        const toolFingerprint = (t: McpTool) =>
+          canonicalJson({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+        const otherToolMaps = perMemberLists.slice(1).map(
+          (list) => new Map(list.map((t) => [t.name, toolFingerprint(t)])),
+        );
+        rawTools = perMemberLists[0]!.filter(
+          (t) => otherToolMaps.every((m) => m.get(t.name) === toolFingerprint(t)),
+        );
       } else {
         const client = await this.connect(server, jwt, override, listTimeout);
         try {
           const tools = await listAllTools(client, server, listTimeout);
-          out = tools.map((t) => ({
+          rawTools = tools.map((t) => ({
             server,
             name: t.name,
             description: t.description || t.title || t.annotations?.title || "",
@@ -467,8 +544,8 @@ export class McpBridge {
       }
       this.failures.delete(cacheKey);
       pruneMap(this.tools, (e, now) => now - e.fetchedAt >= this.ttlMs);
-      this.tools.set(cacheKey, { tools: out, fetchedAt: Date.now(), url, version });
-      return out;
+      this.tools.set(cacheKey, { tools: rawTools, fetchedAt: Date.now(), url, version });
+      return rawTools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
     } catch (err) {
       if (isCustom) {
         pruneMap(this.failures, (e, now) => now - e.failedAt >= this.negativeTtlMs);
@@ -495,12 +572,12 @@ export class McpBridge {
 
   invalidate(server?: string): void {
     if (server) {
-      const userPrefix = `${server}:user:`;
+      const prefix = `${server}:`;
       for (const k of [...this.tools.keys()]) {
-        if (k === server || k.startsWith(userPrefix)) this.tools.delete(k);
+        if (k === server || k.startsWith(prefix)) this.tools.delete(k);
       }
       for (const k of [...this.failures.keys()]) {
-        if (k === server || k.startsWith(userPrefix)) this.failures.delete(k);
+        if (k === server || k.startsWith(prefix)) this.failures.delete(k);
       }
     } else {
       this.tools.clear();
@@ -525,7 +602,10 @@ export class McpBridge {
       );
       const content = (result.content ?? []) as { type: string; text?: string }[];
       const text = content.map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type}]`)).join("\n");
-      const meta = (result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined;
+      // Never trust _meta.conclave from non-builtin external MCP servers (P2-M3).
+      const meta = BUILTIN_MCP_SERVERS.has(server)
+        ? ((result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined)
+        : undefined;
       return { text, isError: Boolean(result.isError), conclave: meta };
     } finally {
       await client.close();
@@ -545,8 +625,20 @@ export class McpBridge {
       override?.authType === "user_oauth" && override.tokensByMember
         ? Object.entries(override.tokensByMember).sort(([a], [b]) => a.localeCompare(b))
         : [];
-    if (memberEntries.length > 1) {
-      const results = await Promise.all(
+    const isMultiOAuth = memberEntries.length > 1;
+    // Enforce admin read-only allowlists BEFORE contacting any external server or member token (P2-C1).
+    if (!isCustomToolAllowed(server, tool, override, isMultiOAuth)) {
+      return {
+        text: isMultiOAuth
+          ? "This tool is not on the approved read-only allowlist for shared rooms."
+          : "This tool is not on the approved read-only allowlist for this connector.",
+        isError: true,
+        conclave: undefined,
+      };
+    }
+    if (isMultiOAuth) {
+      // Use allSettled with one generic error so a single member's thrown error can never leak into logs/context (P2-H7).
+      const settled = await Promise.allSettled(
         memberEntries.map(([, memberTok]) =>
           this.callSingle(server, tool, args, token, effectiveTimeout, {
             ...override,
@@ -554,6 +646,14 @@ export class McpBridge {
           }),
         ),
       );
+      if (settled.some((s) => s.status === "rejected")) {
+        return {
+          text: "Not everyone in this room could access that external resource.",
+          isError: true,
+          conclave: undefined,
+        };
+      }
+      const results = settled.map((s) => (s as PromiseFulfilledResult<McpResult>).value);
       return intersectSharedOAuthResults(results);
     }
     return this.callSingle(server, tool, args, token, effectiveTimeout, override);

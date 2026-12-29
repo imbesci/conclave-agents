@@ -356,6 +356,15 @@ export function createApi(deps: Deps) {
         if (currentTask && currentTask.status !== "running") {
           return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
         }
+        // Screen steer text in core before persisting, streaming, or signaling Temporal (P2-H3).
+        try {
+          await deps.core.screenSteer(taskId, author, text);
+        } catch (err) {
+          if (err instanceof CoreHttpError && err.status >= 400 && err.status < 500) {
+            return send(res, err.status, { detail: err.detail });
+          }
+          return send(res, 503, { detail: "could not verify message permissions right now" });
+        }
         const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
         // Written to a run that waits for an answer, this is the answer. If core can't say, the run asks it again.
         const { closed, taken } =

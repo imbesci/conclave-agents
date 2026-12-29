@@ -357,6 +357,8 @@ function unconnectedNote(c: RuntimeConnectorConfig, blocked: string): string {
     all_members_must_connect: "every member of this room needs to connect their own account before it can be used here",
     strict_mode_disallows_shared_oauth: "strict label mode does not allow per-user OAuth reads in a multi-person room",
     connector_label_not_permitted: "not everyone in this room has clearance for the data behind this connector",
+    connector_unclassified: "an administrator must classify this connector's data before it can be used",
+    shared_room_oauth_requires_read_allowlist: "an administrator must configure an explicit read-only tool allowlist before this per-user connector can be used in a shared room",
   };
   return `${c.display_name || c.server_id}${what}: ${why[blocked] ?? "the account of the person who asked couldn't be used right now"}.`;
 }
@@ -606,6 +608,8 @@ export async function runHarness(
       // Only cap timeouts on custom connectors; built-in servers keep their 960s (sandbox) / 120s defaults (F1).
       ...(!isBuiltin && c.timeout_seconds ? { timeoutMs: c.timeout_seconds * 1000 } : {}),
       authType: c.auth_type ?? (isBuiltin ? "broker_jwt" : "none"),
+      ...(c.access_mode ? { accessMode: c.access_mode } : {}),
+      ...(c.read_only_tools !== undefined ? { readOnlyTools: c.read_only_tools } : {}),
       ...(bearerToken ? { bearerToken } : {}),
       ...(tokensByMember ? { tokensByMember } : {}),
       catalogVersion: c.catalog_version ?? 0,

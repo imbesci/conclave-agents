@@ -93,3 +93,16 @@ it("keeps the message for the run to offer again when core can't say", async () 
   expect(signals.map((s) => s.name)).toEqual(["steerTask"]);
   expect(await state.pendingSteers(task.task_id)).toHaveLength(1);
 });
+
+it("blocks restricted steer text before persisting, streaming, or signaling Temporal (P2-H3)", async () => {
+  const task = core.root("lead");
+  core.steerScreenReject = (_tid, _author, txt) => txt.includes("PROJECT_TITAN");
+  try {
+    const r = await post(`/v1/runs/${task.task_id}/steer`, { author: "ben", text: "Check PROJECT_TITAN terms" });
+    expect(r.status).toBe(403);
+    expect(signals).toEqual([]);
+    expect(await state.pendingSteers(task.task_id)).toEqual([]);
+  } finally {
+    core.steerScreenReject = undefined;
+  }
+});

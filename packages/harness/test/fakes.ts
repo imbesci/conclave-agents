@@ -113,6 +113,7 @@ export class FakeCore {
   roomFileReads: { task: string; body: Record<string, unknown> }[] = [];
   roomFileSearches: { task: string; body: Record<string, unknown> }[] = [];
   externalReads: { task: string; server: string; items: unknown[] }[] = [];
+  steerScreenReject?: (taskId: string, author: string, text: string) => boolean;
   gridCalls: { task: string; action: string; body: Record<string, unknown> }[] = [];
   platformCalls: { task: string; action: string; body: Record<string, unknown> }[] = [];
   toolGates = new Map<
@@ -422,6 +423,18 @@ export class FakeCore {
     ) {
       const tok = this.connectorSecrets.get(parts[3]!);
       return send(res, 200, { configured: Boolean(tok), token: tok ?? "" });
+    }
+    if (
+      req.method === "POST" &&
+      parts[1] === "tasks" &&
+      parts[3] === "steer:screen" &&
+      parts.length === 4
+    ) {
+      const b = await body(req);
+      if (this.steerScreenReject && this.steerScreenReject(parts[2]!, b.author, b.text)) {
+        return send(res, 403, { detail: { error: "content_not_permitted", message: "This message cannot be posted in this room." } });
+      }
+      return send(res, 200, { allowed: true, label_ids: [] });
     }
     if (
       req.method === "POST" &&

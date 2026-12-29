@@ -223,6 +223,8 @@ export type RuntimeConnectorConfig = {
   allowed_divisions?: string[];
   allowed_spaces?: string[];
   replay_safe_tools?: string[];
+  /** Admin-configured read-only tool allowlist enforced on read_only & multi-member shared OAuth connectors (P2-C1). */
+  read_only_tools?: string[];
   timeout_seconds?: number;
   has_secret?: boolean;
   catalog_version?: number;
@@ -520,16 +522,27 @@ export class CoreClient {
     );
   }
 
-  /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route). */
+  /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route; task_id required). */
   async getInternalConnectorSecret(
     serverId: string,
-    taskId?: string,
+    taskId: string,
   ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
-    const qs = taskId ? `?task_id=${encodeURIComponent(taskId)}` : "";
     return this.ok(
       "GET",
-      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}${qs}`,
+      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}`,
     );
+  }
+
+  /** Screen live steer / follow-up text against room DLP & admission rules before streaming or signaling (P2-H3). */
+  async screenSteer(
+    taskId: string,
+    author: string,
+    text: string,
+  ): Promise<{ allowed: boolean; label_ids?: number[] }> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/steer:screen`, {
+      author,
+      text,
+    });
   }
 
   /** Fetch an encrypted-at-rest per-user OAuth token for a user_oauth connector (worker-only, task-owner & shared-room guarded). */
