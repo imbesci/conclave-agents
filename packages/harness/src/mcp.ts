@@ -300,7 +300,7 @@ function normalizeReadOnlyAllowlist(server: string, raw?: string[]): Set<string>
   return out;
 }
 
-/** Fail-closed check enforcing admin read-only allowlists on shared OAuth and custom read_only connectors (P2-C1). */
+/** Fail-closed check enforcing admin read-only allowlists on shared OAuth and custom read_only connectors (P2-C1, P2-N3). */
 export function isCustomToolAllowed(
   server: string,
   toolName: string,
@@ -314,7 +314,9 @@ export function isCustomToolAllowed(
     if (!allowlist || allowlist.size === 0) return false;
     return allowlist.has(toolName);
   }
-  if (override?.accessMode === "read_only" && allowlist !== null) {
+  // For non-shared read_only connectors (bearer_secret, broker_jwt, none, personal OAuth), an empty allowlist
+  // matches broker-svc ("no extra per-tool filter"); when populated, only listed tools are allowed (P2-N3).
+  if (override?.accessMode === "read_only" && allowlist !== null && allowlist.size > 0) {
     return allowlist.has(toolName);
   }
   return true;

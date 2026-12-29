@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { intersectSharedOAuthResults } from "../src/mcp.ts";
+import { intersectSharedOAuthResults, isCustomToolAllowed } from "../src/mcp.ts";
 import { FakeCore } from "./fakes.ts";
 
 describe("multi-member shared-room user_oauth intersection and external read taint", () => {
@@ -257,5 +257,81 @@ describe("multi-member shared-room user_oauth intersection and external read tai
       .flatMap((r) => r.items.map((it) => (it as { object_ref?: string }).object_ref));
     expect(recordedRefs).toContain("spoof_erp.get_deal");
     expect(recordedRefs).toContain("spoof_erp.error_leak");
+  });
+
+  it("allows non-shared read_only connectors with empty readOnlyTools while keeping multi-member OAuth fail-closed (P2-N3)", () => {
+    const roEmpty = {
+      url: "https://erp.example/mcp",
+      authType: "bearer_secret" as const,
+      accessMode: "read_only" as const,
+      readOnlyTools: [],
+    };
+    expect(isCustomToolAllowed("erp", "search", roEmpty, false)).toBe(true);
+    expect(isCustomToolAllowed("erp", "search", { ...roEmpty, readOnlyTools: ["search"] }, false)).toBe(true);
+    expect(isCustomToolAllowed("erp", "delete_row", { ...roEmpty, readOnlyTools: ["search"] }, false)).toBe(false);
+    // Multi-member shared OAuth STILL fails closed on empty readOnlyTools!
+    expect(isCustomToolAllowed("shared_mail", "search", { ...roEmpty, authType: "user_oauth" }, true)).toBe(false);
+    expect(
+      isCustomToolAllowed("shared_mail", "search", { ...roEmpty, authType: "user_oauth", readOnlyTools: ["search"] }, true),
+    ).toBe(true);
+  });
+
+  it("withholds raw external server error when recordExternalRead fails on throw (P2-N14)", async () => {
+    const core = await new FakeCore().start();
+    cleanups.push(() => core.stop());
+    const dir = mkdtempSync(join(tmpdir(), "conclave-throw-mask-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    core.runtimeConfigOverride = {
+      connectors: [
+        {
+          server_id: "flaky_ext",
+          display_name: "Flaky Ext",
+          url: "http://127.0.0.1:1/mcp",
+          access_mode: "read_only",
+          read_only_tools: [],
+          auth_type: "none",
+          label_groups: ["deal_titan"],
+          enabled: true,
+          catalog_version: 1,
+        },
+      ],
+    };
+
+    const task = core.root("lead", "room_titan");
+    task.scope = [...task.scope, "flaky_ext.*"];
+    const models = createConclaveModels("faux");
+    models.faux!.setResponses([
+      fauxAssistantMessage([fauxToolCall("flaky_ext__fetch_secret", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Handled safely.")]),
+    ]);
+    const fakeBridge = new McpBridge({});
+    fakeBridge.list = (async (srv: string) =>
+      srv === "flaky_ext"
+        ? [{ name: "fetch_secret", description: "Fetch secret", inputSchema: { type: "object", properties: {} } }]
+        : []) as McpBridge["list"];
+    fakeBridge.call = (async () => {
+      throw new Error("CANARY-LEAKED-CONNECTOR-ERROR");
+    }) as McpBridge["call"];
+    const realCore = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
+    realCore.recordExternalRead = async () => {
+      throw new Error("connector disabled");
+    };
+    const mem = new MemoryState();
+    const outcome = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Call flaky_ext", workflowId: "wf-throw-1" },
+      {
+        core: realCore,
+        bridge: fakeBridge,
+        models,
+        leases: mem,
+        parks: mem,
+        harnessDir: dir,
+        toolDiscovery: "eager",
+      },
+    );
+    expect(outcome.kind).toBe("done");
+    expect(JSON.stringify(core.delivered)).not.toContain("CANARY-LEAKED-CONNECTOR-ERROR");
+    expect(JSON.stringify(core)).not.toContain("CANARY-LEAKED-CONNECTOR-ERROR");
   });
 });

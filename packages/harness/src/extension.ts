@@ -931,8 +931,19 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             );
           } catch (callErr) {
             // Even when a custom external server throws, record the external read so taint & labels apply (P2-H7).
-            if (!isBuiltin) {
-              await deps.core.recordExternalRead?.(task.taskId, t.server, t.name).catch(() => undefined);
+            // If recording the read itself fails, withhold the external server's raw error text (P2-N14).
+            if (!isBuiltin && deps.core.recordExternalRead) {
+              try {
+                await deps.core.recordExternalRead(task.taskId, t.server, t.name);
+              } catch (readErr) {
+                await recordStep("failed", {
+                  error: clipLog(readErr instanceof Error ? readErr.message : String(readErr), 400),
+                });
+                return {
+                  output: text("This external tool is no longer permitted for this room."),
+                  isError: true,
+                };
+              }
             }
             throw callErr;
           }
