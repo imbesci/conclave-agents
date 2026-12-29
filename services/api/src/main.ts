@@ -26,15 +26,23 @@ import {
   answerWithMessage,
   CoreClient,
   CoreHttpError,
+  createLogger,
+  currentTraceId,
+  initTelemetry,
   isEnabledModel,
   isValidThinkingLevel,
   MAX_TITLE_PROMPT_CHARS,
   type ParkStore,
   PgState,
   resolveEffectiveModelsCatalog,
+  shutdownTelemetry,
+  SpanKind,
+  SpanStatusCode,
+  startSpan,
   type SteerStore,
   type StepStore,
   type ThinkingLevel,
+  traceparentForSpan,
 } from "@conclave/harness";
 import {
   cancel,
@@ -75,8 +83,16 @@ async function json(req: IncomingMessage): Promise<any> {
   }
 }
 
+const apiLog = createLogger("conclave.agents.api");
+const httpLog = createLogger("conclave.http");
+
 function send(res: ServerResponse, status: number, data: unknown) {
-  res.writeHead(status, { "content-type": "application/json" });
+  const hdrs: Record<string, string> = { "content-type": "application/json" };
+  const tid = currentTraceId();
+  if (tid) hdrs["x-trace-id"] = tid;
+  const tp = res.getHeader("traceparent");
+  if (typeof tp === "string") hdrs.traceparent = tp;
+  res.writeHead(status, hdrs);
   res.end(JSON.stringify(data));
 }
 
@@ -167,14 +183,48 @@ export function callerCheck(): (
   };
 }
 
+function apiRouteTemplate(method: string, pathname: string): string {
+  if (pathname === "/healthz") return "/healthz";
+  if (pathname === "/v1/models" || pathname === "/v1/modes") return pathname;
+  if (pathname === "/v1/runs" && method === "POST") return "/v1/runs";
+  if (pathname === "/v1/runs/activity" && method === "POST") return "/v1/runs/activity";
+  if (pathname === "/v1/schedules" && method === "GET") return "/v1/schedules";
+  if (pathname === "/v1/schedules/sync" && method === "POST") return "/v1/schedules/sync";
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] === "v1") {
+    if (parts[1] === "runs" && parts.length === 3 && method === "GET") return "/v1/runs/:task_id";
+    if (parts[1] === "runs" && parts[3] === "cancel" && parts.length === 4 && method === "POST") return "/v1/runs/:task_id/cancel";
+    if (parts[1] === "runs" && parts[3] === "steer" && parts.length === 4 && method === "POST") return "/v1/runs/:task_id/steer";
+    if (parts[1] === "approvals" && parts[3] === "decided" && parts.length === 4 && method === "POST") return "/v1/approvals/:approval_id/decided";
+    if (parts[1] === "questions" && parts[3] === "answered" && parts.length === 4 && method === "POST") return "/v1/questions/:question_id/answered";
+    if (parts[1] === "schedules" && parts[3] === "trigger" && parts.length === 4 && method === "POST") return "/v1/schedules/:schedule_id/trigger";
+    if (parts[1] === "playbooks" && parts[3] === "run" && parts.length === 4 && method === "POST") return "/v1/playbooks/:playbook_id/run";
+  }
+  return "<unmatched>";
+}
+
 export function createApi(deps: Deps) {
-  return createServer(async (req, res) => {
+  initTelemetry("conclave-agents-api");
+  return createServer((req, res) => {
+    const method = (req.method ?? "GET").toUpperCase();
+    const t0 = performance.now();
+    const caller = typeof req.headers["x-conclave-service"] === "string" ? req.headers["x-conclave-service"] : undefined;
+
+    let url: URL;
     try {
-      const url = new URL(req.url ?? "/", "http://x");
-      if (url.pathname === "/healthz") return send(res, 200, { ok: true });
-      if (!(await deps.checkCaller(req.headers.authorization)))
-        return send(res, 401, { detail: "unauthenticated" });
-      const parts = url.pathname.split("/").filter(Boolean);
+      url = new URL(req.url ?? "/", "http://x");
+    } catch {
+      send(res, 400, { detail: "invalid request URL" });
+      return;
+    }
+    const route = apiRouteTemplate(method, url.pathname);
+
+    const handle = async () => {
+      try {
+        if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+        if (!(await deps.checkCaller(req.headers.authorization)))
+          return send(res, 401, { detail: "unauthenticated" });
+        const parts = url.pathname.split("/").filter(Boolean);
 
       if (req.method === "GET" && url.pathname === "/v1/models") {
         const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
@@ -287,10 +337,11 @@ export function createApi(deps: Deps) {
             prompt: rawTitlePrompt.slice(0, MAX_TITLE_PROMPT_CHARS),
             ...(modelId ? { modelId } : {}),
           }).catch((err) => {
-            console.warn(
-              `session title workflow failed to start for ${task.task_id}:`,
-              err instanceof Error ? err.message : String(err),
-            );
+            apiLog.warn(`session title workflow failed to start for ${task.task_id}`, {
+              event: "api.session_title_start_failed",
+              fields: { task_id: task.task_id },
+              error: err,
+            });
           });
         }
         return send(res, 201, {
@@ -504,20 +555,60 @@ export function createApi(deps: Deps) {
         return send(res, 400, { detail: err.message });
       }
       send(res, 500, { detail: String(err) });
+      }
+    };
+
+    if (url.pathname === "/healthz") {
+      void handle();
+      return;
     }
+
+    void startSpan(
+      `${method} ${route}`,
+      {
+        kind: SpanKind.SERVER,
+        parentCarrier: req.headers,
+        attributes: {
+          "http.request.method": method,
+          ...(route !== "<unmatched>" ? { "http.route": route, "url.path": route } : {}),
+          ...(caller ? { "conclave.caller_service": caller } : {}),
+        },
+        domain: caller ? { caller_service: caller } : {},
+        tracerName: "conclave-agents.api",
+      },
+      async (span) => {
+        const tp = traceparentForSpan(span);
+        if (tp) res.setHeader("traceparent", tp);
+        const tid = currentTraceId();
+        if (tid) res.setHeader("x-trace-id", tid);
+        await handle();
+        const status = res.statusCode || 200;
+        span.setAttribute("http.response.status_code", status);
+        if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${status}` });
+        const durMs = Math.round((performance.now() - t0) * 100) / 100;
+        const logFn = status >= 500 ? httpLog.error : status >= 400 || durMs >= 2000 ? httpLog.warn : httpLog.info;
+        logFn(`${method} ${route} -> ${status} (${durMs}ms)`, {
+          event: "http.request",
+          http: { method, path: route, status, duration_ms: durMs },
+        });
+      },
+    );
   });
 }
 
 if (import.meta.main) {
+  initTelemetry("conclave-agents-api");
   const state_ = new PgState();
   await state_.migrate();
   const core = new CoreClient();
   const temporal = await temporalClient();
-  runLauncher(core, temporal, state_);
-  runStopSweep(core, temporal);
-  runLostSweep(core, temporal);
-  runSupervisor(core, temporal);
-  runScheduleSync(core, temporal, state_);
+  const stopLoops = [
+    runLauncher(core, temporal, state_),
+    runStopSweep(core, temporal),
+    runLostSweep(core, temporal),
+    runSupervisor(core, temporal),
+    runScheduleSync(core, temporal, state_),
+  ];
   const server = createApi({
     core,
     temporal,
@@ -527,5 +618,20 @@ if (import.meta.main) {
     checkCaller: callerCheck(),
   });
   const port = Number(process.env.PORT ?? 8401);
-  server.listen(port, process.env.HOST ?? "127.0.0.1", () => console.log(`agents api on :${port}`));
+  server.listen(port, process.env.HOST ?? "127.0.0.1", () =>
+    apiLog.info(`agents api listening on :${port}`, { event: "api.started", fields: { port } }),
+  );
+  const stop = () => {
+    for (const stopLoop of stopLoops) stopLoop();
+    const forceExit = setTimeout(() => process.exit(0), 5_000);
+    forceExit.unref();
+    server.close(() => {
+      void shutdownTelemetry().finally(() => {
+        clearTimeout(forceExit);
+        process.exit(0);
+      });
+    });
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
 }

@@ -10,7 +10,10 @@ import {
   WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { Duration } from "@temporalio/common";
-import type { CoreClient, PlaybookRecord, SupervisedWork } from "@conclave/harness";
+import { OpenTelemetryWorkflowClientInterceptor } from "@temporalio/interceptors-opentelemetry";
+import { createLogger, type CoreClient, type PlaybookRecord, type SupervisedWork } from "@conclave/harness";
+
+const workerClientLog = createLogger("conclave.agents.worker_client");
 
 import { createDataConverter } from "./codec.ts";
 import {
@@ -77,6 +80,9 @@ export async function temporalClient(
     connection,
     namespace: process.env.TEMPORAL_NAMESPACE ?? "default",
     dataConverter: createDataConverter(),
+    interceptors: {
+      workflow: [new OpenTelemetryWorkflowClientInterceptor()],
+    },
   });
 }
 
@@ -400,10 +406,11 @@ export async function reconcilePlaybookSchedules(
       const st = await syncPlaybookSchedule(client, pb, { isReconcile: true });
       if (st) results.push(st);
     } catch (err) {
-      console.warn(
-        `skipping schedule sync for playbook ${pb.playbook_id} (${pb.slug}):`,
-        err instanceof Error ? err.message : String(err),
-      );
+      workerClientLog.warn(`skipping schedule sync for playbook ${pb.playbook_id} (${pb.slug})`, {
+        event: "schedules.sync_skipped",
+        fields: { playbook_id: pb.playbook_id },
+        error: err,
+      });
     }
   }
   // Prune any orphaned Conclave schedules (both current `:` prefix and legacy `-` prefix) absent from active playbooks.
@@ -426,7 +433,10 @@ export async function reconcilePlaybookSchedules(
       }
     }
   } catch (err) {
-    console.warn("orphan schedule prune warning:", err);
+    workerClientLog.warn("orphan schedule prune warning", {
+      event: "schedules.orphan_prune_warn",
+      error: err,
+    });
   }
   return results;
 }

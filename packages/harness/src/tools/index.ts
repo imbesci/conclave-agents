@@ -10,6 +10,9 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import { type CoreClient, CoreHttpError } from "../core.ts";
+import { createLogger } from "../observability.ts";
+
+const toolsLog = createLogger("conclave.harness.tools");
 
 export type FeatureTool = {
   /** `server.name`, e.g. `monitors.create`. The model sees `monitors__create`. */
@@ -313,13 +316,15 @@ export async function loadFeatureTools(core: CoreClient): Promise<FeatureTool[]>
         return compiled;
       }
       if (manifest !== undefined) {
-        console.warn("[conclave-harness] invalid /v1/agent-tools/manifest response; using built-in fallback");
+        toolsLog.warn("invalid /v1/agent-tools/manifest response; using built-in fallback", {
+          event: "tools.manifest_invalid",
+        });
       }
     } catch (err) {
-      console.warn(
-        `[conclave-harness] failed to fetch /v1/agent-tools/manifest from ${key}; using built-in fallback:`,
-        err instanceof Error ? err.message : String(err),
-      );
+      toolsLog.warn(`failed to fetch /v1/agent-tools/manifest from ${key}; using built-in fallback`, {
+        event: "tools.manifest_fetch_failed",
+        error: err,
+      });
     } finally {
       inflightLoads.delete(key);
     }

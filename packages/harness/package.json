@@ -16,6 +16,9 @@
     "@earendil-works/pi-telemetry": "1.10.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.3",
+    "@opentelemetry/resources": "2.12.0",
+    "@opentelemetry/sdk-trace-node": "2.12.0",
     "pg": "^8.13.0",
     "@aws-sdk/rds-signer": "^3.700.0"
   },

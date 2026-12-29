@@ -3,8 +3,10 @@
  * service was away takes effect without a restart. One replica at a time looks; one that finds nothing changed only reads.
  */
 import type { Client } from "@temporalio/client";
-import type { CoreClient, PgState } from "@conclave/harness";
+import { type CoreClient, createLogger, type PgState } from "@conclave/harness";
 import { reconcilePlaybookSchedules } from "@conclave/worker";
+
+const log = createLogger("conclave.agents.schedule_sync");
 
 const EVERY_MS = 5 * 60_000;
 
@@ -16,9 +18,13 @@ export function runScheduleSync(core: CoreClient, temporal: Client, state: Pick<
         const synced = await state.withAdvisoryLock("conclave_agents_reconcile_schedules", () =>
           reconcilePlaybookSchedules(temporal, core, { onlyChanged: true }),
         );
-        if (synced.length) console.log("playbook schedules brought up to date:", synced.map((s) => s.schedule_id));
+        if (synced.length)
+          log.info(`reconciled ${synced.length} playbook schedule(s)`, {
+            event: "schedule_sync.updated",
+            fields: { count: synced.length },
+          });
       } catch (err) {
-        console.warn("could not check the playbook schedules:", err instanceof Error ? err.message : err);
+        log.warn("could not check the playbook schedules", { event: "schedule_sync.failed", error: err });
       }
       await new Promise((r) => setTimeout(r, EVERY_MS));
     }

@@ -3,8 +3,10 @@
  * don't hold a place in their room for hours. Every API replica may run it: core checks each run again before it ends it.
  */
 import { WorkflowNotFoundError, type Client } from "@temporalio/client";
-import { type CoreClient, CoreHttpError } from "@conclave/harness";
+import { type CoreClient, CoreHttpError, createLogger, suppressTracing } from "@conclave/harness";
 import { openRuns, runIsOpen } from "@conclave/worker";
+
+const log = createLogger("conclave.agents.lost_sweep");
 
 const EVERY_MS = 60_000;
 const PAGE = 500;
@@ -14,7 +16,7 @@ export async function sweepLost(core: CoreClient, temporal: Client): Promise<str
   const ended: string[] = [];
   let open: Set<string> | undefined;
   for (let after = ""; ; ) {
-    const ids = await core.tasksAtWork(after, PAGE);
+    const ids = await suppressTracing(() => core.tasksAtWork(after, PAGE));
     if (!ids.length) return ended;
     open ??= new Set(await openRuns(temporal));
     const lost: string[] = [];
@@ -30,7 +32,7 @@ export async function sweepLost(core: CoreClient, temporal: Client): Promise<str
     }
     if (lost.length) {
       const gone = await core.endLostTasks(lost);
-      for (const id of gone) console.warn(`run ${id} has no open workflow any more; it was ended`);
+      for (const id of gone) log.warn(`run ${id} has no open workflow; ended`, { event: "lost_sweep.ended", fields: { task_id: id } });
       ended.push(...gone);
     }
     if (ids.length < PAGE) return ended;
@@ -45,7 +47,7 @@ export function runLostSweep(core: CoreClient, temporal: Client): () => void {
       await sweepLost(core, temporal).catch((err) => {
         // The core before this one can't say which runs are at work.
         if (err instanceof CoreHttpError && [404, 405].includes(err.status)) return;
-        console.warn("could not look for lost runs:", err instanceof Error ? err.message : err);
+        log.warn("could not look for lost runs", { event: "lost_sweep.failed", error: err });
       });
       await new Promise((r) => setTimeout(r, EVERY_MS));
     }

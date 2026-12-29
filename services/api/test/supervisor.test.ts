@@ -41,13 +41,21 @@ it("starts what is new, wakes what moved on, and otherwise looks again only once
 
 it("tries again in the next round what Temporal didn't take, without holding up the rest", async () => {
   const t = setup();
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const lines: string[] = [];
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
   t.set([{ kind: "check", id: "a", rev: "" }, { kind: "check", id: "b", rev: "" }]);
   t.start.mockRejectedValueOnce(new Error("Temporal is away"));
   await superviseOnce(t.core, t.temporal, t.seen, 0);
   expect([...t.seen.keys()]).toEqual(["check:b"]);
   await superviseOnce(t.core, t.temporal, t.seen, 2_000);
   expect([...t.seen.keys()].sort()).toEqual(["check:a", "check:b"]);
-  expect(warn).toHaveBeenCalledTimes(1);
-  warn.mockRestore();
+  const events = lines
+    .flatMap((l) => l.split("\n"))
+    .filter((l) => l.startsWith("{"))
+    .map((l) => JSON.parse(l) as { event?: string });
+  expect(events.filter((e) => e.event === "supervisor.workflow_unreachable")).toHaveLength(1);
+  stderr.mockRestore();
 });

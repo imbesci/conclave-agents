@@ -73,5 +73,40 @@ export {
 export { buildFeatureTools, FEATURE_TOOLS, loadFeatureTools, type AgentToolManifestEntry, type FeatureTool } from "./tools/index.ts";
 export { SlotGranted, SubagentSlots, subagentLimit, type SlotWaiter, type SubagentSlotsDoc } from "./slots.ts";
 export { answerWithMessage, ASK_PARAMETERS, ASK_TOOL, piTaskOf, questionCallId, QuestionSettled } from "./questions.ts";
+export {
+  adaptV1WorkflowSpan,
+  bindDomainContext,
+  createLogger,
+  createOtlpTestHandle,
+  createWorkflowSpanProcessor,
+  currentSpanId,
+  currentTraceHeaders,
+  currentTraceId,
+  extractTraceContext,
+  getServiceName,
+  initTelemetry,
+  injectTraceHeaders,
+  isTracingSuppressed,
+  normalizePath,
+  recordScrubbedException,
+  SAFE_DOMAIN_KEYS,
+  sanitizeReadableSpan,
+  sanitizeUrl,
+  scrubText,
+  scrubValue,
+  shutdownTelemetry,
+  SpanKind,
+  SpanStatusCode,
+  startSpan,
+  suppressTracing,
+  traceIdFromTraceparent,
+  traceparentForSpan,
+  withDomainContext,
+  withExtractedContext,
+  XRayCompatibleIdGenerator,
+  type DomainFields,
+  type StructuredLogger,
+  type TelemetryHandle,
+} from "./observability.ts";
 export { otelTelemetry } from "./telemetry.ts";
 export { toolUsage, type ToolStep, type ToolUsage } from "./tool-usage.ts";

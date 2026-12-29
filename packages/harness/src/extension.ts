@@ -38,10 +38,11 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { trace, SpanStatusCode } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agent-defs";
 
 import { summarizeHistory } from "./compaction.ts";
+import { recordScrubbedException } from "./observability.ts";
 import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
@@ -1043,7 +1044,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           await recordStep("failed", {
             error: clipLog(err instanceof Error ? err.message : String(err), 900),
           });
-          span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
+          recordScrubbedException(span, err);
           throw err;
         } finally {
           span.end();
@@ -2363,37 +2364,59 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
       const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api, context, push, startedAt);
       if (!gated.proceed) return gated.result;
       await push("running");
-      try {
-        const res = await spec.run(
-          { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
-          args,
-        );
-        if (res.labelIds?.length || res.artifactIds?.length) {
-          const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
-          await api.commit(
-            (tx) => addSeen(tx, api.conversationId, { labelIds: res.labelIds, artifacts: res.artifactIds, files }),
-            context,
-          );
-        }
-        const named = res.names
-          ? toolsNamedIn(
-              res.names,
-              (await api.agent(context)).deferred.map((t) => ({ name: t.name, full: deps.fullNames?.get(t.name) ?? t.name })),
-            )
-          : [];
-        await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
-        return {
-          output: [
-            ...text(JSON.stringify(res.value)),
-            ...(named.length ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`) : []),
-          ],
-          ...(named.length ? { control: { addTools: named } } : {}),
-          details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
-        };
-      } catch (err) {
-        await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
-        return await handleCore409(deps, task.taskId, err);
-      }
+      return tracer.startActiveSpan(
+        `execute_tool ${spec.name}`,
+        {
+          attributes: {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": spec.name,
+            "conclave.task_id": task.taskId,
+            "conclave.root_task_id": rootId,
+            "conclave.role": task.role,
+            "conclave.space_id": task.spaceId,
+            "conclave.replay_safe": effectiveReplay === "safe",
+          },
+        },
+        async (span) => {
+          try {
+            const res = await spec.run(
+              { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
+              args,
+            );
+            span.setAttribute("conclave.status", "ok");
+            if (res.labelIds?.length) span.setAttribute("conclave.labels", res.labelIds.length);
+            if (res.labelIds?.length || res.artifactIds?.length) {
+              const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
+              await api.commit(
+                (tx) => addSeen(tx, api.conversationId, { labelIds: res.labelIds, artifacts: res.artifactIds, files }),
+                context,
+              );
+            }
+            const named = res.names
+              ? toolsNamedIn(
+                  res.names,
+                  (await api.agent(context)).deferred.map((t) => ({ name: t.name, full: deps.fullNames?.get(t.name) ?? t.name })),
+                )
+              : [];
+            await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
+            return {
+              output: [
+                ...text(JSON.stringify(res.value)),
+                ...(named.length ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`) : []),
+              ],
+              ...(named.length ? { control: { addTools: named } } : {}),
+              details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
+            };
+          } catch (err) {
+            span.setAttribute("conclave.status", "error");
+            recordScrubbedException(span, err);
+            await push("failed", { error: clipLog(err instanceof Error ? err.message : String(err), 600) });
+            return await handleCore409(deps, task.taskId, err);
+          } finally {
+            span.end();
+          }
+        },
+      );
     }),
   });
 }
@@ -2552,6 +2575,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           ...(compaction.instructions ? { focus: compaction.instructions } : {}),
           ...(deps.stopping ? { signal: deps.stopping } : {}),
           ...(deps.recordUsage ? { onUsage: deps.recordUsage } : {}),
+          telemetry: context.telemetry,
         });
         if (summary) return { kind: "summary" as const, summary };
       } catch {

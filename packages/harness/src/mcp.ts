@@ -9,6 +9,10 @@ import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { createLogger, currentTraceHeaders, injectTraceHeaders } from "./observability.ts";
+
+const mcpLog = createLogger("conclave.harness.mcp");
+
 export const BUILTIN_MCP_SERVERS = new Set([
   "store1",
   "docs",
@@ -188,7 +192,10 @@ async function listAllTools(client: Client, server: string, timeoutMs?: number) 
     if (!cursor || asked.has(cursor)) return tools.slice(0, MAX_SERVER_TOOLS);
     asked.add(cursor);
   }
-  console.warn(`conclave-harness: ${server} lists more than ${MAX_SERVER_TOOLS} tools or ${MAX_LIST_PAGES} pages; the rest are left out`);
+  mcpLog.warn(`conclave-harness: ${server} lists more than ${MAX_SERVER_TOOLS} tools or ${MAX_LIST_PAGES} pages; the rest are left out`, {
+    event: "mcp.tools_truncated",
+    fields: { server },
+  });
   return tools.slice(0, MAX_SERVER_TOOLS);
 }
 
@@ -437,13 +444,22 @@ export class McpBridge {
     } else if (authType === "broker_jwt" && token) {
       headers.authorization = `Bearer ${token}`;
     }
+    const isBuiltinServer = BUILTIN_MCP_SERVERS.has(server);
     const noRedirectFetch: typeof fetch = async (input, init) => {
       const mergedSignal =
         connectTimeoutMs && !init?.signal
           ? AbortSignal.timeout(connectTimeoutMs)
           : init?.signal;
+      const mergedHeaders = new Headers(init?.headers);
+      if (isBuiltinServer) {
+        const traceHdrs = currentTraceHeaders();
+        for (const [k, v] of Object.entries(traceHdrs)) {
+          if (!mergedHeaders.has(k)) mergedHeaders.set(k, v);
+        }
+      }
       return fetch(input, {
         ...init,
+        headers: mergedHeaders,
         redirect: "error",
         ...(mergedSignal ? { signal: mergedSignal } : {}),
       });
@@ -602,15 +618,20 @@ export class McpBridge {
     effectiveTimeout: number,
     override?: DynamicServerConfig,
   ): Promise<McpResult> {
+    const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
     const client = await this.connect(server, token, override, Math.min(effectiveTimeout, 30_000));
     try {
+      const traceMeta = isBuiltin ? injectTraceHeaders() : {};
       const result = await client.callTool(
-        { name: tool, arguments: args },
+        {
+          name: tool,
+          arguments: args,
+          ...(Object.keys(traceMeta).length ? { _meta: traceMeta } : {}),
+        },
         undefined,
         { timeout: effectiveTimeout },
       );
       const content = (result.content ?? []) as { type: string; text?: string; data?: string; mimeType?: string }[];
-      const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
       const images: McpImageContent[] = [];
       let imageB64Bytes = 0;
       const textParts: string[] = [];

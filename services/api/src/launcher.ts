@@ -8,21 +8,26 @@ import { isGrpcServiceError, WorkflowExecutionAlreadyStartedError, type Client }
 import {
   type CoreClient,
   CoreHttpError,
+  createLogger,
   isEnabledModel,
   isValidThinkingLevel,
   type LaunchSpec,
   type ParkStore,
   piTaskOf,
+  startSpan,
+  suppressTracing,
 } from "@conclave/harness";
 
 import { answered, decide, startTask } from "@conclave/worker";
+
+const log = createLogger("conclave.agents.launcher");
 
 const IDLE_MS = 1_500;
 const BATCH = 4;
 const INVALID_ARGUMENT = 3; // gRPC
 
 export async function launchOnce(core: CoreClient, temporal: Client, queued = true): Promise<number> {
-  const claimed = await core.claimLaunches(BATCH, queued);
+  const claimed = await suppressTracing(() => core.claimLaunches(BATCH, queued));
   if (claimed.some((run) => run.model_id)) {
     // An admin may have turned a model off, or changed provider, after a workflow was saved with it. Its runs go on with
     // the default model: nobody is there to pick another.
@@ -30,7 +35,10 @@ export async function launchOnce(core: CoreClient, temporal: Client, queued = tr
     for (const run of claimed) {
       // When the list can't be read, the run keeps its model.
       if (!rtCfg || !run.model_id || isEnabledModel(run.model_id, rtCfg)) continue;
-      console.warn(`launcher: ${run.model_id} isn't enabled; ${run.launch_id} runs on the default model`);
+      log.warn(`${run.model_id} isn't enabled; ${run.launch_id} runs on default model`, {
+        event: "launcher.model_fallback",
+        fields: { launch_id: run.launch_id, task_id: run.task_id },
+      });
       run.model_id = undefined;
     }
   }
@@ -50,27 +58,38 @@ async function reachable(temporal: Client): Promise<boolean> {
     await temporal.withDeadline(Date.now() + 5_000, () => temporal.workflowService.getSystemInfo({}));
     return true;
   } catch (err) {
-    console.warn("launcher: Temporal can't be reached; queued runs wait:", err instanceof Error ? err.message : err);
+    log.warn("Temporal can't be reached; queued runs wait", { event: "launcher.temporal_unreachable", error: err });
     return false;
   }
 }
 
 async function start(core: CoreClient, temporal: Client, run: LaunchSpec): Promise<void> {
-  const thinking = run.thinking_level ?? undefined;
-  try {
-    await startTask(temporal, run.task_id, run.prompt, {
-      ...(run.model_id ? { modelId: run.model_id } : {}),
-      ...(thinking && isValidThinkingLevel(thinking) ? { thinkingLevel: thinking } : {}),
-      ...(typeof run.budget_ms === "number" && run.budget_ms > 0 ? { budgetMs: run.budget_ms } : {}),
-    });
-  } catch (err) {
-    if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
-      await core.launchFailed(run.launch_id, String(err), refused(err)).catch(() => undefined);
-      return;
-    }
-  }
-  // If this is lost, core hands the launch out again and Temporal recognises the workflow.
-  await core.launchStarted(run.launch_id).catch(() => undefined);
+  const parentCarrier = run.traceparent ? { traceparent: run.traceparent } : undefined;
+  return startSpan(
+    "launcher.start_task",
+    {
+      parentCarrier,
+      domain: { task_id: run.task_id, root_task_id: run.task_id, launch_id: run.launch_id },
+      attributes: { "conclave.task_id": run.task_id, "conclave.launch_id": run.launch_id },
+    },
+    async () => {
+      const thinking = run.thinking_level ?? undefined;
+      try {
+        await startTask(temporal, run.task_id, run.prompt, {
+          ...(run.model_id ? { modelId: run.model_id } : {}),
+          ...(thinking && isValidThinkingLevel(thinking) ? { thinkingLevel: thinking } : {}),
+          ...(typeof run.budget_ms === "number" && run.budget_ms > 0 ? { budgetMs: run.budget_ms } : {}),
+        });
+      } catch (err) {
+        if (!(err instanceof WorkflowExecutionAlreadyStartedError)) {
+          await core.launchFailed(run.launch_id, String(err), refused(err)).catch(() => undefined);
+          return;
+        }
+      }
+      // If this is lost, core hands the launch out again and Temporal recognises the workflow.
+      await core.launchStarted(run.launch_id).catch(() => undefined);
+    },
+  );
 }
 
 /** Tell every call waiting on this approval how core says it was decided. Returns the workflows told. */
@@ -82,24 +101,39 @@ export async function routeDecision(
 ): Promise<string[] | "pending"> {
   const approval = await core.getApproval(approvalId);
   if (approval.status === "pending") return "pending";
-  const parked = await parks.lookupAll(approvalId);
-  for (const park of parked) {
-    await decide(temporal, park.workflowId, { approvalId, piTaskId: park.piTaskId, status: approval.status });
-  }
-  return parked.map((p) => p.workflowId);
+  const parentCarrier = approval.traceparent ? { traceparent: approval.traceparent } : undefined;
+  return startSpan(
+    "launcher.route_decision",
+    {
+      parentCarrier,
+      domain: { approval_id: approvalId, task_id: approval.task_id },
+      attributes: { "conclave.approval_id": approvalId, "conclave.task_id": approval.task_id },
+    },
+    async () => {
+      const parked = await parks.lookupAll(approvalId);
+      for (const park of parked) {
+        await decide(temporal, park.workflowId, { approvalId, piTaskId: park.piTaskId, status: approval.status });
+      }
+      return parked.map((p) => p.workflowId);
+    },
+  );
 }
 
 /** A wake that finds nobody waiting yet stays with core, which hands it out again for a few minutes. */
 export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkStore): Promise<number> {
   let woken = 0;
-  for (const id of await core.claimApprovalWakes()) {
+  for (const id of await suppressTracing(() => core.claimApprovalWakes())) {
     try {
       const told = await routeDecision(core, temporal, parks, id);
       if (told === "pending" || !told.length) continue;
       await core.approvalWakeDone(id);
       woken += 1;
     } catch (err) {
-      console.warn(`launcher: could not wake the run waiting on ${id}:`, err instanceof Error ? err.message : err);
+      log.warn(`could not wake the run waiting on ${id}`, {
+        event: "launcher.wake_approval_failed",
+        fields: { approval_id: id },
+        error: err,
+      });
     }
   }
   return woken;
@@ -111,13 +145,28 @@ export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkSt
  */
 export async function wakeAnswered(core: CoreClient, temporal: Client): Promise<number> {
   let woken = 0;
-  for (const w of await core.claimQuestionWakes()) {
+  for (const w of await suppressTracing(() => core.claimQuestionWakes())) {
+    const parentCarrier = w.traceparent ? { traceparent: w.traceparent } : undefined;
     try {
-      await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId: piTaskOf(w.call_id) });
-      await core.questionWakeDone(w.question_id);
+      await startSpan(
+        "launcher.wake_answered",
+        {
+          parentCarrier,
+          domain: { question_id: w.question_id, task_id: w.task_id, workflow_id: w.workflow_id },
+          attributes: { "conclave.question_id": w.question_id, "conclave.task_id": w.task_id },
+        },
+        async () => {
+          await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId: piTaskOf(w.call_id) });
+          await core.questionWakeDone(w.question_id);
+        },
+      );
       woken += 1;
     } catch (err) {
-      console.warn(`launcher: could not wake the run that asked ${w.question_id}:`, err instanceof Error ? err.message : err);
+      log.warn(`could not wake the run that asked ${w.question_id}`, {
+        event: "launcher.wake_question_failed",
+        fields: { question_id: w.question_id, task_id: w.task_id },
+        error: err,
+      });
     }
   }
   return woken;
@@ -134,12 +183,12 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
       try {
         started = await launchOnce(core, temporal, await reachable(temporal));
       } catch (err) {
-        console.warn("launcher: could not claim background runs:", err instanceof Error ? err.message : err);
+        log.warn("could not claim background runs", { event: "launcher.claim_failed", error: err });
       }
       try {
         await wakeOnce(core, temporal, parks);
       } catch (err) {
-        console.warn("launcher: could not claim decided approvals:", err instanceof Error ? err.message : err);
+        log.warn("could not claim decided approvals", { event: "launcher.approval_claim_failed", error: err });
       }
       try {
         await wakeAnswered(core, temporal);
@@ -147,7 +196,7 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
       } catch (err) {
         const missing = err instanceof CoreHttpError && err.status === 404;
         if (!missing || !noQuestions) {
-          console.warn("launcher: could not claim answered questions:", err instanceof Error ? err.message : err);
+          log.warn("could not claim answered questions", { event: "launcher.question_claim_failed", error: err });
         }
         noQuestions = missing;
       }

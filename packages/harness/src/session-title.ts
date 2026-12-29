@@ -16,6 +16,10 @@ import {
   type ConclaveModels,
   type RuntimeModelConfig,
 } from "./models.ts";
+import { createLogger, startSpan } from "./observability.ts";
+import { otelTelemetry } from "./telemetry.ts";
+
+const titleLog = createLogger("conclave.agents.session_title");
 
 export const TITLE_SYSTEM_PROMPT = `You generate short, descriptive titles for chat sessions based on the user's opening prompt.
 Output ONLY the title text — nothing else.
@@ -268,23 +272,36 @@ export async function generateSessionTitle(
     const timeoutSignal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const signal = deps.signal ? AbortSignal.any([deps.signal, timeoutSignal]) : timeoutSignal;
     const now = Date.now();
-    const message = await activeModels.models.completeSimple(
-      model,
+    const message = await startSpan(
+      "session.auto_title",
       {
-        messages: [
-          { role: "system", content: TITLE_SYSTEM_PROMPT, timestamp: now },
-          {
-            role: "user",
-            content: [{ type: "text", text: buildTitleUserMessage(prompt) }],
-            timestamp: now,
-          },
-        ],
+        domain: { task_id: input.rootTaskId, root_task_id: input.rootTaskId },
+        attributes: { "conclave.task_id": input.rootTaskId, "gen_ai.request.model": model.id },
       },
-      {
-        maxTokens,
-        ...(minReasoning !== "off" ? { reasoning: minReasoning } : {}),
-        signal,
-      },
+      () =>
+        otelTelemetry().startSpan(
+          { name: "session.auto_title.llm", attributes: { "conclave.task_id": input.rootTaskId } },
+          (telSpan) =>
+            activeModels.models.completeSimple(
+              model,
+              {
+                messages: [
+                  { role: "system", content: TITLE_SYSTEM_PROMPT, timestamp: now },
+                  {
+                    role: "user",
+                    content: [{ type: "text", text: buildTitleUserMessage(prompt) }],
+                    timestamp: now,
+                  },
+                ],
+              },
+              {
+                maxTokens,
+                ...(minReasoning !== "off" ? { reasoning: minReasoning } : {}),
+                telemetry: telSpan,
+                signal,
+              },
+            ),
+        ),
     );
 
     // Reject truncated ("length"), failed ("error"), or aborted outputs so garbage never becomes a session title.
@@ -302,10 +319,11 @@ export async function generateSessionTitle(
       ? { status: "updated", title: applied.name }
       : { status: "unchanged", title: applied.name };
   } catch (err) {
-    console.warn(
-      `session title generation skipped for ${input.rootTaskId}:`,
-      err instanceof Error ? err.message : String(err),
-    );
+    titleLog.warn(`session title generation skipped for ${input.rootTaskId}`, {
+      event: "session_title.skipped",
+      fields: { task_id: input.rootTaskId },
+      error: err,
+    });
     return { status: "skipped", reason: "error" };
   }
 }
