@@ -5,15 +5,19 @@ export {
   BrokerUnavailable,
   MintDenied,
   type CalculatorPromotionRecord,
+  type ExtractedMemoryItem,
   type FeatureRequestRecord,
   type LaunchSpec,
+  type MemoryChangeRequestRecord,
   type PlaybookRecord,
   type PlaybookTriggerResult,
   type RuntimeConfigSnapshot,
+  type RuntimeMemoryEntry,
   type SupervisedWork,
   type QuestionOutcome,
   type QuestionWake,
   type TaskCalculatorCatalogItem,
+  type TaskMemoryContextPack,
   type TaskRecord,
 } from "./core.ts";
 export {
@@ -73,6 +77,24 @@ export {
   type SessionTitleInput,
   type SessionTitleOutcome,
 } from "./session-title.ts";
+export {
+  buildExtractorUserMessage,
+  EXTRACTOR_SYSTEM_PROMPT,
+  extractTurnMemories,
+  isMemoryRemovalCommand,
+  parseExtractedMemories,
+  type MemoryExtractDeps,
+  type MemoryExtractInput,
+  type MemoryExtractOutcome,
+} from "./memory-extractor.ts";
+export {
+  buildCorrectionRetryPrompt,
+  checkStandingCorrections,
+  deterministicCorrectionCheck,
+  type CorrectionCheckResult,
+  type CorrectionViolation,
+  type StandingCorrectionItem,
+} from "./memory-check.ts";
 export {
   fenced,
   LeaseHeld,

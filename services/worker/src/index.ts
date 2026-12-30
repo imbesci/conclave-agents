@@ -24,8 +24,12 @@ import {
   calculatorPromotionDecisionSignal,
   cancelTask,
   type Decision,
+  extractMemory,
   featureChangeApproval,
   featureDecisionSignal,
+  memoryChangeApproval,
+  memoryChangeDecisionSignal,
+  type MemoryExtractWorkflowInput,
   questionAnswered,
   type ScheduledPlaybookInput,
   scheduledPlaybookTask,
@@ -44,9 +48,13 @@ export const TASK_QUEUE = process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents";
 export const SCHEDULE_PREFIX = "conclave-playbook:";
 export const workflowIdFor = (rootTaskId: string) => `conclave-task-${rootTaskId}`;
 export const sessionTitleWorkflowIdFor = (rootTaskId: string) => `conclave-title-${rootTaskId}`;
+export const memoryExtractWorkflowIdFor = (rootTaskId: string, suffix = "turn") =>
+  `conclave-mem-extract-${rootTaskId}-${suffix}`;
 export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
 export const calculatorPromotionWorkflowIdFor = (requestId: string) =>
   `conclave-calc-promo-${requestId}`;
+export const memoryChangeWorkflowIdFor = (requestId: string) =>
+  `conclave-mem-change-${requestId}`;
 export const jobWorkflowIdFor = (kind: string, id: string) => `conclave-job-${kind}-${id}`;
 
 /** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
@@ -125,6 +133,22 @@ export async function startSessionTitle(
   return workflowId;
 }
 
+export async function startMemoryExtract(
+  client: Client,
+  input: MemoryExtractWorkflowInput,
+  suffix = "turn",
+): Promise<string> {
+  const workflowId = memoryExtractWorkflowIdFor(input.rootTaskId, suffix);
+  await client.workflow.start(extractMemory, {
+    taskQueue: TASK_QUEUE,
+    workflowId,
+    args: [input],
+    workflowExecutionTimeout: "90 seconds",
+    workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+  });
+  return workflowId;
+}
+
 export async function decide(
   client: Client,
   workflowId: string,
@@ -194,6 +218,11 @@ const APPROVALS = {
     workflow: calculatorPromotionApproval,
     workflowId: calculatorPromotionWorkflowIdFor,
     decided: calculatorPromotionDecisionSignal,
+  },
+  memory_change: {
+    workflow: memoryChangeApproval,
+    workflowId: memoryChangeWorkflowIdFor,
+    decided: memoryChangeDecisionSignal,
   },
 };
 const isApproval = (kind: string): kind is keyof typeof APPROVALS => Object.hasOwn(APPROVALS, kind);
@@ -489,6 +518,7 @@ export {
 } from "./codec.ts";
 export type {
   Decision,
+  MemoryExtractWorkflowInput,
   SessionTitleWorkflowInput,
   Steer,
   TaskState,

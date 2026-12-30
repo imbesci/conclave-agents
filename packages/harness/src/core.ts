@@ -35,6 +35,88 @@ export type FeatureRequestRecord = {
   };
 };
 
+export type MemoryChangeRequestRecord = {
+  request_id: string;
+  request_kind: "remove_active" | "upgrade_room_directive" | "publish_space" | "publish_division";
+  source_memory_id?: string | null;
+  source_scope: string;
+  target_scope?: "space" | "division" | null;
+  target_space_id?: string | null;
+  target_division_id?: string | null;
+  target_authority: "directive" | "data";
+  target_kind?: string;
+  snapshot_title?: string;
+  snapshot_body?: string;
+  snapshot_sha256: string;
+  rationale?: string;
+  requested_by?: string;
+  untrusted_source?: boolean;
+  stages: Array<{
+    stage: number;
+    kind: string;
+    id?: string;
+    label?: string;
+    status: string;
+    decided_by?: string | null;
+    decided_at?: string | null;
+  }>;
+  current_stage: number;
+  reminder_hours?: number;
+  ttl_hours?: number;
+  status: "pending" | "approved" | "applied" | "declined" | "expired" | "cancelled";
+  decision_reason?: string | null;
+  applied_memory_id?: string | null;
+  applied_at?: string | null;
+  created_at?: string | null;
+};
+
+export type RuntimeMemoryEntry = {
+  memory_id: string;
+  scope: string;
+  kind: string;
+  authority: "directive" | "data";
+  subject_key?: string;
+  title: string;
+  body: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at?: string;
+  truncated?: boolean;
+  pinned?: boolean;
+  score?: number;
+};
+
+export type TaskMemoryContextPack = {
+  standing_corrections: RuntimeMemoryEntry[];
+  active_directives: RuntimeMemoryEntry[];
+  pinned_room_notes: RuntimeMemoryEntry[];
+  directory: Array<{
+    memory_id: string;
+    scope: string;
+    kind: string;
+    authority: "directive" | "data";
+    subject_key: string;
+    title: string;
+  }>;
+  recalled: RuntimeMemoryEntry[];
+  eligible_count: number;
+  has_restricted_discoverable: boolean;
+  autonomous_memory_enabled?: boolean;
+};
+
+export type ExtractedMemoryItem = {
+  scope: "session" | "personal";
+  kind: "correction" | "preference" | "procedure" | "decision" | "fact" | "reference";
+  title: string;
+  body: string;
+  subject_key?: string;
+  keywords?: string[];
+  quote: string;
+  source_message_id?: string;
+  source_steer_id?: string;
+  explicit_permanent?: boolean;
+};
+
 export type CalculatorPromotionRecord = {
   request_id: string;
   request_kind: "publish" | "update" | "enable_discovery";
@@ -711,6 +793,150 @@ export class CoreClient {
     );
   }
 
+  async getMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+    return this.ok("GET", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}`);
+  }
+
+  async notifyMemoryChangeRequest(
+    requestId: string,
+    reminder = false,
+  ): Promise<{ notified: string[] }> {
+    return this.ok(
+      "POST",
+      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/notify`,
+      { reminder },
+    );
+  }
+
+  async applyMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+    return this.ok(
+      "POST",
+      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/apply`,
+      {},
+    );
+  }
+
+  async expireMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+    return this.ok(
+      "POST",
+      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/expire`,
+      {},
+    );
+  }
+
+  getTaskMemoryContext(taskId: string, prompt: string): Promise<TaskMemoryContextPack> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/memories/context`, { prompt });
+  }
+
+  searchTaskMemories(
+    taskId: string,
+    body: { query?: string; scope?: string; kind?: string; limit?: number },
+  ): Promise<{
+    memories: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: "directive" | "data";
+      subject_key: string;
+      title: string;
+      body: string;
+      truncated: boolean;
+      untrusted: boolean;
+      score: number;
+    }>;
+    total_eligible: number;
+  }> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/memories/search`, body);
+  }
+
+  rememberTaskMemory(
+    taskId: string,
+    body: {
+      call_id: string;
+      scope: "session" | "personal";
+      kind: "correction" | "preference" | "procedure" | "decision" | "fact" | "reference";
+      title?: string;
+      body: string;
+      subject_key?: string;
+      keywords?: string[];
+      quote?: string;
+      source_message_id?: string;
+      source_steer_id?: string;
+      explicit_permanent?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/memories/remember`, body);
+  }
+
+  updateTaskMemory(
+    taskId: string,
+    memoryId: string,
+    body: {
+      call_id: string;
+      title?: string;
+      body: string;
+      keywords?: string[];
+      quote?: string;
+      source_message_id?: string;
+      rationale?: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.ok(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/memories/${encodeURIComponent(memoryId)}/update`,
+      body,
+    );
+  }
+
+  requestMemoryRemoval(
+    taskId: string,
+    memoryId: string,
+    body: { call_id: string; rationale?: string },
+  ): Promise<Record<string, unknown>> {
+    return this.ok(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/memories/${encodeURIComponent(memoryId)}/request-removal`,
+      body,
+    );
+  }
+
+  getMemoryExtractContext(
+    taskId: string,
+    timeoutMs = 5_000,
+  ): Promise<{
+    eligible: boolean;
+    message_id?: string | null;
+    prompt: string;
+    steers: Array<{ message_id: string; steer_id?: string | null; text: string }>;
+  }> {
+    return this.ok(
+      "GET",
+      `/v1/tasks/${encodeURIComponent(taskId)}/memories/extract-context`,
+      undefined,
+      timeoutMs,
+    );
+  }
+
+  ingestExtractedMemories(
+    taskId: string,
+    items: readonly ExtractedMemoryItem[],
+    extractKey?: string,
+    timeoutMs = 10_000,
+  ): Promise<{ saved: Record<string, unknown>[]; skipped: number }> {
+    return this.ok(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/memories/extract`,
+      { items, ...(extractKey ? { extract_key: extractKey } : {}) },
+      timeoutMs,
+    );
+  }
+
+  listTaskCorrections(taskId: string): Promise<{
+    corrections: Array<{ memory_id: string; title: string; body: string; subject_key?: string }>;
+  }> {
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/memories/corrections`);
+  }
+
   listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
   }
@@ -816,10 +1042,14 @@ export class CoreClient {
     taskId: string,
     author: string,
     text: string,
-  ): Promise<{ allowed: boolean; label_ids?: number[] }> {
+    mode: "steer" | "follow_up" = "steer",
+    steerId?: string,
+  ): Promise<{ allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean }> {
     return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/steer:screen`, {
       author,
       text,
+      mode,
+      ...(steerId ? { steer_id: steerId } : {}),
     });
   }
 
@@ -1291,7 +1521,7 @@ export class CoreClient {
 
   listTaskHistory(
     taskId: string,
-    limit = 16,
+    limit = 24,
   ): Promise<{
     turns: {
       message_id: string;
@@ -1300,6 +1530,10 @@ export class CoreClient {
       author_name: string;
       text: string;
       created_at: string;
+      /** True when this turn was authored directly by the requesting user (non-bridged). */
+      trusted_requester?: boolean;
+      /** True when this turn was a mid-run steer or follow-up. */
+      is_steer?: boolean;
       /** Said to the people in the room rather than to the agent. */
       to_people?: boolean;
     }[];
@@ -1309,7 +1543,7 @@ export class CoreClient {
   }> {
     return this.ok(
       "GET",
-      `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 24))}`,
+      `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 32))}`,
     );
   }
 

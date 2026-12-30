@@ -4,8 +4,12 @@ import {
   type CoreClient,
   CoreHttpError,
   createLogger,
+  extractTurnMemories,
   type FeatureRequestRecord,
   generateSessionTitle,
+  type MemoryChangeRequestRecord,
+  type MemoryExtractInput,
+  type MemoryExtractOutcome,
   type PlaybookTriggerResult,
   type RunDeps,
   type RunInput,
@@ -201,12 +205,44 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
       await orStop(
         core.deliver(
           rootTaskId,
-          { text: storable(outcome.text), artifacts: outcome.artifacts },
+          {
+            text: storable(outcome.text),
+            artifacts: outcome.artifacts,
+            ...(outcome.correctionWarnings?.length
+              ? { correction_warnings: storable(outcome.correctionWarnings) }
+              : {}),
+          },
           author,
           false,
           usage,
         ),
       );
+      // Best-effort post-turn memory extraction after interactive chat delivery (never fails delivery).
+      const { models } = need();
+      if (
+        current.purpose === "chat" &&
+        !current.requested_by.startsWith("svc:") &&
+        models.liveSwitchable
+      ) {
+        const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
+        if (ctx?.eligible) {
+          // C1, M10, M16: NEVER pass assistantSummary; pass per-steer messageId & idempotent extractKey!
+          await extractTurnMemories(
+            {
+              rootTaskId,
+              userText: ctx.prompt,
+              ...(ctx.message_id ? { sourceMessageId: ctx.message_id } : {}),
+              steers: ctx.steers.map((s) => ({
+                ...(s.steer_id ? { steerId: s.steer_id } : {}),
+                ...(s.message_id ? { messageId: s.message_id } : {}),
+                text: s.text,
+              })),
+              extractKey: `finish:${rootTaskId}`,
+            },
+            { core, models, timeoutMs: 12_000 },
+          ).catch(() => undefined);
+        }
+      }
     } else if (outcome.kind === "failed") {
       // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
       try {
@@ -284,12 +320,86 @@ export async function expireCalculatorPromotion(requestId: string): Promise<Calc
   return orStop(core.expireCalculatorPromotion(requestId));
 }
 
-// ---------------------------------------------------------------- solo LLM session auto-titling
+// ---------------------------------------------------------------- memory change approval activities
+
+export async function getMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.getMemoryChangeRequest(requestId));
+}
+
+export async function notifyMemoryChangeStage(
+  requestId: string,
+  reminder = false,
+): Promise<{ notified: string[] }> {
+  const { core } = need();
+  return orStop(core.notifyMemoryChangeRequest(requestId, reminder));
+}
+
+export async function applyMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.applyMemoryChangeRequest(requestId));
+}
+
+export async function expireMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
+  const { core } = need();
+  return orStop(core.expireMemoryChangeRequest(requestId));
+}
+
+// ---------------------------------------------------------------- solo LLM session auto-titling & memory extraction
 
 export async function titleSession(input: SessionTitleInput): Promise<SessionTitleOutcome> {
   const { core, models } = need();
   const ctx = Context.current();
   return generateSessionTitle(input, {
+    core,
+    models,
+    signal: ctx.cancellationSignal,
+  });
+}
+
+export async function extractTurnMemory(input: MemoryExtractInput): Promise<MemoryExtractOutcome> {
+  const { core, models } = need();
+  if (!models.liveSwitchable) {
+    return { status: "skipped", reason: "non_live_worker" };
+  }
+  const ctx = Context.current();
+  // Only extract on interactive chat runs (never background/workflow/service tasks).
+  try {
+    const task = await core.getTask(input.rootTaskId);
+    if ((task.purpose || "chat") !== "chat" || task.requested_by.startsWith("svc:")) {
+      return { status: "skipped", reason: "not_interactive_chat" };
+    }
+  } catch {
+    return { status: "skipped", reason: "task_unavailable" };
+  }
+  // N-M5: For prompt-time extraction (no steerId), always fetch the canonical stored display prompt from
+  // core's /memories/extract-context rather than extracting from rendered skill templates / attachment notes.
+  // Retry briefly because edge-api posts the kind='task' message immediately after POST /v1/runs returns.
+  let effectiveInput: MemoryExtractInput = input;
+  if (!input.steerId) {
+    let extractCtx: Awaited<ReturnType<typeof core.getMemoryExtractContext>> | undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (ctx.cancellationSignal.aborted) {
+        return { status: "skipped", reason: "cancelled" };
+      }
+      extractCtx = await core.getMemoryExtractContext(input.rootTaskId, 5_000).catch(() => undefined);
+      if (extractCtx?.eligible && extractCtx.prompt.trim()) break;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    if (!extractCtx?.eligible || !extractCtx.prompt.trim()) {
+      return { status: "skipped", reason: "no_eligible_prompt_message" };
+    }
+    effectiveInput = {
+      rootTaskId: input.rootTaskId,
+      userText: extractCtx.prompt,
+      ...(extractCtx.message_id ? { sourceMessageId: extractCtx.message_id } : {}),
+      ...(input.extractKey ? { extractKey: input.extractKey } : {}),
+      ...(input.modelId ? { modelId: input.modelId } : {}),
+    };
+  }
+  return extractTurnMemories(effectiveInput, {
     core,
     models,
     signal: ctx.cancellationSignal,

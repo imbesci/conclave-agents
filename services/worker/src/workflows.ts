@@ -26,7 +26,7 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 
-import type { RunOutcome, SessionTitleOutcome } from "@conclave/harness";
+import type { MemoryExtractOutcome, RunOutcome, SessionTitleOutcome } from "@conclave/harness";
 
 import type * as activities from "./activities.ts";
 
@@ -103,7 +103,12 @@ const { finish } = proxyActivities<typeof activities>({
   retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "2 minutes" },
 });
 
-const { triggerPlaybookRun, notifyFeatureStage, notifyCalculatorPromotionStage } = proxyActivities<typeof activities>({
+const {
+  triggerPlaybookRun,
+  notifyFeatureStage,
+  notifyCalculatorPromotionStage,
+  notifyMemoryChangeStage,
+} = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", maximumAttempts: 20 },
 });
@@ -120,13 +125,16 @@ const {
   getCalculatorPromotion,
   applyCalculatorPromotion,
   expireCalculatorPromotion,
+  getMemoryChangeRequest,
+  applyMemoryChangeRequest,
+  expireMemoryChangeRequest,
   tendJob,
 } = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
   retry: { initialInterval: "2 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
 });
 
-const { titleSession } = proxyActivities<typeof activities>({
+const { titleSession, extractTurnMemory } = proxyActivities<typeof activities>({
   scheduleToCloseTimeout: "60 seconds",
   startToCloseTimeout: "30 seconds",
   retry: { maximumAttempts: 1 },
@@ -138,11 +146,28 @@ export type SessionTitleWorkflowInput = {
   modelId?: string;
 };
 
+export type MemoryExtractWorkflowInput = {
+  rootTaskId: string;
+  userText: string;
+  steerId?: string;
+  sourceMessageId?: string;
+  steers?: { steerId?: string; messageId?: string; text: string }[];
+  extractKey?: string;
+  modelId?: string;
+};
+
 /** Best-effort solo LLM call to name a newly created personal session from its opening prompt. */
 export async function sessionTitle(
   input: SessionTitleWorkflowInput,
 ): Promise<SessionTitleOutcome> {
   return titleSession(input);
+}
+
+/** Best-effort solo LLM call to extract same-session corrections and recurring preferences. */
+export async function extractMemory(
+  input: MemoryExtractWorkflowInput,
+): Promise<MemoryExtractOutcome> {
+  return extractTurnMemory(input);
 }
 
 /** The longest the workflow sleeps without checking in, even when Pi reports no deadline. */
@@ -616,4 +641,42 @@ export async function calculatorPromotionApproval(
     expire: expireCalculatorPromotion,
     reverifyCancel: true,
   })) as CalculatorPromotionState;
+}
+
+// ---------------------------------------------------------------- memory change approval workflow
+
+export type MemoryChangeApprovalInput = {
+  requestId: string;
+  /** Optional overrides (primarily for tests) in milliseconds. */
+  reminderMs?: number;
+  ttlMs?: number;
+};
+
+export type MemoryChangeApprovalState = {
+  requestId: string;
+  phase: "pending" | "applied" | "declined" | "expired" | "cancelled";
+  currentStage: number;
+  remindersSent: number;
+};
+
+export const memoryChangeDecisionSignal = defineSignal<[{ decidedBy?: string }]>(
+  "memoryChangeDecision",
+);
+export const cancelMemoryChangeSignal = defineSignal("cancelMemoryChange");
+export const memoryChangeState = defineQuery<MemoryChangeApprovalState>("memoryChangeState");
+
+export async function memoryChangeApproval(
+  input: MemoryChangeApprovalInput,
+): Promise<MemoryChangeApprovalState> {
+  return (await runStagedApproval({
+    ...input,
+    decisionSignal: memoryChangeDecisionSignal,
+    cancelSignal: cancelMemoryChangeSignal,
+    stateQuery: memoryChangeState,
+    fetch: getMemoryChangeRequest,
+    notify: notifyMemoryChangeStage,
+    apply: applyMemoryChangeRequest,
+    expire: expireMemoryChangeRequest,
+    reverifyCancel: true,
+  })) as MemoryChangeApprovalState;
 }
