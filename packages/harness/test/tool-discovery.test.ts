@@ -71,7 +71,7 @@ const REQUESTS: [string, string[]][] = [
   ["post an answer to another room", ["conclave__post_to_room"]],
   ["copy a calculator to another room", ["conclave__copy_to_room"]],
   ["save this as a skill", ["conclave__save_draft"]],
-  ["scheduled workflow", ["conclave__save_draft"]],
+  ["scheduled workflow", ["conclave__save_draft", "workflows__list", "workflows__update_draft", "workflows__instantiate"]],
   ["vendor invoices", ["netsuite__list_rec"]],
   ["accounts payable", ["netsuite__list_rec"]],
   // Not used while the descriptions were written.
@@ -155,7 +155,9 @@ describe("a search", () => {
   });
 
   it("loads several domains by their names, some of each", () => {
-    expect(find("netsuite and monitors").load.sort()).toEqual(["monitors__create", "monitors__list", "monitors__pause", "netsuite__get_rec", "netsuite__list_rec", "netsuite__post_txn"]);
+    const loaded = find("netsuite and monitors").load;
+    expect(loaded).toEqual(expect.arrayContaining(["monitors__create", "monitors__list", "monitors__pause", "netsuite__get_rec", "netsuite__list_rec", "netsuite__post_txn"]));
+    expect(loaded.length).toBeLessThanOrEqual(12);
     const many = ["a1", "b1"].flatMap((d) => Array.from({ length: 20 }, (_, i) => ({ name: `${d}__t${i}`, description: "x", parameters: {} })));
     const { load } = findTools("a1, b1", many, [], domainOf, () => undefined);
     expect([load.length, load.filter((n) => n.startsWith("a1")).length]).toEqual([12, 6]);

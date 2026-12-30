@@ -296,8 +296,11 @@ describe("the generic subagent", () => {
     };
     expect((await offered()).tools).toContain("memory__read");
     expect(await offered(["store1.search"])).toEqual({ tools: ["store1__search"], scope: ["store1.search"] });
-    for (const name of ["memory.read", "memory__read", "memory.*", "memory"]) {
+    for (const name of ["memory.read", "memory__read"]) {
       expect((await offered(["store1.search", name])).tools, name).toEqual(["memory__read", "store1__search"]);
+    }
+    for (const name of ["memory.*", "memory"]) {
+      expect((await offered(["store1.search", name])).tools, name).toEqual(["memory__list", "memory__read", "store1__search"]);
     }
   });
 

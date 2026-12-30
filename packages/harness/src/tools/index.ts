@@ -77,6 +77,23 @@ const ALLOWED_REMOTE_NAMESPACES = new Set([
   "workflow_state",
   "digest",
   "events",
+  "artifacts",
+  "history",
+  "question_sets",
+  "calculators",
+  "workflows",
+  "skills",
+  "playbooks",
+  "memory",
+  "diffs",
+  "comments",
+  "reviews",
+  "verification",
+  "signoff",
+  "file_sources",
+  "notifications",
+  "admin",
+  "compliance",
 ]);
 
 /** Built-in canonical manifest loaded from `manifest.json` (byte-identical to core's `agent_tools_manifest.json`). */

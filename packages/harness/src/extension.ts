@@ -44,7 +44,7 @@ import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agen
 import { summarizeHistory } from "./compaction.ts";
 import { recordScrubbedException } from "./observability.ts";
 import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
-import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
+import { BrokerUnavailable, CoreHttpError, MintDenied, withToolApprovalContext } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
   ConclaveSubagents,
@@ -172,18 +172,52 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "room_files.read",
   "grids.list",
   "grids.read",
+  "question_sets.list",
   "conclave.find_work",
   "conclave.needs_me",
+  "conclave.morning_brief",
+  "conclave.list_rooms",
+  "conclave.list_people",
+  "conclave.read_item",
+  "conclave.check_invite",
   "diagrams.list",
   "diagrams.read",
   "pages.read",
   "scenarios.list",
   "scenarios.read",
   "scenarios.run",
+  "scenarios.templates",
+  "artifacts.list",
   "artifacts.read",
+  "history.read",
   "skills.load",
+  "monitors.list",
+  "monitors.read",
+  "monitors.list_all",
+  "workflows.list",
+  "workflows.runs",
+  "playbooks.list",
+  "playbooks.diff",
   "memory.read",
   "memory.search",
+  "memory.list",
+  "diffs.compare_files",
+  "diffs.compare_artifacts",
+  "comments.list",
+  "verification.status",
+  "verification.check_workbook",
+  "signoff.status",
+  "file_sources.list",
+  "file_sources.browse",
+  "digest.list",
+  "admin.simulate_approval",
+  "admin.spend_summary",
+  "admin.runs_list",
+  "admin.model_quality",
+  "admin.features_status",
+  "admin.connectors_status",
+  "compliance.audit_search",
+  "compliance.lineage",
   "crm.search",
   "crm.get",
   "sandbox.read_file",
@@ -194,8 +228,6 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "sandbox.office_inspect",
   "sandbox.office_preview_slides",
   "sandbox.office_export_html",
-  "memory.search",
-  "memory.read",
 ]);
 
 /** Side-effecting or mutating tools that may NEVER be promoted to replay-safe via dynamic config. */
@@ -205,6 +237,41 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "conclave.create_grid",
   "conclave.post_to_room",
   "conclave.save_draft",
+  "conclave.create_room",
+  "conclave.invite_member",
+  "conclave.fork_room",
+  "conclave.update_room",
+  "conclave.promote_item",
+  "grids.add_columns",
+  "grids.add_files",
+  "grids.rerun",
+  "grids.stop",
+  "question_sets.save",
+  "monitors.update",
+  "monitors.resume",
+  "monitors.check_now",
+  "monitors.follow",
+  "monitors.delete",
+  "calculators.save_personal",
+  "calculators.propose_promotion",
+  "workflows.update_draft",
+  "workflows.instantiate",
+  "workflows.run",
+  "skills.update_draft",
+  "memory.pin",
+  "memory.unpin",
+  "comments.add",
+  "comments.resolve",
+  "reviews.apply_comments",
+  "file_sources.import",
+  "digest.mark",
+  "notifications.manage",
+  "actions.email_send",
+  "actions.teams_send",
+  "crm.create_note",
+  "docs.publish",
+  "admin.propose_feature_request",
+  "compliance.propose_request",
   "sandbox.acquire",
   "sandbox.load_data",
   "sandbox.seed_from_parent",
@@ -235,11 +302,23 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
 const COLLECT_TOOL = piToolName("sandbox", "copy_from_subagent");
 /** A subagent's sandbox ends with its lead's task, so it can't reset or release one, and it has no subagents to copy
  * from. Core and the sandbox refuse these too. */
-const CHILD_DENIED_TOOLS = new Set([
+export const CHILD_DENIED_TOOLS = new Set([
   piToolName("sandbox", "reset"), piToolName("sandbox", "release"), piToolName("conclave", "start_session"),
   piToolName("conclave", "copy_to_room"), piToolName("conclave", "create_grid"), piToolName("conclave", "post_to_room"),
-  piToolName("conclave", "save_draft"), piToolName("memory", "remember"), piToolName("memory", "update"),
-  piToolName("memory", "request_removal"), COLLECT_TOOL,
+  piToolName("conclave", "save_draft"), piToolName("conclave", "create_room"), piToolName("conclave", "invite_member"),
+  piToolName("conclave", "fork_room"), piToolName("conclave", "update_room"), piToolName("conclave", "promote_item"),
+  piToolName("grids", "add_columns"), piToolName("grids", "add_files"), piToolName("grids", "rerun"), piToolName("grids", "stop"),
+  piToolName("monitors", "update"), piToolName("monitors", "resume"), piToolName("monitors", "check_now"),
+  piToolName("monitors", "follow"), piToolName("monitors", "delete"),
+  piToolName("calculators", "propose_promotion"), piToolName("workflows", "run"),
+  piToolName("memory", "remember"), piToolName("memory", "update"), piToolName("memory", "request_removal"),
+  piToolName("memory", "pin"), piToolName("memory", "unpin"),
+  piToolName("comments", "add"), piToolName("comments", "resolve"), piToolName("reviews", "apply_comments"),
+  piToolName("file_sources", "import"), piToolName("digest", "mark"), piToolName("notifications", "manage"),
+  piToolName("actions", "email_send"), piToolName("actions", "teams_send"),
+  piToolName("crm", "create_note"), piToolName("docs", "publish"),
+  piToolName("admin", "propose_feature_request"), piToolName("compliance", "propose_request"),
+  COLLECT_TOOL,
 ]);
 
 const SEED_TOOL = piToolName("sandbox", "seed_from_parent");
@@ -263,9 +342,7 @@ export function forRun(tools: readonly ToolRegistration[], kind: "root" | "child
 const SERVER_GATED_TOOLS = new Set([
   "sandbox.export",
   "sandbox.snapshot",
-  "sandbox.office_inspect",
   "sandbox.office_preview_slides",
-  "sandbox.office_export_html",
   "sandbox.office_create",
   "sandbox.office_mutate",
   "sandbox.render_deliverable",
@@ -331,19 +408,19 @@ export const EAGER_LEAD_TOOLS = new Set([
 /** What the built-in domains are for. The keywords are other words for it that people and models search by. */
 export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   store1: {
-    description: "Firm data warehouse: positions, exposures, deals, limits, aggregates, and historical queries",
+    description: "Firm data warehouse: positions, exposures, deals, limits, and queries",
     keywords: "portfolio holdings loans concentration utilization ratings issuers borrowers sectors database SQL structured data figures",
   },
   docs: {
-    description: "Research documents, memos, and library exports",
-    keywords: "internal reports credit agreements covenants policies papers knowledge base full text",
+    description: "Research documents, memos, exports, and library publishing",
+    keywords: "internal reports credit agreements covenants policies papers knowledge base full text publish",
   },
   crm: {
     description: "Client notes and relationship records",
-    keywords: "customer investor contact meeting call history conversation",
+    keywords: "customer investor contact meeting call history conversation save note",
   },
   sandbox: {
-    description: "Office document creation/editing (.docx/.xlsx/.pptx), file loading, exports, and shell commands",
+    description: "Office document editing (.docx/.xlsx/.pptx), file loading, exports, and shell",
     keywords: "word excel powerpoint workbook spreadsheet deck slides pdf code script terminal bash",
   },
   artifacts: {
@@ -351,39 +428,101 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     not: "For diagrams and whiteboards, use diagrams. For a web page with its own link, use pages.",
     keywords: "graph plot visualization dashboard page",
   },
+  history: {
+    description: "Earlier conversation messages in this room or thread",
+    keywords: "earlier chat transcript scroll back previous messages",
+  },
   diagrams: {
-    description:
-      "Interactive real-time collaborative Excalidraw whiteboards and diagrams (architecture, flowcharts, credit/deal maps, entity/org charts) that humans and agents co-edit live — prefer this over Mermaid",
-    keywords: "draw sketch process map structure chart",
+    description: "Collaborative Excalidraw whiteboards and diagrams — prefer over Mermaid",
+    keywords: "draw sketch process map structure chart flowchart architecture org",
   },
   pages: {
     description: "Interactive web pages, mini apps and dashboards published at a link of their own, which the person can open full screen and share",
     keywords: "website site web app link url publish host html interactive tool",
   },
   scenarios: {
-    description:
-      "Discoverable house-methodology calculators (scenarios__list, scenarios__run), interactive financial models, and live-formula Excel exports",
-    keywords: "calculator DCF LBO IRR valuation sensitivity stress what-if amortization returns",
+    description: "House-methodology calculators, starter templates, financial models, and Excel exports",
+    keywords: "calculator DCF LBO IRR valuation sensitivity stress what-if amortization returns templates excel",
+  },
+  calculators: {
+    description: "Personal calculator library and shared library promotions",
+    keywords: "save calculator library promote share methodology",
   },
   monitors: {
     description: "Automated figure monitors and breach watchlists",
-    keywords: "alert notify reminder track threshold covenant recurring watch",
+    keywords: "alert notify reminder track threshold recurring watch watchlist",
   },
   grids: {
     description: "Data room review grids across uploaded files",
-    keywords: "questionnaire extraction diligence answers table compare files",
+    keywords: "questionnaire extraction diligence answers table compare files excel",
+  },
+  question_sets: {
+    description: "Reusable review-grid question sets",
+    keywords: "diligence checklist template questions reusable grid",
+  },
+  workflows: {
+    description: "Autonomous workflows, run history, draft edits, templates, and manual runs",
+    keywords: "automation recurring agent workflow template runs",
+  },
+  skills: {
+    description: "Load skills and edit personal draft skills",
+    keywords: "slash command skill draft instructions",
+  },
+  playbooks: {
+    description: "Scheduled playbooks and run diffs",
+    keywords: "scheduled report diff comparison recurring briefing",
+  },
+  memory: {
+    description: "Session, personal, and pinned room memories",
+    keywords: "pin unpin remember note context preference standing instruction",
+  },
+  diffs: {
+    description: "Compare files and artifact versions",
+    keywords: "redline compare delta changes versions diff",
+  },
+  comments: {
+    description: "Anchored co-review comments on room documents",
+    keywords: "review annotation comment feedback resolve mention",
+  },
+  reviews: {
+    description: "Apply open co-review comments to documents",
+    keywords: "apply comments tracked changes redline revise document review",
+  },
+  verification: {
+    description: "Claim verification and Excel workbook formula audits",
+    keywords: "verify check claims citations workbook formula errors audit",
+  },
+  signoff: {
+    description: "Desk sign-off and approval readiness",
+    keywords: "desk sign-off approval status signoff ready release",
+  },
+  file_sources: {
+    description: "Browse and import from SharePoint, OneDrive, and network folders",
+    keywords: "sharepoint onedrive network folder external drive import browse files",
+  },
+  notifications: {
+    description: "Notification read state, room muting, and brief settings",
+    keywords: "inbox mute quiet hours brief preferences unread clear notifications",
   },
   conclave: {
-    description: "The person's own work in Conclave: search across their rooms and earlier sessions, their inbox, starting a new session, setting up a review grid, copying or posting to another room, and saving a skill or a scheduled workflow as a draft",
-    keywords: "start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work review grid table questions across files copy calculator diagram post share hand off answer to another room save as skill workflow draft slash command template automate schedule every morning weekly routine recurring",
+    description: "Manage rooms, people, cross-room search/read, morning brief, sessions, grids, and drafts",
+    keywords: "rooms people directory morning brief invite create room fork rename archive promote pre-join start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work review grid table copy calculator diagram post share save as skill workflow draft slash command template automate schedule every morning weekly routine recurring",
   },
   actions: {
-    description: "Outbound actions such as sending email (requires approval)",
-    keywords: "message notify share mail colleague team",
+    description: "Outbound email (with attachments) and Teams messages",
+    keywords: "email teams message notify share mail attach colleague channel",
   },
-  workflow_state: { description: "Persistent cross-run JSON state for autonomous workflow agents", keywords: "remember cursor memory between runs" },
-  digest: { description: "Daily Digest news feed publishing and user feedback signals", keywords: "article news post" },
-  events: { description: "Emit canonical events onto the Conclave Event Bus to chain downstream workflows", keywords: "trigger signal" },
+  admin: {
+    description: "Platform admin tools (spend, runs, model quality, flags, connectors, policy simulation)",
+    keywords: "admin spend budget tokens runs model quality feature flags connectors simulate policy approval",
+  },
+  compliance: {
+    description: "Compliance audit search, lineage tracing, and exception/release proposals",
+    keywords: "compliance audit worm lineage wall crossing release declassification barrier",
+  },
+  workflow_state: { description: "Persistent cross-run workflow JSON state", keywords: "remember cursor memory between runs" },
+  digest: { description: "Daily Digest feed reading, feedback, and publishing", keywords: "article news feed digest save dismiss" },
+  events: { description: "Emit canonical events onto the Event Bus", keywords: "trigger signal" },
 };
 
 type Deps = {
@@ -610,12 +749,15 @@ function stepLabel(full: string): string {
     "docs.search": "Search research documents",
     "docs.read": "Read research document",
     "docs.export": "Export documents for sandbox",
+    "docs.publish": "Publish document to library (approval required)",
     "room_files.search": "Search uploaded room files",
     "room_files.read": "Read uploaded room file",
     "skills.load": "Load Conclave skill",
     "crm.search": "Search client notes",
     "crm.get": "Read client note",
+    "crm.create_note": "Save CRM client note (approval required)",
     "actions.email_send": "Send email (approval required)",
+    "actions.teams_send": "Send Teams message (approval required)",
     "sandbox.acquire": "Claim sandbox from warm pool",
     "sandbox.load_data": "Load data into sandbox",
     "sandbox.seed_from_parent": "Copy files from the lead's sandbox",
@@ -1008,7 +1150,13 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           }
           let token: string;
           try {
-            token = await deps.core.mint(task.taskId, full, approvedId);
+            token = await deps.core.mint(
+              task.taskId,
+              full,
+              approvedId,
+              approvedId && !full.startsWith("actions.") ? String(api.taskId) : undefined,
+              approvedId ? (args as Record<string, unknown>) : undefined,
+            );
           } catch (err) {
             if (err instanceof BrokerUnavailable) {
               await recordStep("failed", { error: "Could not be reached" });
@@ -1035,12 +1183,16 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             };
           }
           const isBuiltin = BUILTIN_MCP_SERVERS.has(t.server);
+          const mcpArgs =
+            full === "crm.create_note" || full === "docs.publish"
+              ? { ...(args as Record<string, unknown>), call_id: String(api.taskId) }
+              : (args as Record<string, unknown>);
           let result: Awaited<ReturnType<typeof deps.bridge.call>>;
           try {
             result = await deps.bridge.call(
               t.server,
               t.name,
-              args as Record<string, unknown>,
+              mcpArgs,
               token,
               undefined,
               deps.dynamicServers?.get(t.server),
@@ -1990,7 +2142,7 @@ async function checkCoreToolGate(
   ) => Promise<unknown> | void,
   startedAt: string,
 ): Promise<
-  | { proceed: true }
+  | { proceed: true; approvalId?: string }
   | {
       proceed: false;
       result:
@@ -2087,7 +2239,7 @@ async function checkCoreToolGate(
       },
     };
   }
-  return { proceed: true };
+  return { proceed: true, approvalId: gate.approval_id ?? api.checkpoint?.approvalId };
 }
 
 async function handleCore409(
@@ -2140,6 +2292,11 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
       }),
       replay: "safe",
       label: () => "Search uploaded room files",
+      gateArgs: (args) => ({
+        query: typeof args.query === "string" ? args.query : "",
+        ...(typeof args.artifact_id === "string" ? { artifact_id: args.artifact_id } : {}),
+        k: typeof args.k === "number" ? args.k : 8,
+      }),
       run: async ({ core, task }, args) => {
         const res = await core.searchRoomFiles(task.taskId, {
           query: typeof args.query === "string" ? args.query : "",
@@ -2225,9 +2382,24 @@ function memoryTools(deps: Deps): Array<{ full: string; tool: ToolRegistration }
         argsPreview: clipLog(`memory=${memoryId}`, 120),
         startedAt: stepStart(api),
       };
+      const recordStep = makeStepRecorder(deps, task, step);
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "memory.read",
+        { memory_id: memoryId },
+        api,
+        context,
+        recordStep,
+        step.startedAt,
+      );
+      if (!gated.proceed) return gated.result;
       await reportStep(deps, task, step, "running").saved;
       try {
-        const res = await deps.core.readTaskMemory(task.taskId, memoryId);
+        const res = await withToolApprovalContext(
+          { approvalId: gated.approvalId, callId: String(api.taskId) },
+          () => deps.core.readTaskMemory(task.taskId, memoryId),
+        );
         await reportStep(deps, task, step, "done").saved;
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
@@ -2262,14 +2434,30 @@ function memoryTools(deps: Deps): Array<{ full: string; tool: ToolRegistration }
         argsPreview: clipLog(q || "(all)", 140),
         startedAt: stepStart(api),
       };
+      const searchPayload = {
+        query: q,
+        ...(a.scope ? { scope: a.scope } : {}),
+        ...(a.kind ? { kind: a.kind } : {}),
+        ...(typeof a.limit === "number" ? { limit: a.limit } : {}),
+      };
+      const recordStep = makeStepRecorder(deps, task, step);
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "memory.search",
+        searchPayload,
+        api,
+        context,
+        recordStep,
+        step.startedAt,
+      );
+      if (!gated.proceed) return gated.result;
       await reportStep(deps, task, step, "running").saved;
       try {
-        const res = await deps.core.searchTaskMemories(task.taskId, {
-          query: q,
-          ...(a.scope ? { scope: a.scope } : {}),
-          ...(a.kind ? { kind: a.kind } : {}),
-          ...(typeof a.limit === "number" ? { limit: a.limit } : {}),
-        });
+        const res = await withToolApprovalContext(
+          { approvalId: gated.approvalId, callId: String(api.taskId) },
+          () => deps.core.searchTaskMemories(task.taskId, searchPayload),
+        );
         await reportStep(deps, task, step, "done", { detail: `${res.memories.length} matches` }).saved;
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
@@ -2758,9 +2946,13 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         },
         async (span) => {
           try {
-            const res = await spec.run(
-              { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
-              args,
+            const res = await withToolApprovalContext(
+              { approvalId: gated.approvalId, callId: String(api.taskId) },
+              () =>
+                spec.run(
+                  { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
+                  args,
+                ),
             );
             span.setAttribute("conclave.status", "ok");
             if (res.labelIds?.length) span.setAttribute("conclave.labels", res.labelIds.length);
@@ -2876,7 +3068,8 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
       }
     }
     // Without a tool of its own a lead has nothing to hand on.
-    if (def.delegates.includes(SUBAGENT) && (!scope || scope.length)) out.push(delegate);
+    const delegateDisabled = disabledTools.length > 0 && patternMatchesAny(disabledTools, "delegate");
+    if (def.delegates.includes(SUBAGENT) && (!scope || scope.length) && !delegateDisabled) out.push(delegate);
     return out;
   };
   for (const [full, tool] of byName) fullNames.set(tool.name, full);

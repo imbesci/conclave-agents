@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "vitest";
 
 import { CoreClient, CoreHttpError } from "../src/core.ts";
-import { conclaveExtension } from "../src/extension.ts";
+import { CHILD_DENIED_TOOLS, conclaveExtension, piToolName } from "../src/extension.ts";
 import {
   CORE_TOOL_MANIFEST,
   buildFeatureTools,
@@ -51,7 +51,7 @@ describe("agent-tools manifest and feature tool safety", () => {
       // First call fails -> falls back to built-in tools and does NOT pin failure in cache.
       const fallback = await loadFeatureTools(core);
       assert.equal(requests, 1);
-      assert.equal(fallback.length, 30);
+      assert.equal(fallback.length, 97);
 
       // Core recovers -> next call hits HTTP endpoint and uses remote manifest.
       mode = "ok";
@@ -71,7 +71,7 @@ describe("agent-tools manifest and feature tool safety", () => {
   });
 
   it("ensures every array schema has `items` and preserves rich descriptions + parity with core manifest", () => {
-    assert.equal(CORE_TOOL_MANIFEST.length, 30);
+    assert.equal(CORE_TOOL_MANIFEST.length, 97);
     const missingItems: string[] = [];
     const walk = (node: unknown, loc: string) => {
       if (!node || typeof node !== "object") return;
@@ -96,7 +96,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "b38b4ccdd72fbd80675ea9dfec6a59656777a964f05731691832f6f44c0025f7");
+    assert.equal(sha256, "a281be126e3351b012cdb96e86eb6b120918571298ac8a56ee9252ff96fef4f5");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
@@ -105,6 +105,22 @@ describe("agent-tools manifest and feature tool safety", () => {
     );
     if (existsSync(coreManifest)) {
       assert.equal(manifestText, readFileSync(coreManifest, "utf8"));
+    }
+
+    // L3: Parity check between harness CHILD_DENIED_TOOLS and core conclave-contracts CHILD_DENIED_TOOLS.
+    const coreModels = path.resolve(
+      import.meta.dirname,
+      "../../../../conclave-core/packages/conclave-contracts/src/conclave_contracts/models.py",
+    );
+    if (existsSync(coreModels)) {
+      const src = readFileSync(coreModels, "utf8");
+      const m = src.match(/CHILD_DENIED_TOOLS\s*=\s*frozenset\(\{([\s\S]*?)\}\)/);
+      assert.ok(m, "CHILD_DENIED_TOOLS not found in conclave-contracts/models.py");
+      const coreDenied = [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => {
+        const [srv, leaf] = x[1]!.split(".");
+        return piToolName(srv!, leaf!);
+      });
+      assert.deepEqual([...CHILD_DENIED_TOOLS].sort(), coreDenied.sort());
     }
   });
 
@@ -221,10 +237,10 @@ describe("agent-tools manifest and feature tool safety", () => {
       },
     } as unknown as CoreClient;
     const first = await loadFeatureTools(syncThrowCore);
-    assert.equal(first.length, 30);
+    assert.equal(first.length, 97);
     const second = await loadFeatureTools(syncThrowCore);
     assert.equal(calls, 2);
-    assert.equal(second.length, 30);
+    assert.equal(second.length, 97);
     clearFeatureToolCache();
   });
 });
