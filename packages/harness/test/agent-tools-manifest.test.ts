@@ -243,4 +243,22 @@ describe("agent-tools manifest and feature tool safety", () => {
     assert.equal(second.length, 97);
     clearFeatureToolCache();
   });
+
+  it("aligns feature tool gateArgs with final HTTP request parameters (Pass 3 #8)", () => {
+    const byName = new Map(buildFeatureTools(CORE_TOOL_MANIFEST).map((t) => [t.name, t]));
+    assert.deepEqual(byName.get("diagrams.list")!.gateArgs!({ query: "flow" }), { q: "flow" });
+    assert.deepEqual(byName.get("artifacts.list")!.gateArgs!({}), { limit: 50 });
+    assert.deepEqual(byName.get("workflows.runs")!.gateArgs!({ workflow_id: "wf_1" }), {
+      workflow_id: "wf_1",
+      limit: 20,
+    });
+    assert.deepEqual(byName.get("admin.model_quality")!.gateArgs!({}), { days: 30 });
+    const monGate = byName.get("monitors.create")!.gateArgs!({
+      name: "Watch",
+      subjects: ["Acme"],
+      conditions: [{ type: "new_document" }],
+    });
+    assert.deepEqual(monGate.schedule, { every: "weekday" });
+    assert.deepEqual(monGate.on_changes, ["files", "documents", "data"]);
+  });
 });
