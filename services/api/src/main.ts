@@ -7,6 +7,7 @@
  *   POST /v1/runs/{taskId}/steer             steer a running or sleeping task
  *   POST /v1/approvals/{approvalId}/decided  route a decision (already recorded in core) to the waiting call
  *   POST /v1/questions/{questionId}/answered wake the run that asked, once core has the answer
+ *   POST /v1/widgets/refresh                 read the data behind one person's widgets again, or preview one; no model
  *
  * The decision's status is read from core, never taken from the caller, so this endpoint can only wake a call, not
  * approve one.
@@ -32,6 +33,7 @@ import {
   isEnabledModel,
   isTaskSteerable,
   isValidThinkingLevel,
+  McpBridge,
   MAX_TITLE_PROMPT_CHARS,
   type ParkStore,
   PgState,
@@ -64,6 +66,7 @@ import { runLostSweep } from "./lost-sweep.ts";
 import { runScheduleSync } from "./schedule-sync.ts";
 import { runStopSweep } from "./stop-sweep.ts";
 import { runSupervisor } from "./supervisor.ts";
+import { refreshWidgets } from "./widgets.ts";
 
 type Deps = {
   core: CoreClient;
@@ -71,6 +74,7 @@ type Deps = {
   parks: ParkStore;
   steps?: StepStore;
   steers?: SteerStore;
+  bridge?: Pick<McpBridge, "call">;
   checkCaller: (h: string | undefined) => Promise<boolean>;
 };
 
@@ -350,6 +354,7 @@ function apiRouteTemplate(method: string, pathname: string): string {
   if (pathname === "/v1/models" || pathname === "/v1/modes") return pathname;
   if (pathname === "/v1/runs" && method === "POST") return "/v1/runs";
   if (pathname === "/v1/runs/activity" && method === "POST") return "/v1/runs/activity";
+  if (pathname === "/v1/widgets/refresh" && method === "POST") return pathname;
   if (pathname === "/v1/schedules" && method === "GET") return "/v1/schedules";
   if (pathname === "/v1/schedules/sync" && method === "POST") return "/v1/schedules/sync";
   const parts = pathname.split("/").filter(Boolean);
@@ -396,6 +401,13 @@ export function createApi(deps: Deps) {
       }
       if (req.method === "GET" && url.pathname === "/v1/modes") {
         return send(res, 200, Object.entries(MODES).map(([id, m]) => ({ id, ...m })));
+      }
+      if (req.method === "POST" && url.pathname === "/v1/widgets/refresh") {
+        const b = await json(req).catch(() => undefined);
+        if (typeof b?.viewer !== "string" || !b.viewer) return send(res, 400, { detail: "viewer is required" });
+        if (!deps.bridge) return send(res, 503, { detail: "no data source is connected" });
+        const { viewer, widget_ids, force, preview } = b;
+        return send(res, 200, await refreshWidgets({ core: deps.core, bridge: deps.bridge }, { viewer, widget_ids, force, preview }));
       }
       if (req.method === "POST" && url.pathname === "/v1/runs") {
         let b: any;
@@ -744,7 +756,7 @@ export function createApi(deps: Deps) {
     } catch (err) {
       if (
         err instanceof CoreHttpError &&
-        [400, 403, 404, 409, 429].includes(err.status)
+        [400, 403, 404, 409, 422, 429].includes(err.status)
       ) {
         return send(res, err.status, { detail: err.detail });
       }
@@ -815,6 +827,7 @@ if (import.meta.main) {
     parks: state_,
     steps: state_,
     steers: state_,
+    bridge: new McpBridge(),
     checkCaller: callerCheck(),
   });
   const port = Number(process.env.PORT ?? 8401);

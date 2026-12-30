@@ -70,6 +70,7 @@ const TOOL_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 const ALLOWED_REMOTE_NAMESPACES = new Set([
   "scenarios",
   "diagrams",
+  "pages",
   "grids",
   "conclave",
   "monitors",

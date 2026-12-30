@@ -111,6 +111,11 @@ to it that each has its workflow, so one that failed to start, or was lost, is s
 reminds, applies, expires and reverts; every other job has a `superviseJob` workflow, which asks core for the next step
 (`/tend`) and waits as long as core says. Core decides everything; the workflows only keep time and try again.
 
+**Widgets are read without a model.** `POST /v1/widgets/refresh {viewer}` reads the data behind one person's board again
+(`widgets.ts`). Core says which widgets are due and opens a short task in that person's own workspace that may use
+`store1.query` and nothing else; each read takes a token from the broker like any tool call, four at a time, and core stores
+the answers. A preview is read the same way and stored nowhere.
+
 **Schedules and answers don't get lost.** A scheduled playbook that finds its room full waits up to three hours for a
 place. A finished answer is delivered to core for up to a day, however often core refuses.
 

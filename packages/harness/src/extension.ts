@@ -182,6 +182,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "conclave.check_invite",
   "diagrams.list",
   "diagrams.read",
+  "pages.read",
   "scenarios.list",
   "scenarios.read",
   "scenarios.run",
@@ -291,6 +292,7 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "scenarios.update",
   "diagrams.create",
   "diagrams.update",
+  "pages.publish",
   "events.emit",
   "memory.remember",
   "memory.update",
@@ -423,7 +425,7 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   },
   artifacts: {
     description: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos",
-    not: "For diagrams and whiteboards, use diagrams.",
+    not: "For diagrams and whiteboards, use diagrams. For a web page with its own link, use pages.",
     keywords: "graph plot visualization dashboard page",
   },
   history: {
@@ -433,6 +435,10 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   diagrams: {
     description: "Collaborative Excalidraw whiteboards and diagrams — prefer over Mermaid",
     keywords: "draw sketch process map structure chart flowchart architecture org",
+  },
+  pages: {
+    description: "Interactive web pages, mini apps and dashboards published at a link of their own, which the person can open full screen and share",
+    keywords: "website site web app link url publish host html interactive tool",
   },
   scenarios: {
     description: "House-methodology calculators, starter templates, financial models, and Excel exports",
@@ -2278,7 +2284,7 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
     {
       name: "room_files.search",
       description:
-        "Search PDFs, Excel workbooks, CSVs, and notes uploaded directly to this room (current epoch only). Records live Click-to-Verify citations.",
+        "Search PDFs, Excel workbooks, CSVs, and notes uploaded directly to this room (current epoch only). Cite the ids of the sections you rely on.",
       parameters: obj({
         query: opt(str({ description: "Search terms (empty lists recent uploaded passages)" })),
         artifact_id: opt(str({ description: "Optional artifact_id to restrict search to one uploaded file" })),
@@ -2303,7 +2309,7 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
     {
       name: "room_files.read",
       description:
-        "Read up to 40 sections of an uploaded room file by artifact_id, optionally jumping to a page or page range (page..to_page), a named Excel sheet, or continuing from from_section. Records live Click-to-Verify citations.",
+        "Read up to 40 sections of an uploaded room file by artifact_id, optionally jumping to a page or page range (page..to_page), a named Excel sheet, or continuing from from_section. Cite the ids of the sections you rely on.",
       parameters: obj({
         artifact_id: str({ description: "The artifact_id of the uploaded room file" }),
         page: opt(int({ description: "Optional 1-indexed starting PDF page, slide, or sheet number (e.g. 900)" })),
@@ -3263,7 +3269,9 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         if (!deps.isBackground && !deps.resultSchema && task.role === "lead") {
           const guideLines = [
             "<workspace_guidelines>",
-            "- Cite exact source ids inline in backticks beside figures, dates, quotes, and table rows on the first pass (e.g. `art_abc123#2`, `doc-123`, `rec-42`, `cell-...`).",
+            "- Cite exact source ids inline in backticks as you write, right after the statement, figure, quote or table row they support (e.g. `art_abc123#2`, `doc-123`, `rec-42`, `cell-...`). The reader sees a small number there that opens the source at that very passage, so cite the passage that says it, not just the document.",
+            "- Write every id in full and in its own backticks, exactly as a tool returned it: `art_abc123#2` `art_abc123#5`, never `#5`, `#2,#5` or a range. Leave a statement without an id rather than guess one.",
+            "- Ids are only for citing. Don't mention them in the text, call the files you made by their names, and don't add a list of sources or notes on what was verified: the app shows the sources under your answer.",
           ];
           if (enabledNames.has("delegate")) {
             guideLines.push(

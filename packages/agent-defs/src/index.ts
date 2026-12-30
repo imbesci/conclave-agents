@@ -40,6 +40,7 @@ export const AGENTS = {
       "scenarios.templates", "scenarios.export_excel",
       "calculators.save_personal", "calculators.propose_promotion",
       "diagrams.list", "diagrams.create", "diagrams.read", "diagrams.update",
+      "pages.publish", "pages.read",
       "crm.search", "crm.get", "crm.create_note",
       "actions.email_send", "actions.teams_send",
       "monitors.create", "monitors.list", "monitors.pause", "monitors.read", "monitors.list_all",
@@ -88,7 +89,7 @@ export const AGENTS = {
   // Chats that ask for one of the next three get the lead in that mode (`chatRun`). Leads no longer start them.
   analyst: {
     role: "analyst",
-    version: 12,
+    version: 13,
     description: "Legacy sandbox specialist role kept for compatibility with existing tasks and playbooks.",
     tools: [
       "sandbox.*",
@@ -111,6 +112,8 @@ export const AGENTS = {
       "diagrams.create",
       "diagrams.read",
       "diagrams.update",
+      "pages.publish",
+      "pages.read",
     ],
     delegates: [],
     modelTier: "specialist",

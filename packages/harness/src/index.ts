@@ -4,6 +4,7 @@ export {
   CoreHttpError,
   BrokerUnavailable,
   MintDenied,
+  type WidgetReadResult,
   type CalculatorPromotionRecord,
   type ExtractedMemoryItem,
   type FeatureRequestRecord,

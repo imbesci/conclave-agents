@@ -482,6 +482,7 @@ const WRITING_PREVIEW_TOOLS = new Set([
   "artifacts.revise",
   "diagrams.create",
   "diagrams.update",
+  "pages.publish",
 ]);
 
 export type WritingProgress = {
