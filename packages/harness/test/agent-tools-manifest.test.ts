@@ -96,7 +96,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "88184607af331ce4be1da007d8dbed192972068bb4245315541eb9cc90adcae0");
+    assert.equal(sha256, "b38b4ccdd72fbd80675ea9dfec6a59656777a964f05731691832f6f44c0025f7");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
