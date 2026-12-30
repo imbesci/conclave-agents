@@ -44,7 +44,7 @@ import { agent, AGENTS, type AgentDefinition, toolMatches } from "@conclave/agen
 import { summarizeHistory } from "./compaction.ts";
 import { recordScrubbedException } from "./observability.ts";
 import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
-import { BrokerUnavailable, CoreHttpError, MintDenied } from "./core.ts";
+import { BrokerUnavailable, CoreHttpError, MintDenied, withToolApprovalContext } from "./core.ts";
 import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
 import {
   ConclaveSubagents,
@@ -172,7 +172,6 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "room_files.read",
   "grids.list",
   "grids.read",
-  "grids.export_excel",
   "question_sets.list",
   "conclave.find_work",
   "conclave.needs_me",
@@ -206,7 +205,6 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "diffs.compare_artifacts",
   "comments.list",
   "verification.status",
-  "verification.check_answer",
   "verification.check_workbook",
   "signoff.status",
   "file_sources.list",
@@ -303,7 +301,7 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
 const COLLECT_TOOL = piToolName("sandbox", "copy_from_subagent");
 /** A subagent's sandbox ends with its lead's task, so it can't reset or release one, and it has no subagents to copy
  * from. Core and the sandbox refuse these too. */
-const CHILD_DENIED_TOOLS = new Set([
+export const CHILD_DENIED_TOOLS = new Set([
   piToolName("sandbox", "reset"), piToolName("sandbox", "release"), piToolName("conclave", "start_session"),
   piToolName("conclave", "copy_to_room"), piToolName("conclave", "create_grid"), piToolName("conclave", "post_to_room"),
   piToolName("conclave", "save_draft"), piToolName("conclave", "create_room"), piToolName("conclave", "invite_member"),
@@ -343,14 +341,10 @@ export function forRun(tools: readonly ToolRegistration[], kind: "root" | "child
 const SERVER_GATED_TOOLS = new Set([
   "sandbox.export",
   "sandbox.snapshot",
-  "sandbox.office_inspect",
   "sandbox.office_preview_slides",
-  "sandbox.office_export_html",
   "sandbox.office_create",
   "sandbox.office_mutate",
   "sandbox.render_deliverable",
-  "crm.create_note",
-  "docs.publish",
 ]);
 
 export function isReplaySafe(
@@ -1178,12 +1172,16 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
             };
           }
           const isBuiltin = BUILTIN_MCP_SERVERS.has(t.server);
+          const mcpArgs =
+            full === "crm.create_note" || full === "docs.publish"
+              ? { ...(args as Record<string, unknown>), call_id: String(api.taskId) }
+              : (args as Record<string, unknown>);
           let result: Awaited<ReturnType<typeof deps.bridge.call>>;
           try {
             result = await deps.bridge.call(
               t.server,
               t.name,
-              args as Record<string, unknown>,
+              mcpArgs,
               token,
               undefined,
               deps.dynamicServers?.get(t.server),
@@ -2133,7 +2131,7 @@ async function checkCoreToolGate(
   ) => Promise<unknown> | void,
   startedAt: string,
 ): Promise<
-  | { proceed: true }
+  | { proceed: true; approvalId?: string }
   | {
       proceed: false;
       result:
@@ -2230,7 +2228,7 @@ async function checkCoreToolGate(
       },
     };
   }
-  return { proceed: true };
+  return { proceed: true, approvalId: gate.approval_id ?? api.checkpoint?.approvalId };
 }
 
 async function handleCore409(
@@ -2368,9 +2366,24 @@ function memoryTools(deps: Deps): Array<{ full: string; tool: ToolRegistration }
         argsPreview: clipLog(`memory=${memoryId}`, 120),
         startedAt: stepStart(api),
       };
+      const recordStep = makeStepRecorder(deps, task, step);
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "memory.read",
+        { memory_id: memoryId },
+        api,
+        context,
+        recordStep,
+        step.startedAt,
+      );
+      if (!gated.proceed) return gated.result;
       await reportStep(deps, task, step, "running").saved;
       try {
-        const res = await deps.core.readTaskMemory(task.taskId, memoryId);
+        const res = await withToolApprovalContext(
+          { approvalId: gated.approvalId, callId: String(api.taskId) },
+          () => deps.core.readTaskMemory(task.taskId, memoryId),
+        );
         await reportStep(deps, task, step, "done").saved;
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
@@ -2405,14 +2418,30 @@ function memoryTools(deps: Deps): Array<{ full: string; tool: ToolRegistration }
         argsPreview: clipLog(q || "(all)", 140),
         startedAt: stepStart(api),
       };
+      const searchPayload = {
+        query: q,
+        ...(a.scope ? { scope: a.scope } : {}),
+        ...(a.kind ? { kind: a.kind } : {}),
+        ...(typeof a.limit === "number" ? { limit: a.limit } : {}),
+      };
+      const recordStep = makeStepRecorder(deps, task, step);
+      const gated = await checkCoreToolGate(
+        deps,
+        task,
+        "memory.search",
+        searchPayload,
+        api,
+        context,
+        recordStep,
+        step.startedAt,
+      );
+      if (!gated.proceed) return gated.result;
       await reportStep(deps, task, step, "running").saved;
       try {
-        const res = await deps.core.searchTaskMemories(task.taskId, {
-          query: q,
-          ...(a.scope ? { scope: a.scope } : {}),
-          ...(a.kind ? { kind: a.kind } : {}),
-          ...(typeof a.limit === "number" ? { limit: a.limit } : {}),
-        });
+        const res = await withToolApprovalContext(
+          { approvalId: gated.approvalId, callId: String(api.taskId) },
+          () => deps.core.searchTaskMemories(task.taskId, searchPayload),
+        );
         await reportStep(deps, task, step, "done", { detail: `${res.memories.length} matches` }).saved;
         return { output: text(JSON.stringify(res)) };
       } catch (err) {
@@ -2901,9 +2930,13 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         },
         async (span) => {
           try {
-            const res = await spec.run(
-              { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
-              args,
+            const res = await withToolApprovalContext(
+              { approvalId: gated.approvalId, callId: String(api.taskId) },
+              () =>
+                spec.run(
+                  { core: deps.core, task: { ...task, rootTaskId: rootId }, callId: String(api.taskId) },
+                  args,
+                ),
             );
             span.setAttribute("conclave.status", "ok");
             if (res.labelIds?.length) span.setAttribute("conclave.labels", res.labelIds.length);
@@ -3019,7 +3052,8 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
       }
     }
     // Without a tool of its own a lead has nothing to hand on.
-    if (def.delegates.includes(SUBAGENT) && (!scope || scope.length)) out.push(delegate);
+    const delegateDisabled = disabledTools.length > 0 && patternMatchesAny(disabledTools, "delegate");
+    if (def.delegates.includes(SUBAGENT) && (!scope || scope.length) && !delegateDisabled) out.push(delegate);
     return out;
   };
   for (const [full, tool] of byName) fullNames.set(tool.name, full);

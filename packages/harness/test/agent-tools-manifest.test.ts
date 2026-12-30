@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "vitest";
 
 import { CoreClient, CoreHttpError } from "../src/core.ts";
-import { conclaveExtension } from "../src/extension.ts";
+import { CHILD_DENIED_TOOLS, conclaveExtension, piToolName } from "../src/extension.ts";
 import {
   CORE_TOOL_MANIFEST,
   buildFeatureTools,
@@ -96,7 +96,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "40ed40d0a30acc618986a3776a24b816bf71ff4d148fa91b27d210f485033ccd");
+    assert.equal(sha256, "90a369d6801da1f44960d8a629b4ac4efcc4cfb785dc10f97c4ba8bb9e449be9");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
@@ -105,6 +105,22 @@ describe("agent-tools manifest and feature tool safety", () => {
     );
     if (existsSync(coreManifest)) {
       assert.equal(manifestText, readFileSync(coreManifest, "utf8"));
+    }
+
+    // L3: Parity check between harness CHILD_DENIED_TOOLS and core conclave-contracts CHILD_DENIED_TOOLS.
+    const coreModels = path.resolve(
+      import.meta.dirname,
+      "../../../../conclave-core/packages/conclave-contracts/src/conclave_contracts/models.py",
+    );
+    if (existsSync(coreModels)) {
+      const src = readFileSync(coreModels, "utf8");
+      const m = src.match(/CHILD_DENIED_TOOLS\s*=\s*frozenset\(\{([\s\S]*?)\}\)/);
+      assert.ok(m, "CHILD_DENIED_TOOLS not found in conclave-contracts/models.py");
+      const coreDenied = [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => {
+        const [srv, leaf] = x[1]!.split(".");
+        return piToolName(srv!, leaf!);
+      });
+      assert.deepEqual([...CHILD_DENIED_TOOLS].sort(), coreDenied.sort());
     }
   });
 

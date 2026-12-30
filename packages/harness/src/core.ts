@@ -1,9 +1,18 @@
 /** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, statSync } from "node:fs";
 
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 
 import { injectTraceHeaders, isTracingSuppressed, normalizePath, startSpan } from "./observability.ts";
+
+type ToolApprovalHeaderCtx = { approvalId?: string; callId?: string };
+const _toolApprovalStorage = new AsyncLocalStorage<ToolApprovalHeaderCtx>();
+
+/** Propagate the active tool call's approval_id and call_id headers on outbound requests to session-svc (H1). */
+export function withToolApprovalContext<T>(ctx: ToolApprovalHeaderCtx, fn: () => Promise<T>): Promise<T> {
+  return _toolApprovalStorage.run(ctx, fn);
+}
 
 export type FeatureRequestRecord = {
   request_id: string;
@@ -527,11 +536,16 @@ export class CoreClient {
       setAttribute: (k: string, v: number) => void;
       setStatus: (s: { code: SpanStatusCode; message: string }) => void;
     }) => {
+      const approvalCtx = _toolApprovalStorage.getStore();
+      const approvalHeaders: Record<string, string> = {};
+      if (approvalCtx?.approvalId) approvalHeaders["x-conclave-approval-id"] = approvalCtx.approvalId;
+      if (approvalCtx?.callId) approvalHeaders["x-conclave-call-id"] = approvalCtx.callId;
       const r = await fetch(url, {
         method,
         headers: {
           "content-type": "application/json",
           ...(isTracingSuppressed() ? serviceHeaders(this.service) : this.headers()),
+          ...approvalHeaders,
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
