@@ -2850,11 +2850,17 @@ function artifactTools(deps: Deps): ToolRegistration[] {
       replay: "unsafe",
       label: (a) => `Revise artifact ${String(a.artifact_id ?? "")}`,
       gateArgs: (a) => {
-        const payload = a.content !== undefined ? String(a.content) : JSON.stringify(a.edits ?? []);
+        const normEdits = Array.isArray(a.edits)
+          ? (a.edits as Record<string, unknown>[]).map((e) => ({
+              find: String(e?.find ?? ""),
+              replace: String(e?.replace ?? ""),
+            }))
+          : [];
+        const payload = a.content !== undefined ? String(a.content) : JSON.stringify(normEdits);
         return {
           artifact_id: a.artifact_id,
-          title: a.title,
-          summary: a.summary,
+          ...(a.title !== undefined && a.title !== "" ? { title: a.title } : {}),
+          ...(a.summary !== undefined && a.summary !== "" ? { summary: a.summary } : {}),
           content_sha256: "sha256:" + createHash("sha256").update(payload, "utf8").digest("hex"),
           size_bytes: Buffer.byteLength(payload, "utf8"),
         };

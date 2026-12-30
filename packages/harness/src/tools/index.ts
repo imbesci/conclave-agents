@@ -183,6 +183,94 @@ function formatDetail(mode: string | undefined, res: Record<string, unknown>, ar
   return undefined;
 }
 
+function buildFeatureRequest(
+  spec: AgentToolManifestEntry,
+  args: Record<string, unknown>,
+  callId: string,
+  { validatePath = true }: { validatePath?: boolean } = {},
+): { path: string; body: Record<string, unknown> | undefined; gateArgs: Record<string, unknown> } {
+  if (spec.name === "events.emit") {
+    const payload =
+      args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+        ? (args.payload as Record<string, unknown>)
+        : {};
+    const eventArgs = {
+      event_type: String(args.event_type ?? ""),
+      subject_ref: typeof args.subject_ref === "string" ? args.subject_ref : "",
+      payload,
+      idempotency_key: typeof args.idempotency_key === "string" ? args.idempotency_key : "",
+    };
+    return { path: spec.path, body: eventArgs, gateArgs: eventArgs };
+  }
+
+  let path = spec.path;
+  const gateArgs: Record<string, unknown> = {};
+  if (spec.required_path_param) {
+    const val = String(args[spec.required_path_param] ?? "").trim();
+    if (validatePath && !val) throw new Error(spec.required_path_hint ?? `${spec.required_path_param} is empty.`);
+    path = path.replace(`{${spec.required_path_param}}`, encodeURIComponent(val));
+    gateArgs[spec.required_path_param] = val;
+  }
+
+  const qs = new URLSearchParams();
+  for (const [argKey, qKey] of Object.entries(spec.query_map ?? {})) {
+    if (typeof args[argKey] === "string" && args[argKey].trim()) {
+      const trimmed = args[argKey].trim();
+      qs.set(qKey, trimmed);
+      gateArgs[qKey] = trimmed;
+    }
+  }
+  for (const bk of spec.query_bool ?? []) {
+    if (args[bk] === true) {
+      qs.set(bk, "true");
+      gateArgs[bk] = true;
+    }
+  }
+  for (const [ik, [lo, hi, def]] of Object.entries(spec.query_int ?? {})) {
+    const raw = typeof args[ik] === "number" ? Math.max(lo, Math.min(hi, Math.round(args[ik]))) : def;
+    qs.set(ik, String(raw));
+    gateArgs[ik] = raw;
+  }
+  if (qs.size > 0) path += `?${qs.toString()}`;
+
+  let body: Record<string, unknown> | undefined;
+  if (spec.method === "POST" || spec.method === "PUT") {
+    if (spec.include_call_id && spec.body_fields) {
+      const fields = Object.fromEntries(spec.body_fields.map((k) => [k, args[k]]));
+      body = { ...fields, call_id: callId };
+      for (const [k, v] of Object.entries(fields)) {
+        if (v !== undefined) gateArgs[k] = v;
+      }
+    } else if (spec.include_call_id) {
+      const watch = { schedule: { every: "weekday" }, on_changes: ["files", "documents", "data"] };
+      const given = args.schedule !== undefined || args.on_changes !== undefined ? {} : watch;
+      const merged = { ...given, ...args };
+      body = { ...merged, call_id: callId };
+      for (const [k, v] of Object.entries(merged)) {
+        if (k !== "call_id" && v !== undefined) gateArgs[k] = v;
+      }
+    } else if (spec.body_fields) {
+      body = {};
+      for (const k of spec.body_fields) {
+        if (args[k] !== undefined) {
+          body[k] = k === "note" && typeof args[k] === "string" ? args[k].trim() : args[k];
+          if (k === "note" && body[k] === "") delete body[k];
+        }
+      }
+      if (spec.name === "grids.list" && typeof body.query !== "string") body.query = "";
+      for (const [k, v] of Object.entries(body)) {
+        gateArgs[k] = v;
+      }
+    } else {
+      body = { ...args };
+      for (const [k, v] of Object.entries(body)) {
+        if (k !== "call_id" && v !== undefined) gateArgs[k] = v;
+      }
+    }
+  }
+  return { path, body, gateArgs };
+}
+
 export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTool[] {
   return manifest.map((spec): FeatureTool => ({
     name: spec.name,
@@ -190,6 +278,7 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
     parameters: spec.parameters as ToolRegistration["parameters"],
     ...(typeof spec.log_as === "string" ? { logAs: spec.log_as } : {}),
     replay: BUILTIN_UNSAFE_NAMES.has(spec.name) ? "unsafe" : spec.replay,
+    gateArgs: (args) => buildFeatureRequest(spec, args, "", { validatePath: false }).gateArgs,
     label: (args) => {
       if (spec.name === "scenarios.list" && typeof args.query === "string" && args.query.trim()) {
         return `Find calculators: ${args.query.trim()}`;
@@ -218,63 +307,19 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
     },
     run: async ({ core, task, callId }, args) => {
       try {
+        const req = buildFeatureRequest(spec, args, callId, { validatePath: true });
         if (spec.name === "events.emit") {
           const out = await core.emitBusEvent({
             task_id: task.taskId,
-            event_type: String(args.event_type ?? ""),
-            subject_ref: typeof args.subject_ref === "string" ? args.subject_ref : "",
-            payload:
-              args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
-                ? (args.payload as Record<string, unknown>)
-                : {},
-            idempotency_key: typeof args.idempotency_key === "string" ? args.idempotency_key : "",
+            event_type: String(req.body?.event_type ?? ""),
+            subject_ref: String(req.body?.subject_ref ?? ""),
+            payload: (req.body?.payload as Record<string, unknown>) ?? {},
+            idempotency_key: String(req.body?.idempotency_key ?? ""),
           });
           return { value: out as unknown as JsonValue, detail: String(args.event_type ?? "") };
         }
 
-        let path = spec.path;
-        if (spec.required_path_param) {
-          const val = String(args[spec.required_path_param] ?? "").trim();
-          if (!val) throw new Error(spec.required_path_hint ?? `${spec.required_path_param} is empty.`);
-          path = path.replace(`{${spec.required_path_param}}`, encodeURIComponent(val));
-        }
-
-        const qs = new URLSearchParams();
-        for (const [argKey, qKey] of Object.entries(spec.query_map ?? {})) {
-          if (typeof args[argKey] === "string" && args[argKey].trim()) qs.set(qKey, args[argKey].trim());
-        }
-        for (const bk of spec.query_bool ?? []) {
-          if (args[bk] === true) qs.set(bk, "true");
-        }
-        for (const [ik, [lo, hi, def]] of Object.entries(spec.query_int ?? {})) {
-          const raw = typeof args[ik] === "number" ? Math.max(lo, Math.min(hi, Math.round(args[ik]))) : def;
-          qs.set(ik, String(raw));
-        }
-        if (qs.size > 0) path += `?${qs.toString()}`;
-
-        let body: Record<string, unknown> | undefined;
-        if (spec.method === "POST" || spec.method === "PUT") {
-          if (spec.include_call_id && spec.body_fields) {
-            body = { ...Object.fromEntries(spec.body_fields.map((k) => [k, args[k]])), call_id: callId };
-          } else if (spec.include_call_id) {
-            const watch = { schedule: { every: "weekday" }, on_changes: ["files", "documents", "data"] };
-            const given = args.schedule !== undefined || args.on_changes !== undefined ? {} : watch;
-            body = { ...given, ...args, call_id: callId };
-          } else if (spec.body_fields) {
-            body = {};
-            for (const k of spec.body_fields) {
-              if (args[k] !== undefined) {
-                body[k] = k === "note" && typeof args[k] === "string" ? args[k].trim() : args[k];
-                if (k === "note" && body[k] === "") delete body[k];
-              }
-            }
-            if (spec.name === "grids.list" && typeof body.query !== "string") body.query = "";
-          } else {
-            body = { ...args };
-          }
-        }
-
-        const res = (await core.taskCall<Record<string, unknown>>(task.taskId, spec.method, path, body)) ?? {};
+        const res = (await core.taskCall<Record<string, unknown>>(task.taskId, spec.method, req.path, req.body)) ?? {};
         const value = (spec.unwrap_field ? res[spec.unwrap_field] : res) as JsonValue;
         const labelIds = Array.isArray(res.label_ids) ? (res.label_ids as number[]) : undefined;
         const artifactIds = spec.returns_artifact && typeof res.artifact_id === "string" ? [res.artifact_id] : undefined;
