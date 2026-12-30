@@ -25,7 +25,7 @@ export type AgentDefinition = {
 export const AGENTS = {
   lead: {
     role: "lead",
-    version: 18,
+    version: 19,
     description: "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, and actions.",
     tools: [
       "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
@@ -36,6 +36,7 @@ export const AGENTS = {
       "artifacts.read", "artifacts.create", "artifacts.revise",
       "scenarios.list", "scenarios.run", "scenarios.create", "scenarios.read", "scenarios.update",
       "diagrams.list", "diagrams.create", "diagrams.read", "diagrams.update",
+      "pages.publish", "pages.read",
       "crm.search", "crm.get",
       "actions.email_send",
       "monitors.create", "monitors.list", "monitors.pause",
@@ -68,7 +69,7 @@ export const AGENTS = {
   // Chats that ask for one of the next three get the lead in that mode (`chatRun`). Leads no longer start them.
   analyst: {
     role: "analyst",
-    version: 12,
+    version: 13,
     description: "Legacy sandbox specialist role kept for compatibility with existing tasks and playbooks.",
     tools: [
       "sandbox.*",
@@ -91,6 +92,8 @@ export const AGENTS = {
       "diagrams.create",
       "diagrams.read",
       "diagrams.update",
+      "pages.publish",
+      "pages.read",
     ],
     delegates: [],
     modelTier: "specialist",

@@ -218,7 +218,7 @@ describe("the directory in the prompt", () => {
   });
 
   it("says what a domain is not for, which a search doesn't go by", () => {
-    expect(toolDirectory(["artifacts__create"], domainOf, domains)[0]).toContain("memos. For diagrams and whiteboards, use diagrams. Tools:");
+    expect(toolDirectory(["artifacts__create"], domainOf, domains)[0]).toContain("memos. For diagrams and whiteboards, use diagrams. For a web page with its own link, use pages. Tools:");
     const { load } = find("whiteboards");
     expect(load[0]).toBe("diagrams__create");
     expect(load, "only the tool that mentions whiteboards itself").not.toEqual(expect.arrayContaining([expect.toBeOneOf(["artifacts__read", "artifacts__revise"])]));

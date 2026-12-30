@@ -176,6 +176,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "conclave.needs_me",
   "diagrams.list",
   "diagrams.read",
+  "pages.read",
   "scenarios.list",
   "scenarios.read",
   "scenarios.run",
@@ -224,6 +225,7 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "scenarios.update",
   "diagrams.create",
   "diagrams.update",
+  "pages.publish",
   "events.emit",
   "memory.remember",
   "memory.update",
@@ -346,13 +348,17 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   },
   artifacts: {
     description: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos",
-    not: "For diagrams and whiteboards, use diagrams.",
+    not: "For diagrams and whiteboards, use diagrams. For a web page with its own link, use pages.",
     keywords: "graph plot visualization dashboard page",
   },
   diagrams: {
     description:
       "Interactive real-time collaborative Excalidraw whiteboards and diagrams (architecture, flowcharts, credit/deal maps, entity/org charts) that humans and agents co-edit live — prefer this over Mermaid",
     keywords: "draw sketch process map structure chart",
+  },
+  pages: {
+    description: "Interactive web pages, mini apps and dashboards published at a link of their own, which the person can open full screen and share",
+    keywords: "website site web app link url publish host html interactive tool",
   },
   scenarios: {
     description:
