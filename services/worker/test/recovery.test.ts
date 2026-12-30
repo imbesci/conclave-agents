@@ -93,6 +93,28 @@ describe("handing the outcome to core", () => {
     await activities.finish(task.task_id, { kind: "done", text: "Lever\0age \ud83d is 4.1x \u{1F4C8}", artifacts: [] });
     expect(deliveredTo(task.task_id)).toEqual(["Leverage \ufffd is 4.1x \u{1F4C8}"]);
   });
+
+  it("records accrued usage without delivering when a task was cancelled on its final turn", async () => {
+    const task = core.root("researcher");
+    task.status = "cancelled";
+    const usage = {
+      input_tokens: 1200,
+      output_tokens: 300,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 1500,
+      counted_tokens: 1500,
+      cost_usd: 0.012,
+      latency_ms: 420,
+      models: {},
+    };
+    await activities.finish(task.task_id, { kind: "done", text: "Late answer", artifacts: [], usage });
+    expect(deliveredTo(task.task_id)).toEqual([]);
+    expect(task.status).toBe("cancelled");
+    expect(core.statuses.filter((s) => s.task === task.task_id)).toEqual([
+      { task: task.task_id, status: "cancelled", usage },
+    ]);
+  });
 });
 
 describe.runIf(hasTemporal)("a task whose surroundings change", () => {

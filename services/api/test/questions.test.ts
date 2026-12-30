@@ -106,3 +106,25 @@ it("blocks restricted steer text before persisting, streaming, or signaling Temp
     core.steerScreenReject = undefined;
   }
 });
+
+it("rejects steers to non-steerable background runs with 409 while allowing workflow runs", async () => {
+  const bgChecker = core.root("checker");
+  bgChecker.purpose = "verify";
+  const r1 = await post(`/v1/runs/${bgChecker.task_id}/steer`, { author: "ben", text: "Focus on Q4" });
+  expect(r1.status).toBe(409);
+  expect(signals).toEqual([]);
+  expect(await state.pendingSteers(bgChecker.task_id)).toEqual([]);
+
+  const bgGrid = core.root("lead");
+  bgGrid.purpose = "grid.row";
+  bgGrid.result_schema = { type: "object" };
+  const r2 = await post(`/v1/runs/${bgGrid.task_id}/steer`, { author: "ben", text: "Stop" });
+  expect(r2.status).toBe(409);
+  expect(signals).toEqual([]);
+
+  const wfTask = core.root("lead");
+  wfTask.purpose = "workflow";
+  const r3 = await post(`/v1/runs/${wfTask.task_id}/steer`, { author: "ben", text: "Include sensitivity table" });
+  expect(r3.status).toBe(202);
+  expect(signals.map((s) => s.name)).toEqual(["steerTask"]);
+});

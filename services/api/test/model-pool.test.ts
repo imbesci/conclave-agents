@@ -173,6 +173,7 @@ describe("the agents API", () => {
   });
   beforeEach(() => {
     started.length = 0;
+    client.clearCache();
     core.runtimeConfigOverride = openrouter;
   });
 

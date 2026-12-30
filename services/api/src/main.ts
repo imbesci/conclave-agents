@@ -11,14 +11,14 @@
  * The decision's status is read from core, never taken from the caller, so this endpoint can only wake a call, not
  * approve one.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { readFileSync } from "node:fs";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { readFileSync, statSync } from "node:fs";
 
 import { type Client, ScheduleNotFoundError, WorkflowNotFoundError } from "@temporalio/client";
 import { agent, chatRun, MODES } from "@conclave/agent-defs";
@@ -30,6 +30,7 @@ import {
   currentTraceId,
   initTelemetry,
   isEnabledModel,
+  isTaskSteerable,
   isValidThinkingLevel,
   MAX_TITLE_PROMPT_CHARS,
   type ParkStore,
@@ -96,10 +97,99 @@ function send(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
+const K8S_TOKEN_CACHE_DEFAULT_TTL_MS = 30_000;
+const K8S_TOKEN_CACHE_MAX_TTL_MS = 60_000;
+const K8S_TOKEN_CACHE_MAX_ENTRIES = 512;
+const SA_TOKEN_CACHE_TTL_MS = 5_000;
+
+function resolveK8sTokenCacheTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const rawMs = env.CONCLAVE_K8S_TOKEN_CACHE_TTL_MS?.trim();
+  if (rawMs !== undefined && rawMs !== "") {
+    const parsed = Number(rawMs);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.min(K8S_TOKEN_CACHE_MAX_TTL_MS, Math.floor(parsed));
+    }
+  }
+  const rawSec = env.CONCLAVE_K8S_TOKEN_CACHE_TTL?.trim();
+  if (rawSec !== undefined && rawSec !== "") {
+    const parsed = Number(rawSec);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.min(K8S_TOKEN_CACHE_MAX_TTL_MS, Math.floor(parsed * 1000));
+    }
+  }
+  return K8S_TOKEN_CACHE_DEFAULT_TTL_MS;
+}
+
+/**
+ * Extract the unverified JWT `exp` claim (ms) purely to cap cache lifetime after K8s TokenReview has verified the token.
+ * NEVER trusted for authentication; returns undefined if the token is not a JWT or has no numeric `exp`.
+ */
+export function unverifiedJwtExpMs(token: string): number | undefined {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    if (typeof payload.exp === "number" && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // Non-JWT or malformed payload: ignore, fall back to configured TTL.
+  }
+  return undefined;
+}
+
+type FileStatSig = { mtimeMs: number; size: number; ino: number };
+
+function sameStat(a: FileStatSig, b: FileStatSig): boolean {
+  return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+function createCachedTextFileReader(
+  path: string,
+  ttlMs = SA_TOKEN_CACHE_TTL_MS,
+  now: () => number = Date.now,
+): () => string {
+  let cached: { value: string; stat: FileStatSig; expiresAt: number } | undefined;
+  return () => {
+    const ts = now();
+    if (cached && ts < cached.expiresAt) return cached.value;
+    const st = statSync(path);
+    const sig: FileStatSig = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino };
+    if (cached && sameStat(cached.stat, sig)) {
+      cached.expiresAt = ts + ttlMs;
+      return cached.value;
+    }
+    const value = readFileSync(path, "utf8").trim();
+    cached = { value, stat: sig, expiresAt: ts + ttlMs };
+    return value;
+  };
+}
+
+function createReloadingCaAgent(caPath: string, drainMs = 15_000): () => HttpsAgent {
+  let cached: { agent: HttpsAgent; stat: FileStatSig } | undefined;
+  return () => {
+    const st = statSync(caPath);
+    const sig: FileStatSig = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino };
+    if (cached && sameStat(cached.stat, sig)) return cached.agent;
+    const ca = readFileSync(caPath);
+    const agent = new HttpsAgent({ keepAlive: true, ca, maxSockets: 16 });
+    const prev = cached?.agent;
+    cached = { agent, stat: sig };
+    if (prev) {
+      // Allow in-flight TokenReview requests (5s timeout) on the old CA agent to finish before tearing down sockets.
+      const t = setTimeout(() => prev.destroy(), drainMs);
+      t.unref?.();
+    }
+    return agent;
+  };
+}
+
 function k8sTokenReview(
   host: string,
   port: number,
-  ca: Buffer,
+  agent: HttpsAgent,
   ownToken: string,
   callerToken: string,
 ): Promise<any> {
@@ -115,7 +205,7 @@ function k8sTokenReview(
         port,
         path: "/apis/authentication.k8s.io/v1/tokenreviews",
         method: "POST",
-        ca,
+        agent,
         headers: {
           authorization: `Bearer ${ownToken}`,
           "content-type": "application/json",
@@ -142,6 +232,107 @@ function k8sTokenReview(
   });
 }
 
+export type K8sCallerCheckOptions = {
+  host?: string;
+  port?: number;
+  saDir?: string;
+  allowedCallers?: Iterable<string>;
+  cacheTtlMs?: number;
+  maxCacheEntries?: number;
+  now?: () => number;
+  reviewFn?: (
+    callerToken: string,
+    ownToken: string,
+    agent: HttpsAgent,
+  ) => Promise<{
+    status?: { authenticated?: boolean; user?: { username?: string } };
+  }>;
+};
+
+/** Bounded verified-token TTL cache + keepAlive TLS agent + cached SA token reader for EKS TokenReview. */
+export function createK8sCallerCheck(opts: K8sCallerCheckOptions = {}): (
+  header: string | undefined,
+) => Promise<boolean> {
+  const host = opts.host ?? process.env.KUBERNETES_SERVICE_HOST!;
+  const port = opts.port ?? Number(process.env.KUBERNETES_SERVICE_PORT ?? "443");
+  const saDir = opts.saDir ?? "/var/run/secrets/kubernetes.io/serviceaccount";
+  const now = opts.now ?? Date.now;
+  const ttlMs =
+    opts.cacheTtlMs !== undefined
+      ? Math.max(0, Math.min(K8S_TOKEN_CACHE_MAX_TTL_MS, Math.floor(opts.cacheTtlMs)))
+      : resolveK8sTokenCacheTtlMs();
+  const maxEntries = Math.max(1, opts.maxCacheEntries ?? K8S_TOKEN_CACHE_MAX_ENTRIES);
+  const getAgent = createReloadingCaAgent(`${saDir}/ca.crt`);
+  const getOwnToken = createCachedTextFileReader(`${saDir}/token`, SA_TOKEN_CACHE_TTL_MS, now);
+  const allowed = new Set(
+    opts.allowedCallers ??
+      (process.env.CONCLAVE_ALLOWED_CALLERS ?? "edge:conclave-edge-api")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+  );
+  const doReview =
+    opts.reviewFn ??
+    ((callerToken: string, ownToken: string, agent: HttpsAgent) =>
+      k8sTokenReview(host, port, agent, ownToken, callerToken) as Promise<{
+        status?: { authenticated?: boolean; user?: { username?: string } };
+      }>);
+
+  // Maps SHA-256 hex digest of verified callerToken -> expiry epoch ms. Rejections are NEVER cached.
+  const cache = new Map<string, number>();
+
+  return async (h) => {
+    if (!h?.startsWith("Bearer ")) return false;
+    const callerToken = h.slice(7);
+    if (!callerToken) return false;
+
+    const ts = now();
+    let digest: string | undefined;
+    if (ttlMs > 0) {
+      digest = createHash("sha256").update(callerToken).digest("hex");
+      const cachedExpiry = cache.get(digest);
+      if (cachedExpiry !== undefined) {
+        if (cachedExpiry > ts) {
+          // Refresh LRU order.
+          cache.delete(digest);
+          cache.set(digest, cachedExpiry);
+          return true;
+        }
+        cache.delete(digest);
+      }
+    }
+
+    try {
+      const review = await doReview(callerToken, getOwnToken(), getAgent());
+      const user = review.status?.user?.username ?? "";
+      const [, , ns, sa] = user.split(":");
+      const ok = Boolean(review.status?.authenticated) && allowed.has(`${ns}:${sa}`);
+      if (!ok) return false;
+
+      if (ttlMs > 0 && digest) {
+        const after = now();
+        const jwtExpMs = unverifiedJwtExpMs(callerToken);
+        const jwtCapMs = jwtExpMs !== undefined ? jwtExpMs - 1_000 : Infinity;
+        const expiresAt = Math.min(after + ttlMs, jwtCapMs);
+        if (expiresAt > after) {
+          for (const [k, exp] of cache) {
+            if (exp <= after) cache.delete(k);
+          }
+          while (cache.size >= maxEntries) {
+            const oldest = cache.keys().next().value;
+            if (oldest === undefined) break;
+            cache.delete(oldest);
+          }
+          cache.set(digest, expiresAt);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 /** Static token locally; Kubernetes TokenReview (audience conclave-internal, trusting cluster CA) in EKS. */
 export function callerCheck(): (
   header: string | undefined,
@@ -150,37 +341,7 @@ export function callerCheck(): (
     const expected = `Bearer ${process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token"}`;
     return async (h) => h === expected;
   }
-  const host = process.env.KUBERNETES_SERVICE_HOST!;
-  const port = Number(process.env.KUBERNETES_SERVICE_PORT ?? "443");
-  const saDir = "/var/run/secrets/kubernetes.io/serviceaccount";
-  const ca = readFileSync(`${saDir}/ca.crt`);
-  const own = () => readFileSync(`${saDir}/token`, "utf8").trim();
-  const allowed = new Set(
-    (process.env.CONCLAVE_ALLOWED_CALLERS ?? "edge:conclave-edge-api")
-      .split(",")
-      .map((s) => s.trim()),
-  );
-  return async (h) => {
-    if (!h?.startsWith("Bearer ")) return false;
-    try {
-      const review = (await k8sTokenReview(
-        host,
-        port,
-        ca,
-        own(),
-        h.slice(7),
-      )) as {
-        status?: { authenticated?: boolean; user?: { username?: string } };
-      };
-      const user = review.status?.user?.username ?? "";
-      const [, , ns, sa] = user.split(":");
-      return (
-        Boolean(review.status?.authenticated) && allowed.has(`${ns}:${sa}`)
-      );
-    } catch {
-      return false;
-    }
-  };
+  return createK8sCallerCheck();
 }
 
 function apiRouteTemplate(method: string, pathname: string): string {
@@ -227,7 +388,7 @@ export function createApi(deps: Deps) {
         const parts = url.pathname.split("/").filter(Boolean);
 
       if (req.method === "GET" && url.pathname === "/v1/models") {
-        const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+        const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
         // Without the settings there is only the built-in list, which may hold models no admin enabled.
         if (!rtCfg) return send(res, 503, { detail: "Couldn't read which models are enabled. Try again in a moment." });
         return send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
@@ -275,7 +436,7 @@ export function createApi(deps: Deps) {
           thinkingLevel = rawThinking;
         }
         if (modelId) {
-          const rtCfg = await deps.core.runtimeConfig().catch(() => undefined);
+          const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
           if (!rtCfg) {
             return send(res, 503, { detail: "Couldn't check which models are enabled. Try again in a moment." });
           }
@@ -407,6 +568,9 @@ export function createApi(deps: Deps) {
         const currentTask = await deps.core.getTask(taskId).catch(() => undefined);
         if (currentTask && currentTask.status !== "running") {
           return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
+        }
+        if (currentTask && !isTaskSteerable(currentTask)) {
+          return send(res, 409, { detail: "this background run does not accept steer messages" });
         }
         // Screen steer text in core before persisting, streaming, or signaling Temporal (P2-H3).
         try {

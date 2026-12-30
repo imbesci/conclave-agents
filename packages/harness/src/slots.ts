@@ -46,7 +46,10 @@ export const SubagentSlots = defineDoc<SubagentSlotsDoc>({
   scope: "session",
   initial: empty,
   migrate: fromVersion1,
-  checkpointWhen: () => true,
+  // Checkpoint on idle/empty or every 32 deltas instead of rewriting+fsyncing .reclaim on every tool start/finish.
+  checkpointWhen: (value, _ops, info) =>
+    info.deltasSinceBase >= 32 ||
+    (value.active.length === 0 && value.parked.length === 0 && value.waiting.length === 0),
 });
 
 export const SlotGranted = defineSignal({

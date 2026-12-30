@@ -153,9 +153,18 @@ type FailureEntry = {
 };
 
 const DEFAULT_CATALOG_TTL_MS = Number(process.env.CONCLAVE_MCP_CATALOG_TTL_MS ?? 60_000);
+const DEFAULT_BUILTIN_CATALOG_TTL_MS = Number(
+  process.env.CONCLAVE_MCP_BUILTIN_CATALOG_TTL_MS ??
+    process.env.CONCLAVE_MCP_CATALOG_TTL_MS ??
+    300_000,
+);
 const DEFAULT_NEGATIVE_TTL_MS = Number(process.env.CONCLAVE_MCP_NEGATIVE_TTL_MS ?? 30_000);
+const DEFAULT_SESSION_REQUIRED_TTL_MS = Number(
+  process.env.CONCLAVE_MCP_SESSION_REQUIRED_TTL_MS ?? 5 * 60_000,
+);
 const CUSTOM_LIST_TIMEOUT_MS = 8_000;
 const MAX_CACHE_ENTRIES = 256;
+const MCP_STATELESS_PROTOCOL_VERSION = "2025-03-26";
 
 function pruneMap<T>(
   map: Map<string, T>,
@@ -401,16 +410,106 @@ export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   };
 }
 
+function parseMcpToolResult(
+  result: {
+    content?: unknown;
+    isError?: unknown;
+    _meta?: unknown;
+  },
+  isBuiltin: boolean,
+): McpResult {
+  const content = (Array.isArray(result.content) ? result.content : []) as {
+    type: string;
+    text?: string;
+    data?: string;
+    mimeType?: string;
+  }[];
+  const images: McpImageContent[] = [];
+  let imageB64Bytes = 0;
+  const textParts: string[] = [];
+  for (const c of content) {
+    if (c.type === "text") {
+      textParts.push(c.text ?? "");
+    } else if (
+      isBuiltin &&
+      c.type === "image" &&
+      (c.mimeType === "image/png" || c.mimeType === "image/jpeg") &&
+      typeof c.data === "string" &&
+      c.data.length > 0 &&
+      c.data.length <= 500_000 &&
+      images.length < 8 &&
+      imageB64Bytes + c.data.length <= 3_000_000
+    ) {
+      images.push({ type: "image", data: c.data, mimeType: c.mimeType });
+      imageB64Bytes += c.data.length;
+    } else {
+      textParts.push(`[${c.type}]`);
+    }
+  }
+  const text = textParts.join("\n");
+  // Never trust _meta.conclave from non-builtin external MCP servers (P2-M3).
+  const meta = isBuiltin
+    ? ((result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined)
+    : undefined;
+  return {
+    text,
+    ...(images.length ? { images } : {}),
+    isError: Boolean(result.isError),
+    conclave: meta,
+  };
+}
+
+type JsonRpcResponse = {
+  jsonrpc?: string;
+  id?: string | number | null;
+  result?: { content?: unknown; isError?: unknown; _meta?: unknown };
+  error?: { code?: number; message?: string; data?: unknown };
+};
+
+function parseSseJsonRpc(raw: string, expectedId: number): JsonRpcResponse | undefined {
+  let fallback: JsonRpcResponse | undefined;
+  const blocks = raw.split(/\r?\n\r?\n/);
+  for (const block of blocks) {
+    const dataLines: string[] = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (!dataLines.length) continue;
+    const payload = dataLines.join("\n").trim();
+    if (!payload) continue;
+    try {
+      const parsed = JSON.parse(payload) as JsonRpcResponse;
+      if (parsed && typeof parsed === "object" && ("result" in parsed || "error" in parsed)) {
+        if (parsed.id === expectedId) return parsed;
+        fallback ??= parsed;
+      }
+    } catch {
+      // Ignore non-JSON SSE keepalive/event frames.
+    }
+  }
+  return fallback;
+}
+
 export class McpBridge {
   readonly servers: Record<string, string>;
   private readonly tools = new Map<string, CacheEntry>();
   private readonly failures = new Map<string, FailureEntry>();
+  private readonly sessionRequiredUrls = new Map<string, number>();
   private readonly ttlMs: number;
+  private readonly builtinTtlMs: number;
   private readonly negativeTtlMs: number;
+  private readonly sessionRequiredTtlMs: number;
 
   constructor(
     servers?: Record<string, string>,
-    opts?: { catalogTtlMs?: number; negativeTtlMs?: number },
+    opts?: {
+      catalogTtlMs?: number;
+      builtinCatalogTtlMs?: number;
+      negativeTtlMs?: number;
+      sessionRequiredTtlMs?: number;
+    },
   ) {
     this.servers =
       servers ??
@@ -420,21 +519,42 @@ export class McpBridge {
             "actions=http://localhost:8204/mcp,sandbox=http://localhost:8301/mcp",
       );
     this.ttlMs = opts?.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS;
+    this.builtinTtlMs =
+      opts?.builtinCatalogTtlMs ?? opts?.catalogTtlMs ?? DEFAULT_BUILTIN_CATALOG_TTL_MS;
     this.negativeTtlMs = opts?.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
+    this.sessionRequiredTtlMs = opts?.sessionRequiredTtlMs ?? DEFAULT_SESSION_REQUIRED_TTL_MS;
   }
 
-  private async connect(
+  private catalogTtlFor(server: string): number {
+    return BUILTIN_MCP_SERVERS.has(server) ? this.builtinTtlMs : this.ttlMs;
+  }
+
+  private isSessionRequired(rawUrl: string): boolean {
+    const expiresAt = this.sessionRequiredUrls.get(rawUrl);
+    if (expiresAt === undefined) return false;
+    if (Date.now() >= expiresAt) {
+      this.sessionRequiredUrls.delete(rawUrl);
+      return false;
+    }
+    return true;
+  }
+
+  private rememberSessionRequired(rawUrl: string): void {
+    if (this.sessionRequiredTtlMs <= 0) return;
+    pruneMap(this.sessionRequiredUrls, (expiresAt, now) => now >= expiresAt);
+    this.sessionRequiredUrls.set(rawUrl, Date.now() + this.sessionRequiredTtlMs);
+  }
+
+  private resolveRequestTarget(
     server: string,
     token: string | undefined,
     override?: DynamicServerConfig,
-    connectTimeoutMs?: number,
-  ): Promise<Client> {
+  ): { rawUrl: string; parsedUrl: URL; headers: Record<string, string>; isBuiltin: boolean } {
     const rawUrl = (override?.url || this.servers[server] || "").trim();
     if (!rawUrl) throw new Error(`no MCP server configured for ${server}`);
-    const parsedUrl = BUILTIN_MCP_SERVERS.has(server)
-      ? new URL(rawUrl)
-      : assertSafeConnectorUrl(rawUrl);
-    const authType = override?.authType ?? (BUILTIN_MCP_SERVERS.has(server) ? "broker_jwt" : "none");
+    const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
+    const parsedUrl = isBuiltin ? new URL(rawUrl) : assertSafeConnectorUrl(rawUrl);
+    const authType = override?.authType ?? (isBuiltin ? "broker_jwt" : "none");
     const headers: Record<string, string> = {};
     if (authType === "bearer_secret" || authType === "user_oauth") {
       if (!override?.bearerToken) {
@@ -444,7 +564,20 @@ export class McpBridge {
     } else if (authType === "broker_jwt" && token) {
       headers.authorization = `Bearer ${token}`;
     }
-    const isBuiltinServer = BUILTIN_MCP_SERVERS.has(server);
+    return { rawUrl, parsedUrl, headers, isBuiltin };
+  }
+
+  private async connect(
+    server: string,
+    token: string | undefined,
+    override?: DynamicServerConfig,
+    connectTimeoutMs?: number,
+  ): Promise<Client> {
+    const { parsedUrl, headers, isBuiltin: isBuiltinServer } = this.resolveRequestTarget(
+      server,
+      token,
+      override,
+    );
     const noRedirectFetch: typeof fetch = async (input, init) => {
       const mergedSignal =
         connectTimeoutMs && !init?.signal
@@ -471,6 +604,107 @@ export class McpBridge {
     const client = new Client({ name: "conclave-agents", version: "0.1.0" });
     await client.connect(transport, connectTimeoutMs ? { timeout: connectTimeoutMs } : undefined);
     return client;
+  }
+
+  /**
+   * Direct stateless JSON-RPC `tools/call` fast path: 1 HTTP POST instead of 4 requests
+   * (`initialize`, `notifications/initialized`, spurious `GET /mcp` SSE probe, `tools/call`).
+   * Returns `undefined` ONLY when the server rejected the call pre-execution because it requires a session
+   * or protocol handshake, allowing transparent fallback to the full SDK transport.
+   */
+  private async callDirectStateless(
+    server: string,
+    tool: string,
+    args: Record<string, unknown>,
+    token: string,
+    effectiveTimeout: number,
+    override?: DynamicServerConfig,
+  ): Promise<McpResult | undefined> {
+    const { rawUrl, parsedUrl, headers, isBuiltin } = this.resolveRequestTarget(
+      server,
+      token,
+      override,
+    );
+    if (!isBuiltin || this.isSessionRequired(rawUrl)) return undefined;
+
+    const reqHeaders: Record<string, string> = {
+      ...headers,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": MCP_STATELESS_PROTOCOL_VERSION,
+    };
+    const traceHdrs = currentTraceHeaders();
+    for (const [k, v] of Object.entries(traceHdrs)) {
+      if (!(k in reqHeaders)) reqHeaders[k] = v;
+    }
+    const traceMeta = injectTraceHeaders();
+    const requestId = 1;
+    const payload = {
+      jsonrpc: "2.0",
+      id: requestId,
+      method: "tools/call",
+      params: {
+        name: tool,
+        arguments: args,
+        ...(Object.keys(traceMeta).length ? { _meta: traceMeta } : {}),
+      },
+    };
+
+    const res = await fetch(parsedUrl, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: AbortSignal.timeout(effectiveTimeout),
+    });
+
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    const rawBody = await res.text();
+
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 406) {
+        this.rememberSessionRequired(rawUrl);
+        return undefined;
+      }
+      if (res.status === 404 && /session|not found/i.test(rawBody)) {
+        this.rememberSessionRequired(rawUrl);
+        return undefined;
+      }
+      if (res.headers.get("mcp-session-id") && res.status < 500) {
+        this.rememberSessionRequired(rawUrl);
+        return undefined;
+      }
+      throw new Error(`MCP HTTP ${res.status} from ${server}: ${rawBody.slice(0, 300)}`);
+    }
+
+    // Once the server returned 2xx, NEVER fall back to the SDK transport (the tool call may have already executed
+    // side effects); always parse or throw a clear error.
+    let rpc: JsonRpcResponse | undefined;
+    if (contentType.includes("text/event-stream")) {
+      rpc = parseSseJsonRpc(rawBody, requestId);
+    } else if (contentType.includes("application/json") || rawBody.trimStart().startsWith("{")) {
+      try {
+        rpc = JSON.parse(rawBody) as JsonRpcResponse;
+      } catch {
+        rpc = undefined;
+      }
+    }
+    if (!rpc || typeof rpc !== "object") {
+      throw new Error(
+        `MCP HTTP ${res.status} from ${server} returned unparseable JSON-RPC response: ${rawBody.slice(0, 300)}`,
+      );
+    }
+    if (rpc.error) {
+      const code = rpc.error.code;
+      const msg = String(rpc.error.message ?? "");
+      throw new Error(`MCP error ${code ?? "unknown"}: ${msg}`);
+    }
+    if (!rpc.result || typeof rpc.result !== "object") {
+      throw new Error(
+        `MCP HTTP ${res.status} from ${server} returned JSON-RPC response without result: ${rawBody.slice(0, 300)}`,
+      );
+    }
+    return parseMcpToolResult(rpc.result, isBuiltin);
   }
 
   /** Tool declarations for a server. Listing still invokes `token()` so broker policy is checked first. */
@@ -501,12 +735,13 @@ export class McpBridge {
     if (isMultiOAuth && (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)) {
       return [];
     }
+    const catalogTtlMs = this.catalogTtlFor(server);
     const cached = this.tools.get(cacheKey);
     if (
       cached &&
       cached.url === url &&
       cached.version === version &&
-      Date.now() - cached.fetchedAt < this.ttlMs
+      Date.now() - cached.fetchedAt < catalogTtlMs
     ) {
       return cached.tools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
     }
@@ -530,7 +765,7 @@ export class McpBridge {
       if (isMultiOAuth) {
         const perMemberLists = await Promise.all(
           memberEntries.map(async ([, memberTok]) => {
-            const client = await this.connect(server, jwt, { ...override, bearerToken: memberTok }, listTimeout);
+            const client = await this.connect(server, jwt, { ...override!, bearerToken: memberTok }, listTimeout);
             try {
               const tools = await listAllTools(client, server, listTimeout);
               return tools.map((t) => ({
@@ -568,7 +803,7 @@ export class McpBridge {
         }
       }
       this.failures.delete(cacheKey);
-      pruneMap(this.tools, (e, now) => now - e.fetchedAt >= this.ttlMs);
+      pruneMap(this.tools, (e, now) => now - e.fetchedAt >= Math.max(this.ttlMs, this.builtinTtlMs));
       this.tools.set(cacheKey, { tools: rawTools, fetchedAt: Date.now(), url, version });
       return rawTools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
     } catch (err) {
@@ -588,7 +823,7 @@ export class McpBridge {
   cached(server: string): McpTool[] | undefined {
     const entry = this.tools.get(server);
     if (!entry) return undefined;
-    if (Date.now() - entry.fetchedAt >= this.ttlMs) {
+    if (Date.now() - entry.fetchedAt >= this.catalogTtlFor(server)) {
       this.tools.delete(server);
       return undefined;
     }
@@ -604,9 +839,12 @@ export class McpBridge {
       for (const k of [...this.failures.keys()]) {
         if (k === server || k.startsWith(prefix)) this.failures.delete(k);
       }
+      const rawUrl = this.servers[server]?.trim();
+      if (rawUrl) this.sessionRequiredUrls.delete(rawUrl);
     } else {
       this.tools.clear();
       this.failures.clear();
+      this.sessionRequiredUrls.clear();
     }
   }
 
@@ -619,6 +857,17 @@ export class McpBridge {
     override?: DynamicServerConfig,
   ): Promise<McpResult> {
     const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
+    if (isBuiltin) {
+      const direct = await this.callDirectStateless(
+        server,
+        tool,
+        args,
+        token,
+        effectiveTimeout,
+        override,
+      );
+      if (direct !== undefined) return direct;
+    }
     const client = await this.connect(server, token, override, Math.min(effectiveTimeout, 30_000));
     try {
       const traceMeta = isBuiltin ? injectTraceHeaders() : {};
@@ -631,40 +880,7 @@ export class McpBridge {
         undefined,
         { timeout: effectiveTimeout },
       );
-      const content = (result.content ?? []) as { type: string; text?: string; data?: string; mimeType?: string }[];
-      const images: McpImageContent[] = [];
-      let imageB64Bytes = 0;
-      const textParts: string[] = [];
-      for (const c of content) {
-        if (c.type === "text") {
-          textParts.push(c.text ?? "");
-        } else if (
-          isBuiltin &&
-          c.type === "image" &&
-          (c.mimeType === "image/png" || c.mimeType === "image/jpeg") &&
-          typeof c.data === "string" &&
-          c.data.length > 0 &&
-          c.data.length <= 500_000 &&
-          images.length < 8 &&
-          imageB64Bytes + c.data.length <= 3_000_000
-        ) {
-          images.push({ type: "image", data: c.data, mimeType: c.mimeType });
-          imageB64Bytes += c.data.length;
-        } else {
-          textParts.push(`[${c.type}]`);
-        }
-      }
-      const text = textParts.join("\n");
-      // Never trust _meta.conclave from non-builtin external MCP servers (P2-M3).
-      const meta = isBuiltin
-        ? ((result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined)
-        : undefined;
-      return {
-        text,
-        ...(images.length ? { images } : {}),
-        isError: Boolean(result.isError),
-        conclave: meta,
-      };
+      return parseMcpToolResult(result, isBuiltin);
     } finally {
       await client.close();
     }
@@ -699,7 +915,7 @@ export class McpBridge {
       const settled = await Promise.allSettled(
         memberEntries.map(([, memberTok]) =>
           this.callSingle(server, tool, args, token, effectiveTimeout, {
-            ...override,
+            ...override!,
             bearerToken: memberTok,
           }),
         ),

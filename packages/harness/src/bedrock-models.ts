@@ -6,6 +6,7 @@
  * pi-ai sends the ID as it is, takes the region from an ARN, and finds Claude features by the text of a model's ID and
  * name. So a model keeps the catalog's name here, never the one an admin gave it.
  */
+import { createRequire } from "node:module";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
@@ -47,11 +48,127 @@ const VENDORS: Record<string, string> = {
   zai: "Z.ai",
 };
 
-let catalog: Map<string, Model<Api>> | undefined;
+type AwsCredentials = {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  expiration?: Date;
+};
+
+type CachedAwsCreds = {
+  creds: AwsCredentials;
+  refreshAt: number;
+};
+
+const AWS_CREDS_REFRESH_MARGIN_MS = 5 * 60_000;
+const AWS_CREDS_FALLBACK_TTL_MS = 5 * 60_000;
+
+let sharedAwsProvider: (() => Promise<AwsCredentials>) | null | undefined;
+let cachedAwsCreds: CachedAwsCreds | undefined;
+let awsCredsInflight: Promise<AwsCredentials | undefined> | undefined;
+
+function loadSharedAwsCredentialProvider(): (() => Promise<AwsCredentials>) | null {
+  if (sharedAwsProvider !== undefined) return sharedAwsProvider;
+  try {
+    const piAiReq = createRequire(import.meta.resolve("@earendil-works/pi-ai"));
+    const mod = piAiReq("@aws-sdk/credential-provider-node") as {
+      defaultProvider?: () => () => Promise<AwsCredentials>;
+    };
+    sharedAwsProvider = typeof mod.defaultProvider === "function" ? mod.defaultProvider() : null;
+  } catch {
+    sharedAwsProvider = null;
+  }
+  return sharedAwsProvider;
+}
+
+async function resolveCachedAmbientAwsCredentials(): Promise<AwsCredentials | undefined> {
+  const provider = loadSharedAwsCredentialProvider();
+  if (!provider) return undefined;
+  const now = Date.now();
+  if (cachedAwsCreds && now < cachedAwsCreds.refreshAt) {
+    return cachedAwsCreds.creds;
+  }
+  if (awsCredsInflight) return awsCredsInflight;
+  const run = async (): Promise<AwsCredentials | undefined> => {
+    try {
+      const creds = await provider();
+      if (!creds?.accessKeyId || !creds?.secretAccessKey) return undefined;
+      const expMs = creds.expiration instanceof Date ? creds.expiration.getTime() : undefined;
+      const refreshAt =
+        expMs !== undefined && Number.isFinite(expMs)
+          ? Math.max(Date.now() + 5_000, expMs - AWS_CREDS_REFRESH_MARGIN_MS)
+          : Date.now() + AWS_CREDS_FALLBACK_TTL_MS;
+      cachedAwsCreds = { creds, refreshAt };
+      return creds;
+    } catch {
+      cachedAwsCreds = undefined;
+      return undefined;
+    } finally {
+      if (awsCredsInflight === pending) awsCredsInflight = undefined;
+    }
+  };
+  const pending = run();
+  awsCredsInflight = pending;
+  return pending;
+}
+
+type BaseBedrockState = {
+  provider: ReturnType<typeof amazonBedrockProvider>;
+  models: readonly Model<Api>[];
+  allModels: readonly ReturnType<NonNullable<ReturnType<typeof amazonBedrockProvider>["getAllModels"]>>[number][];
+  catalog: Map<string, Model<Api>>;
+};
+
+let cachedBaseBedrock: BaseBedrockState | undefined;
+
+function baseBedrockState(): BaseBedrockState {
+  if (!cachedBaseBedrock) {
+    const raw = amazonBedrockProvider();
+    const baseApiKey = raw.auth.apiKey;
+    const provider: ReturnType<typeof amazonBedrockProvider> =
+      baseApiKey
+        ? {
+            ...raw,
+            auth: {
+              ...raw.auth,
+              apiKey: {
+                ...baseApiKey,
+                resolve: async (args) => {
+                  const res = await baseApiKey.resolve(args);
+                  if (
+                    !res ||
+                    (res.source !== "web identity token" && res.source !== "ECS task role")
+                  ) {
+                    return res;
+                  }
+                  const creds = await resolveCachedAmbientAwsCredentials();
+                  if (!creds) return res;
+                  return {
+                    ...res,
+                    env: {
+                      ...(res.env ?? {}),
+                      AWS_ACCESS_KEY_ID: creds.accessKeyId,
+                      AWS_SECRET_ACCESS_KEY: creds.secretAccessKey,
+                      ...(creds.sessionToken ? { AWS_SESSION_TOKEN: creds.sessionToken } : {}),
+                    },
+                  };
+                },
+              },
+            },
+          }
+        : raw;
+    const models = provider.getModels();
+    const allModels = provider.getAllModels ? provider.getAllModels() : models;
+    const catalog = new Map(models.map((m) => [m.id, m]));
+    cachedBaseBedrock = { provider, models, allModels, catalog };
+  }
+  return cachedBaseBedrock;
+}
+
 let byBareId: Map<string, Model<Api>> | undefined;
 
 export function bedrockCatalog(): Map<string, Model<Api>> {
-  return (catalog ??= new Map(amazonBedrockProvider().getModels().map((m) => [m.id, m])));
+  return baseBedrockState().catalog;
 }
 
 /** A model or profile ID, or an ARN, that Bedrock's Converse call can take. AWS may still refuse it. */
@@ -116,17 +233,28 @@ export function bedrockGroup(id: string, baseModel?: string): string {
 
 /** pi-ai's Bedrock provider, and a way to add a model its catalog doesn't have. */
 export function createConclaveBedrockProvider() {
-  const base = amazonBedrockProvider();
+  const { provider: base, models: baseModels, allModels: baseAllModels, catalog: baseCatalog } =
+    baseBedrockState();
   const added = new Map<string, Model<Api>>();
+  let mergedModels: readonly Model<Api>[] = baseModels;
+  let mergedAllModels: readonly unknown[] = baseAllModels;
+
   const ensureModel = (id: string, baseModel?: string): Model<Api> | undefined => {
     const model = bedrockModel(id, baseModel);
-    if (model && !bedrockCatalog().has(model.id)) added.set(model.id, model);
+    if (model && !baseCatalog.has(model.id)) {
+      const prev = added.get(model.id);
+      if (prev !== model) {
+        added.set(model.id, model);
+        mergedModels = [...baseModels, ...added.values()];
+        mergedAllModels = [...baseAllModels, ...added.values()];
+      }
+    }
     return model;
   };
   const provider = {
     ...base,
-    getModels: () => [...base.getModels(), ...added.values()],
-    getAllModels: () => [...(base.getAllModels?.() ?? base.getModels()), ...added.values()],
+    getModels: () => mergedModels,
+    getAllModels: () => mergedAllModels,
   } as Provider<Api>;
   return { provider, ensureModel };
 }

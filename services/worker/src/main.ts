@@ -26,7 +26,7 @@ import {
 
 import { configureActivities } from "./activities.ts";
 import * as activities from "./activities.ts";
-import { createDataConverter } from "./codec.ts";
+import { createDataConverter, destroyPayloadCodec } from "./codec.ts";
 import {
   reconcilePlaybookSchedules,
   TASK_QUEUE,
@@ -201,6 +201,7 @@ if (import.meta.main) {
   try {
     await worker.run();
   } finally {
+    destroyPayloadCodec();
     health?.close();
     await shutdownTelemetry();
   }

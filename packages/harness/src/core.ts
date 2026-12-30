@@ -1,5 +1,5 @@
 /** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 
@@ -264,21 +264,136 @@ export type RuntimeConnectorConfig = {
   catalog_tools?: { name: string; description?: string; inputSchema?: Record<string, unknown> }[];
 };
 
+const PROJECTED_TOKEN_TTL_MS = 5_000;
+const DEFAULT_RUNTIME_CONFIG_TTL_MS = (() => {
+  const raw = Number(process.env.CONCLAVE_RUNTIME_CONFIG_CACHE_TTL_MS ?? 5_000);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 5_000;
+})();
+const DEFAULT_PROVIDER_SECRET_TTL_MS = (() => {
+  const raw = Number(process.env.CONCLAVE_PROVIDER_SECRET_CACHE_TTL_MS ?? 30_000);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 30_000;
+})();
+const SINGLEFLIGHT_MIN_TIMEOUT_MS = 30_000;
+
+/**
+ * Race a shared singleflight promise against one caller's timeout without aborting the shared fetch
+ * for other concurrent callers that may have a longer timeout budget.
+ */
+function withCallerTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  onTimeout?: () => void,
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+      err.name = "TimeoutError";
+      reject(err);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+let projectedTokenCache:
+  | { path: string; token: string; mtimeMs: number; size: number; ino: number; expiresAt: number }
+  | undefined;
+
+/** Clear the projected service-account token file cache (for tests). */
+export function clearProjectedTokenCache(): void {
+  projectedTokenCache = undefined;
+}
+
+function readProjectedToken(tokenPath: string): string {
+  const now = Date.now();
+  if (
+    projectedTokenCache &&
+    projectedTokenCache.path === tokenPath &&
+    now < projectedTokenCache.expiresAt
+  ) {
+    return projectedTokenCache.token;
+  }
+  const st = statSync(tokenPath);
+  if (
+    projectedTokenCache &&
+    projectedTokenCache.path === tokenPath &&
+    projectedTokenCache.mtimeMs === st.mtimeMs &&
+    projectedTokenCache.size === st.size &&
+    projectedTokenCache.ino === st.ino
+  ) {
+    projectedTokenCache.expiresAt = now + PROJECTED_TOKEN_TTL_MS;
+    return projectedTokenCache.token;
+  }
+  const token = readFileSync(tokenPath, "utf8").trim();
+  projectedTokenCache = {
+    path: tokenPath,
+    token,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    ino: st.ino,
+    expiresAt: now + PROJECTED_TOKEN_TTL_MS,
+  };
+  return token;
+}
+
 function serviceHeaders(service: string): Record<string, string> {
   const token =
     process.env.CONCLAVE_SERVICE_AUTH === "k8s"
-      ? readFileSync(
+      ? readProjectedToken(
           process.env.CONCLAVE_PROJECTED_TOKEN ?? "/var/run/secrets/conclave/token",
-          "utf8",
-        ).trim()
+        )
       : (process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token");
   return { authorization: `Bearer ${token}`, "x-conclave-service": service };
 }
+
+export type RuntimeConfigSnapshot = {
+  model_provider?: string;
+  lead_model?: string;
+  specialist_model?: string;
+  openrouter_secret_stored?: boolean;
+  max_task_runtime_seconds?: number;
+  disabled_tools?: string[];
+  disabled_feature_tools?: string[];
+  replay_safe_tools?: string[];
+  system_prompts?: Record<string, string>;
+  /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
+  enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
+  model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
+  max_subagent_turns?: number;
+  max_concurrent_subagents?: number;
+  lead_thinking_level?: string;
+  subagent_thinking_level?: string;
+  specialist_thinking_level?: string;
+  checker_thinking_level?: string;
+  extractor_thinking_level?: string;
+  watcher_thinking_level?: string;
+  researcher_thinking_level?: string;
+  reviewer_thinking_level?: string;
+  role_thinking_levels?: Record<string, string>;
+  connectors?: RuntimeConnectorConfig[];
+};
 
 export class CoreClient {
   readonly sessionUrl: string;
   readonly brokerUrl: string;
   readonly service: string;
+  private runtimeConfigCache?: { value: RuntimeConfigSnapshot; fetchedAt: number };
+  private runtimeConfigInflight?: Promise<RuntimeConfigSnapshot | undefined>;
+  private readonly providerSecretCache = new Map<
+    string,
+    { value: { configured: boolean; api_key: string }; fetchedAt: number }
+  >();
+  private readonly providerSecretInflight = new Map<
+    string,
+    Promise<{ configured: boolean; api_key: string }>
+  >();
+  private readonly providerSecretGen = new Map<string, number>();
 
   constructor(options: CoreOptions = {}) {
     this.sessionUrl = (
@@ -292,6 +407,26 @@ export class CoreClient {
       "http://localhost:8103"
     ).replace(/\/$/, "");
     this.service = options.service ?? "agents";
+  }
+
+  /** Clear in-memory short-TTL caches (`runtimeConfig`, `getInternalProviderSecret`). */
+  clearCache(): void {
+    this.runtimeConfigCache = undefined;
+    for (const provider of new Set([
+      ...this.providerSecretCache.keys(),
+      ...this.providerSecretInflight.keys(),
+    ])) {
+      this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
+    }
+    this.providerSecretCache.clear();
+    this.providerSecretInflight.clear();
+  }
+
+  /** Invalidate a cached provider API key immediately (e.g. after a 401/403 auth failure following key rotation). */
+  invalidateProviderSecret(provider: string): void {
+    this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
+    this.providerSecretCache.delete(provider);
+    this.providerSecretInflight.delete(provider);
   }
 
   headers(): Record<string, string> {
@@ -454,48 +589,63 @@ export class CoreClient {
   }
 
   /** Live runtime configuration snapshot (dynamic replay-safe tools, connectors, model routing, system prompts, limits). */
-  async runtimeConfig(timeoutMs = 30_000): Promise<
-    | {
-        model_provider?: string;
-        lead_model?: string;
-        specialist_model?: string;
-        openrouter_secret_stored?: boolean;
-        max_task_runtime_seconds?: number;
-        disabled_tools?: string[];
-        disabled_feature_tools?: string[];
-        replay_safe_tools?: string[];
-        system_prompts?: Record<string, string>;
-        /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
-        enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
-        model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
-        max_subagent_turns?: number;
-        max_concurrent_subagents?: number;
-        lead_thinking_level?: string;
-        subagent_thinking_level?: string;
-        connectors?: RuntimeConnectorConfig[];
+  async runtimeConfig(
+    timeoutMs = 30_000,
+    maxAgeMs = DEFAULT_RUNTIME_CONFIG_TTL_MS,
+  ): Promise<RuntimeConfigSnapshot | undefined> {
+    if (
+      maxAgeMs > 0 &&
+      this.runtimeConfigCache &&
+      Date.now() - this.runtimeConfigCache.fetchedAt < maxAgeMs
+    ) {
+      return this.runtimeConfigCache.value;
+    }
+    if (maxAgeMs > 0) {
+      let load = this.runtimeConfigInflight;
+      if (!load) {
+        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
+        const created = (async (): Promise<RuntimeConfigSnapshot | undefined> => {
+          const { status, data } = await this.request<RuntimeConfigSnapshot>(
+            "GET",
+            `${this.sessionUrl}/v1/config/runtime`,
+            undefined,
+            sharedTimeoutMs,
+          );
+          if (status === 200 && data) {
+            this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
+            return data;
+          }
+          return undefined;
+        })();
+        const tracked = created.finally(() => {
+          if (this.runtimeConfigInflight === tracked) {
+            this.runtimeConfigInflight = undefined;
+          }
+        });
+        // Prevent unhandled rejection if every caller times out before the shared fetch settles.
+        tracked.catch(() => undefined);
+        this.runtimeConfigInflight = tracked;
+        load = tracked;
       }
-    | undefined
-  > {
-    const { status, data } = await this.request<{
-      model_provider?: string;
-      lead_model?: string;
-      specialist_model?: string;
-      openrouter_secret_stored?: boolean;
-      max_task_runtime_seconds?: number;
-      disabled_tools?: string[];
-      disabled_feature_tools?: string[];
-      replay_safe_tools?: string[];
-      system_prompts?: Record<string, string>;
-      /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
-      enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
-      model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
-      max_subagent_turns?: number;
-      max_concurrent_subagents?: number;
-      lead_thinking_level?: string;
-      subagent_thinking_level?: string;
-      connectors?: RuntimeConnectorConfig[];
-    }>("GET", `${this.sessionUrl}/v1/config/runtime`, undefined, timeoutMs);
-    return status === 200 ? data : undefined;
+      const joined = load;
+      return withCallerTimeout(joined, timeoutMs, "core GET /v1/config/runtime", () => {
+        // Evict stuck flight so subsequent callers open a fresh request instead of piling onto a hung one.
+        if (this.runtimeConfigInflight === joined) {
+          this.runtimeConfigInflight = undefined;
+        }
+      });
+    }
+    const { status, data } = await this.request<RuntimeConfigSnapshot>(
+      "GET",
+      `${this.sessionUrl}/v1/config/runtime`,
+      undefined,
+      timeoutMs,
+    );
+    if (status === 200 && data) {
+      this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
+      return data;
+    }
+    return undefined;
   }
 
   /** The approvals and jobs that core still has open. Each should have a workflow. */
@@ -585,13 +735,69 @@ export class CoreClient {
   async getInternalProviderSecret(
     provider: "openrouter",
     timeoutMs = 30_000,
+    maxAgeMs = DEFAULT_PROVIDER_SECRET_TTL_MS,
   ): Promise<{ configured: boolean; api_key: string }> {
-    return this.ok(
+    if (maxAgeMs > 0) {
+      const hit = this.providerSecretCache.get(provider);
+      if (hit && Date.now() - hit.fetchedAt < maxAgeMs) {
+        return hit.value;
+      }
+      let load = this.providerSecretInflight.get(provider);
+      if (!load) {
+        const gen = this.providerSecretGen.get(provider) ?? 0;
+        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
+        const created = (async () => {
+          const res = await this.ok<{ configured: boolean; api_key: string }>(
+            "GET",
+            `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+            undefined,
+            sharedTimeoutMs,
+          );
+          if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
+            if (res.configured && res.api_key) {
+              this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
+            } else {
+              this.providerSecretCache.delete(provider);
+            }
+          }
+          return res;
+        })();
+        const tracked = created.finally(() => {
+          if (this.providerSecretInflight.get(provider) === tracked) {
+            this.providerSecretInflight.delete(provider);
+          }
+        });
+        tracked.catch(() => undefined);
+        this.providerSecretInflight.set(provider, tracked);
+        load = tracked;
+      }
+      const joined = load;
+      return withCallerTimeout(
+        joined,
+        timeoutMs,
+        `core GET /v1/internal/provider-secrets/${provider}`,
+        () => {
+          if (this.providerSecretInflight.get(provider) === joined) {
+            this.providerSecretInflight.delete(provider);
+          }
+        },
+      );
+    }
+    const gen = this.providerSecretGen.get(provider) ?? 0;
+    const res = await this.ok<{ configured: boolean; api_key: string }>(
       "GET",
       `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
       undefined,
       timeoutMs,
     );
+    if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
+      if (res.configured && res.api_key) {
+        this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
+      } else {
+        this.providerSecretCache.delete(provider);
+      }
+    }
+    return res;
   }
 
   /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route; task_id required). */

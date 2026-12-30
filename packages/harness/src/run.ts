@@ -2,12 +2,12 @@
  * One activation of a task's harness: open its storage under a lease, deliver any approval decisions and steers,
  * run until the answer settles or every live task is asleep (or cancelled), then close.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Api, Model, Usage } from "@earendil-works/pi-ai";
+import type { Api, CacheRetention, Model, Usage } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   AssistantEntry,
@@ -46,7 +46,7 @@ import {
   conclaveExtension,
   forRun,
 } from "./extension.ts";
-import { DEFAULT_THINKING_LEVEL, type PoolModel } from "./delegation.ts";
+import { defaultThinkingForRole, type PoolModel } from "./delegation.ts";
 import { answerWithMessage, isPassing, QuestionSettled } from "./questions.ts";
 import { settleSlots, SubagentSlots, subagentLimit } from "./slots.ts";
 import { loadFeatureTools } from "./tools/index.ts";
@@ -59,6 +59,7 @@ import {
   enabledModelPool,
   failureReason,
   isOpenRouterModelId,
+  isProviderAuthError,
   isValidThinkingLevel,
   modelsInForce,
   noUsableModel,
@@ -158,6 +159,8 @@ export type RunDeps = {
   toolDiscovery?: "deferred" | "eager";
   /** Subagents of one run that may work at once. Default: CONCLAVE_MAX_CONCURRENT_SUBAGENTS, else 3. */
   maxConcurrentSubagents?: number;
+  /** Skip redundant `core.getTask()` on normal completion when the caller (e.g. Temporal `finish`) immediately checks core. */
+  skipFinalTaskCheck?: boolean;
   openStorage?: (dir: string) => Promise<Storage>;
 };
 
@@ -182,10 +185,37 @@ export class ServerUnavailable extends Error {
 type DelegationConfig = {
   lead_thinking_level?: unknown;
   subagent_thinking_level?: unknown;
+  specialist_thinking_level?: unknown;
+  checker_thinking_level?: unknown;
+  extractor_thinking_level?: unknown;
+  watcher_thinking_level?: unknown;
+  researcher_thinking_level?: unknown;
+  reviewer_thinking_level?: unknown;
+  role_thinking_levels?: Record<string, unknown>;
   max_subagent_turns?: unknown;
   max_concurrent_subagents?: unknown;
   enabled_models?: { provider?: string; id?: string; name?: string; note?: string }[];
 };
+
+const NON_STEERABLE_ROLES = new Set(["extractor", "checker", "watcher"]);
+const SHORT_CACHE_ROLES = new Set(["extractor", "checker", "watcher"]);
+
+/** Whether a running task accepts interactive steer / follow-up messages. */
+export function isTaskSteerable(
+  task: Pick<TaskRecord, "agent_role" | "purpose" | "result_schema">,
+): boolean {
+  if (NON_STEERABLE_ROLES.has(task.agent_role)) return false;
+  const isWorkflow = task.purpose === "workflow" && !task.result_schema;
+  const isBackground =
+    Boolean(task.purpose && task.purpose !== "chat") || Boolean(task.result_schema);
+  return !isBackground || isWorkflow;
+}
+
+function resolveCacheRetentionSetting(role: string): CacheRetention {
+  const raw = process.env.PI_CACHE_RETENTION?.trim();
+  if (raw === "none" || raw === "short" || raw === "long") return raw;
+  return SHORT_CACHE_ROLES.has(role) ? "short" : "long";
+}
 
 function positiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : undefined;
@@ -255,24 +285,48 @@ function summarizeUsage(
   };
 }
 
-/** A provider's model IDs that a task's Pi Durable journal names, so a run that goes on never fails after config changes. */
-function persistedModels(dir: string, provider: "openrouter" | "amazon-bedrock"): string[] {
+type PersistedJournalState = {
+  hasMain: boolean;
+  openrouter: string[];
+  bedrock: string[];
+};
+
+const DOC_SIDECAR_RE = /^doc-\d+\.jsonl$/;
+const PROVIDER_FIRST_RE = /"provider"\s*:\s*"(openrouter|amazon-bedrock)"\s*,\s*"modelId"\s*:\s*"([^"]+)"/g;
+const MODEL_FIRST_RE = /"modelId"\s*:\s*"([^"]+)"\s*,\s*"provider"\s*:\s*"(openrouter|amazon-bedrock)"/g;
+
+/**
+ * Single async scan of a task's Pi Durable directory: detects `main.jsonl` and reads only `doc-*.jsonl` sidecars
+ * (where `pi.agent` stores conversation models) once in parallel to extract both OpenRouter and Bedrock model IDs.
+ */
+async function readPersistedJournalState(dir: string): Promise<PersistedJournalState> {
+  let files: string[];
   try {
-    const found = new Set<string>();
-    // A conversation's model is in a file of its own (doc-<n>.jsonl), next to main.jsonl.
-    for (const file of readdirSync(dir).filter((f) => f.endsWith(".jsonl"))) {
-      const raw = readFileSync(join(dir, file), "utf8");
-      for (const rx of [
-        `"provider"\\s*:\\s*"${provider}"\\s*,\\s*"modelId"\\s*:\\s*"([^"]+)"`,
-        `"modelId"\\s*:\\s*"([^"]+)"\\s*,\\s*"provider"\\s*:\\s*"${provider}"`,
-      ]) {
-        for (const m of raw.matchAll(new RegExp(rx, "g"))) found.add(m[1]!);
-      }
-    }
-    return [...found];
+    files = await readdir(dir);
   } catch {
-    return [];
+    return { hasMain: false, openrouter: [], bedrock: [] };
   }
+  const hasMain = files.includes("main.jsonl");
+  const docFiles = files.filter((f) => DOC_SIDECAR_RE.test(f));
+  if (!docFiles.length) return { hasMain, openrouter: [], bedrock: [] };
+
+  const openrouter = new Set<string>();
+  const bedrock = new Set<string>();
+  const contents = await Promise.all(
+    docFiles.map((file) => readFile(join(dir, file), "utf8").catch(() => "")),
+  );
+  for (const raw of contents) {
+    if (!raw || (!raw.includes("openrouter") && !raw.includes("amazon-bedrock"))) continue;
+    for (const m of raw.matchAll(PROVIDER_FIRST_RE)) {
+      if (m[1] === "openrouter") openrouter.add(m[2]!);
+      else bedrock.add(m[2]!);
+    }
+    for (const m of raw.matchAll(MODEL_FIRST_RE)) {
+      if (m[2] === "openrouter") openrouter.add(m[1]!);
+      else bedrock.add(m[1]!);
+    }
+  }
+  return { hasMain, openrouter: [...openrouter], bedrock: [...bedrock] };
 }
 
 /** Tool declarations for every server (built-in or dynamic connector) permitted in the root task's scope. */
@@ -508,6 +562,151 @@ export function writingOf(name: string, args: unknown): WritingProgress {
   return preview !== undefined ? { tool, lines, chars, preview } : { tool, lines, chars };
 }
 
+export type StreamEvent = Parameters<CoreClient["pushStream"]>[1];
+
+const EPHEMERAL_STREAM_KINDS = new Set<StreamEvent["kind"]>(["token", "thinking", "writing"]);
+
+/**
+ * Serializes stream POSTs (at most 1 in flight) while coalescing queued ephemeral `token`/`thinking`/`writing` frames
+ * into only the latest state. Prevents slow stream POSTs from building a backlog that stalls final answer delivery,
+ * while never dropping or reordering `activity`, `steer`, or `clear` events and keeping `delta` lossless.
+ */
+export class StreamCoalescer {
+  private readonly send: (taskId: string, event: StreamEvent) => Promise<void>;
+  private readonly queue: Array<{ taskId: string; event: StreamEvent; done: Array<() => void> }> = [];
+  private active?: Promise<void>;
+  private dispatchedText = new Map<string, string>();
+  private dispatchedThinking = new Map<string, string>();
+
+  constructor(send: (taskId: string, event: StreamEvent) => Promise<void>) {
+    this.send = send;
+  }
+
+  enqueue(taskId: string, event: StreamEvent): Promise<void> {
+    let resolveEvent!: () => void;
+    const eventDone = new Promise<void>((r) => {
+      resolveEvent = r;
+    });
+    const done: Array<() => void> = [resolveEvent];
+    if (event.kind === "activity") {
+      // Drop any superseded queued "writing" frames ahead of an activity event so finished steps never wait on writing.
+      for (let i = this.queue.length - 1; i >= 0; i--) {
+        if (this.queue[i]!.taskId === taskId && this.queue[i]!.event.kind === "writing") {
+          const [removed] = this.queue.splice(i, 1);
+          for (const fn of removed!.done) fn();
+        }
+      }
+      this.queue.push({ taskId, event, done });
+    } else if (event.kind === "clear") {
+      // Drop all unsent ephemeral frames for this task before clearing the card.
+      this.cancelEphemeral(taskId);
+      this.queue.push({ taskId, event, done });
+    } else if (EPHEMERAL_STREAM_KINDS.has(event.kind)) {
+      // Coalesce with any unsent trailing ephemeral frame of the same kind for this task (never crossing a barrier).
+      // Splice out the older slot and push the new frame to the tail so dispatched `seq` stays strictly monotonic
+      // across interleaved token/thinking/writing updates (avoiding core's `seq <= draft.seq` drop gate).
+      for (let i = this.queue.length - 1; i >= 0; i--) {
+        const item = this.queue[i]!;
+        if (!EPHEMERAL_STREAM_KINDS.has(item.event.kind)) break;
+        if (item.taskId === taskId && item.event.kind === event.kind) {
+          const [removed] = this.queue.splice(i, 1);
+          done.unshift(...removed!.done);
+          break;
+        }
+      }
+      this.queue.push({ taskId, event, done });
+    } else {
+      this.queue.push({ taskId, event, done });
+    }
+    void this.pump();
+    return eventDone;
+  }
+
+  /** Cancel queued-but-unsent `token`/`thinking`/`writing` frames (e.g. right before final answer delivery or clear). */
+  cancelEphemeral(taskId?: string): void {
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const item = this.queue[i]!;
+      if (EPHEMERAL_STREAM_KINDS.has(item.event.kind) && (taskId === undefined || item.taskId === taskId)) {
+        const [removed] = this.queue.splice(i, 1);
+        for (const fn of removed!.done) fn();
+      }
+    }
+  }
+
+  /** Wait until the current in-flight POST and all remaining queued events complete. */
+  async drain(): Promise<void> {
+    while (this.active) {
+      await this.active;
+    }
+  }
+
+  private prepareForDispatch(taskId: string, ev: StreamEvent): StreamEvent | undefined {
+    if (ev.kind === "clear") {
+      this.dispatchedText.delete(taskId);
+      this.dispatchedThinking.delete(taskId);
+      return ev;
+    }
+    if (ev.kind === "token" && typeof ev.text === "string") {
+      const prev = this.dispatchedText.get(taskId) ?? "";
+      if (ev.text === prev && !ev.reset) return undefined;
+      const isAppend = !ev.reset && ev.text.startsWith(prev);
+      const delta = isAppend ? ev.text.slice(prev.length) : ev.text;
+      const reset = Boolean(ev.reset) || (prev.length > 0 && !isAppend);
+      this.dispatchedText.set(taskId, ev.text);
+      return {
+        ...ev,
+        text: ev.text,
+        delta,
+        ...(reset ? { reset: true } : { reset: undefined }),
+      };
+    }
+    if (ev.kind === "thinking" && typeof ev.thinking === "string") {
+      const prev = this.dispatchedThinking.get(taskId) ?? "";
+      if (ev.thinking === prev && !ev.reset) return undefined;
+      const isAppend = !ev.reset && ev.thinking.startsWith(prev);
+      const delta = isAppend ? ev.thinking.slice(prev.length) : ev.thinking;
+      const reset = Boolean(ev.reset) || (prev.length > 0 && !isAppend);
+      this.dispatchedThinking.set(taskId, ev.thinking);
+      return {
+        ...ev,
+        thinking: ev.thinking,
+        delta,
+        ...(reset ? { reset: true } : { reset: undefined }),
+      };
+    }
+    return ev;
+  }
+
+  private pump(): Promise<void> {
+    if (!this.active) {
+      const run = (async () => {
+        while (this.queue.length > 0) {
+          const next = this.queue.shift()!;
+          const prepared = this.prepareForDispatch(next.taskId, next.event);
+          if (prepared) {
+            try {
+              await this.send(next.taskId, prepared);
+            } catch {
+              // Ephemeral live streaming must never fail durable task execution.
+            }
+          }
+          for (const fn of next.done) fn();
+        }
+      })();
+      // Clear `this.active` via a microtask `.finally` chained AFTER assignment so a synchronous
+      // skip-all loop can never clear `this.active` before the outer assignment stores the promise.
+      const tracked = run.finally(() => {
+        if (this.active === tracked) {
+          this.active = undefined;
+          if (this.queue.length > 0) void this.pump();
+        }
+      });
+      this.active = tracked;
+    }
+    return this.active;
+  }
+}
+
 export async function runHarness(
   input: RunInput,
   allDeps: RunDeps,
@@ -523,12 +722,15 @@ export async function runHarness(
       ? (task.result_schema ?? undefined)
       : undefined;
   // A background run answers to the feature that asked, not to the room, so nothing it does is streamed there.
-  // Otherwise everything streamed goes out one at a time, so a finished step never overtakes the writing of its call.
-  let streamed: Promise<void> = Promise.resolve();
+  // Otherwise frames go out one at a time with in-flight coalescing for token/thinking/writing updates so slow POSTs
+  // never build a backlog or let a finished step overtake the writing of its call.
   let pendingWriting: WritingProgress | undefined;
+  const coalescer = new StreamCoalescer((id, ev) =>
+    Promise.resolve(allDeps.core.pushStream?.(id, ev)),
+  );
   const pushStream: CoreClient["pushStream"] = (id, ev) => {
     if (ev.kind === "activity") pendingWriting = undefined;
-    return (streamed = streamed.then(() => allDeps.core.pushStream?.(id, ev)).catch(() => undefined));
+    return coalescer.enqueue(id, ev);
   };
   const deps: RunDeps = {
     ...allDeps,
@@ -542,6 +744,75 @@ export async function runHarness(
   };
   stopIfInterrupted();
   const def = agent(task.agent_role);
+  const dir = join(deps.harnessDir, input.rootTaskId);
+
+  let sawInit409 = false;
+  let sawTaskStopped = false;
+  const handleInitErr = <T>(label: string, fallback: T) => (err: unknown): T => {
+    if (err instanceof CoreHttpError && err.status === 409) {
+      sawInit409 = true;
+      return fallback;
+    }
+    if (!(err instanceof CoreHttpError && err.status === 404)) {
+      runLog.warn(`failed to fetch ${label}`, {
+        event: "harness.init_fetch_failed",
+        fields: { label, task_id: task.task_id },
+        error: err,
+      });
+    }
+    return fallback;
+  };
+
+  const inScope = (tool: string): boolean => (task.scope ?? []).some((p) => toolMatches(p, tool));
+  // Background runs receive only the room context their task scope explicitly permits (H4).
+  const wantRoomFiles = !isBackground || inScope("room_files.search") || inScope("room_files.read");
+  const wantMemories = !isBackground || inScope("memory.read");
+  const wantSkills = !isBackground || inScope("skills.load");
+  const wantCalculators =
+    (!isBackground || inScope("scenarios.list") || inScope("scenarios.run")) &&
+    (inScope("scenarios.list") || inScope("scenarios.run"));
+  const wantSlidePacks =
+    inScope("sandbox.office_create") ||
+    inScope("sandbox.office_slide_packs") ||
+    inScope("sandbox.office_slide_pack_inspect");
+  const wantHistory = !isBackground;
+  let calculatorsFailed = false;
+  // Without the list a run doesn't know what it must use, so one hiccup is not enough to go on without it.
+  const loadCalculators = async (): Promise<TaskCalculatorCatalogItem[]> => {
+    try {
+      return await deps.core.listTaskCalculators(task.task_id);
+    } catch (err) {
+      if (err instanceof CoreHttpError && err.status < 500) throw err;
+      await new Promise((r) => setTimeout(r, 400));
+      return deps.core.listTaskCalculators(task.task_id);
+    }
+  };
+
+  // Start independent startup I/O in parallel with runtimeConfig + connector discovery + secret hydration.
+  const roomContextPromise = Promise.all([
+    (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
+      handleInitErr("room-files", []),
+    ) ?? Promise.resolve([]),
+    (wantMemories ? deps.core.listTaskMemories?.(task.task_id, 10) : undefined)?.catch(
+      handleInitErr("memories", { memories: [], total_count: 0, truncated: false }),
+    ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
+    (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(
+      handleInitErr("skills", []),
+    ) ?? Promise.resolve([]),
+    (wantCalculators ? loadCalculators() : undefined)?.catch((err) => {
+      calculatorsFailed = !(err instanceof CoreHttpError && (err.status === 404 || err.status === 409));
+      return handleInitErr<TaskCalculatorCatalogItem[]>("calculators", [])(err);
+    }) ?? Promise.resolve([]),
+    (wantSlidePacks ? deps.core.listTaskSlidePacks?.(task.task_id) : undefined)?.catch(
+      handleInitErr<TaskSlidePackCatalogItem[]>("slide-packs", []),
+    ) ?? Promise.resolve([]),
+    // Room history is context for a conversation; for a background run it would only add labels and cost.
+    (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
+      handleInitErr("history", { turns: [], truncated: false, earlier_messages_hidden: false }),
+    ) ?? Promise.resolve({ turns: [], truncated: false, earlier_messages_hidden: false }),
+  ]);
+  const featureToolsPromise = loadFeatureTools(deps.core);
+
   let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
   try {
     rtCfg = await deps.core.runtimeConfig();
@@ -561,6 +832,51 @@ export async function runHarness(
       reason: "Failed to load runtime provider configuration from conclave-core",
     };
   }
+
+  // Use an activation-scoped Models instance on live workers so concurrent tasks never share or clobber API keys.
+  const activeModels = deps.models.forActivation
+    ? deps.models.forActivation()
+    : deps.models;
+
+  // Determine the effective provider (allowing live platform_config.model_provider switching on real workers).
+  const cfgProvider = rtCfg?.model_provider?.trim() ?? "";
+  const effectiveProvider =
+    activeModels.liveSwitchable && cfgProvider
+      ? cfgProvider === "bedrock"
+        ? "amazon-bedrock"
+        : cfgProvider === "openrouter"
+          ? "openrouter"
+          : "conclave-scripted"
+      : activeModels.model.provider;
+
+  // Overlap OpenRouter key hydration with connector secret fetches & MCP tool discovery!
+  const openRouterSecretPromise: Promise<{ key: string; error?: string }> = (async () => {
+    if (activeModels.liveSwitchable && rtCfg?.openrouter_secret_stored) {
+      try {
+        const sec = await deps.core.getInternalProviderSecret("openrouter");
+        if (sec.configured && sec.api_key.trim()) {
+          const key = sec.api_key.trim();
+          await activeModels.setOpenRouterKey?.(key);
+          return { key };
+        }
+        await activeModels.setOpenRouterKey?.(undefined);
+        return { key: "" };
+      } catch (err) {
+        if (effectiveProvider === "openrouter") {
+          return {
+            key: "",
+            error: `Failed to load stored OpenRouter API key from core: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+        return { key: "" };
+      }
+    }
+    if (activeModels.liveSwitchable) {
+      await activeModels.setOpenRouterKey?.(undefined);
+    }
+    return { key: "" };
+  })();
+
   const connectorMeta = new Map<string, RuntimeConnectorConfig>();
   const dynamicServers = new Map<string, DynamicServerConfig>();
   const disabledConnectors = new Set<string>();
@@ -628,13 +944,18 @@ export async function runHarness(
       catalogVersion: c.catalog_version ?? 0,
     });
   }
-  const { tools, unavailable: unavailableServers } = await discover(
-    task,
-    deps,
-    isBackground,
-    dynamicServers,
-    disabledConnectors,
-  );
+
+  const [
+    { tools, unavailable: unavailableServers },
+    openRouterSec,
+    [roomFiles, pinnedMemRes, taskSkills, taskCalculators, taskSlidePacks, historyRes],
+    featureTools,
+  ] = await Promise.all([
+    discover(task, deps, isBackground, dynamicServers, disabledConnectors),
+    openRouterSecretPromise,
+    roomContextPromise,
+    featureToolsPromise,
+  ]);
   const oneLine = (raw: string | undefined, maxLen: number): string =>
     (raw ?? "")
       .replace(/[\x00-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
@@ -645,69 +966,6 @@ export async function runHarness(
       .trim()
       .slice(0, maxLen);
 
-  let sawInit409 = false;
-  const handleInitErr = <T>(label: string, fallback: T) => (err: unknown): T => {
-    if (err instanceof CoreHttpError && err.status === 409) {
-      sawInit409 = true;
-      return fallback;
-    }
-    if (!(err instanceof CoreHttpError && err.status === 404)) {
-      runLog.warn(`failed to fetch ${label}`, {
-        event: "harness.init_fetch_failed",
-        fields: { label, task_id: task.task_id },
-        error: err,
-      });
-    }
-    return fallback;
-  };
-
-  const inScope = (tool: string): boolean => (task.scope ?? []).some((p) => toolMatches(p, tool));
-  // Background runs receive only the room context their task scope explicitly permits (H4).
-  const wantRoomFiles = !isBackground || inScope("room_files.search") || inScope("room_files.read");
-  const wantMemories = !isBackground || inScope("memory.read");
-  const wantSkills = !isBackground || inScope("skills.load");
-  const wantCalculators =
-    (!isBackground || inScope("scenarios.list") || inScope("scenarios.run")) &&
-    (inScope("scenarios.list") || inScope("scenarios.run"));
-  const wantSlidePacks =
-    inScope("sandbox.office_create") ||
-    inScope("sandbox.office_slide_packs") ||
-    inScope("sandbox.office_slide_pack_inspect");
-  const wantHistory = !isBackground;
-  let calculatorsFailed = false;
-  // Without the list a run doesn't know what it must use, so one hiccup is not enough to go on without it.
-  const loadCalculators = async (): Promise<TaskCalculatorCatalogItem[]> => {
-    try {
-      return await deps.core.listTaskCalculators(task.task_id);
-    } catch (err) {
-      if (err instanceof CoreHttpError && err.status < 500) throw err;
-      await new Promise((r) => setTimeout(r, 400));
-      return deps.core.listTaskCalculators(task.task_id);
-    }
-  };
-
-  const [roomFiles, pinnedMemRes, taskSkills, taskCalculators, taskSlidePacks, historyRes] = await Promise.all([
-    (wantRoomFiles ? deps.core.listRoomFiles(task.task_id) : undefined)?.catch(
-      handleInitErr("room-files", []),
-    ) ?? Promise.resolve([]),
-    (wantMemories ? deps.core.listTaskMemories?.(task.task_id, 10) : undefined)?.catch(
-      handleInitErr("memories", { memories: [], total_count: 0, truncated: false }),
-    ) ?? Promise.resolve({ memories: [], total_count: 0, truncated: false }),
-    (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(
-      handleInitErr("skills", []),
-    ) ?? Promise.resolve([]),
-    (wantCalculators ? loadCalculators() : undefined)?.catch((err) => {
-      calculatorsFailed = !(err instanceof CoreHttpError && (err.status === 404 || err.status === 409));
-      return handleInitErr<TaskCalculatorCatalogItem[]>("calculators", [])(err);
-    }) ?? Promise.resolve([]),
-    (wantSlidePacks ? deps.core.listTaskSlidePacks?.(task.task_id) : undefined)?.catch(
-      handleInitErr<TaskSlidePackCatalogItem[]>("slide-packs", []),
-    ) ?? Promise.resolve([]),
-    // Room history is context for a conversation; for a background run it would only add labels and cost.
-    (wantHistory ? deps.core.listTaskHistory?.(task.task_id, 16) : undefined)?.catch(
-      handleInitErr("history", { turns: [], truncated: false, earlier_messages_hidden: false }),
-    ) ?? Promise.resolve({ turns: [], truncated: false, earlier_messages_hidden: false }),
-  ]);
   // Pass2-H2: A benign member join advances space.current_epoch (returning 409 on room-context routes)
   // while leaving the task `running` so it can finish & deliver privately to its requester. Only cancel if
   // core confirms the task is no longer running!
@@ -823,76 +1081,10 @@ export async function runHarness(
     ? new Set(rtCfg.replay_safe_tools)
     : undefined;
 
-  // Use an activation-scoped Models instance on live workers so concurrent tasks never share or clobber API keys.
-  const activeModels = deps.models.forActivation
-    ? deps.models.forActivation()
-    : deps.models;
-
-  // Determine the effective provider (allowing live platform_config.model_provider switching on real workers).
-  const cfgProvider = rtCfg?.model_provider?.trim() ?? "";
-  const effectiveProvider =
-    activeModels.liveSwitchable && cfgProvider
-      ? cfgProvider === "bedrock"
-        ? "amazon-bedrock"
-        : cfgProvider === "openrouter"
-          ? "openrouter"
-          : "conclave-scripted"
-      : activeModels.model.provider;
-
-  // Hydrate the stored OpenRouter key whenever one is stored (even if provider just switched away),
-  // so previously parked OpenRouter runs resuming on a fresh worker can still authenticate cleanly!
-  let resolvedOpenRouterKey = "";
-  if (activeModels.liveSwitchable && rtCfg?.openrouter_secret_stored) {
-    try {
-      const sec = await deps.core.getInternalProviderSecret("openrouter");
-      if (sec.configured && sec.api_key.trim()) {
-        resolvedOpenRouterKey = sec.api_key.trim();
-        await activeModels.setOpenRouterKey?.(resolvedOpenRouterKey);
-      } else {
-        await activeModels.setOpenRouterKey?.(undefined);
-      }
-    } catch (err) {
-      if (effectiveProvider === "openrouter") {
-        return {
-          kind: "failed",
-          reason: `Failed to load stored OpenRouter API key from core: ${err instanceof Error ? err.message : String(err)}`,
-        };
-      }
-    }
-  } else if (activeModels.liveSwitchable) {
-    await activeModels.setOpenRouterKey?.(undefined);
+  if (openRouterSec.error) {
+    return { kind: "failed", reason: openRouterSec.error };
   }
-
-  const dir = join(deps.harnessDir, input.rootTaskId);
-  const persistedOR = persistedModels(dir, "openrouter");
-  const isResume =
-    Boolean(input.decisions?.length) ||
-    existsSync(join(dir, "main.jsonl"));
-
-  // Re-register any custom model IDs persisted in the journal before opening the Harness so
-  // approval resumes NEVER fail with `no_model` even if platform_config changed mid-sleep!
-  for (const mid of persistedOR) {
-    activeModels.ensureOpenRouterModel?.(mid, true);
-  }
-  for (const mid of persistedModels(dir, "amazon-bedrock")) {
-    activeModels.ensureBedrockModel?.(mid, baseModelOf(mid, rtCfg));
-  }
-  if (isResume && input.modelId?.trim() && isOpenRouterModelId(input.modelId.trim())) {
-    activeModels.ensureOpenRouterModel?.(input.modelId.trim(), true);
-  }
-
-  // Only fail on missing OpenRouter API key if this is a fresh OpenRouter run OR a resume whose journal uses OpenRouter.
-  const resumeUsesOpenRouter = !isResume || persistedOR.length > 0;
-  if (effectiveProvider === "openrouter" && resumeUsesOpenRouter) {
-    const envKey = process.env.OPENROUTER_API_KEY?.trim() || "";
-    if (!resolvedOpenRouterKey && !envKey) {
-      return {
-        kind: "failed",
-        reason:
-          "OpenRouter is selected as the model provider, but no OpenRouter API key is configured. Add a key in Admin -> Platform or set OPENROUTER_API_KEY.",
-      };
-    }
-  }
+  const resolvedOpenRouterKey = openRouterSec.key;
 
   const cfg = (rtCfg ?? {}) as DelegationConfig;
   const requestedModelId = input.modelId?.trim() || undefined;
@@ -900,8 +1092,25 @@ export async function runHarness(
     ? input.thinkingLevel
     : undefined;
   const configuredThinking = (role: string): ThinkingLevel | undefined => {
-    const level = role === "lead" ? cfg.lead_thinking_level : role === "subagent" ? cfg.subagent_thinking_level : undefined;
-    return isValidThinkingLevel(level) ? level : undefined;
+    const byMap = cfg.role_thinking_levels?.[role];
+    if (isValidThinkingLevel(byMap)) return byMap;
+    const direct =
+      role === "lead"
+        ? cfg.lead_thinking_level
+        : role === "subagent"
+          ? cfg.subagent_thinking_level
+          : role === "checker"
+            ? cfg.checker_thinking_level ?? cfg.specialist_thinking_level
+            : role === "extractor"
+              ? cfg.extractor_thinking_level ?? cfg.specialist_thinking_level
+              : role === "watcher"
+                ? cfg.watcher_thinking_level ?? cfg.specialist_thinking_level
+                : role === "researcher"
+                  ? cfg.researcher_thinking_level ?? cfg.specialist_thinking_level
+                  : role === "reviewer"
+                    ? cfg.reviewer_thinking_level ?? cfg.specialist_thinking_level
+                    : cfg.specialist_thinking_level;
+    return isValidThinkingLevel(direct) ? direct : undefined;
   };
   // Somebody has to have asked for it: a model the catalog doesn't know may not take a reasoning level at all.
   const enableDynamicReasoning = (
@@ -1017,17 +1226,12 @@ export async function runHarness(
     role: string,
     ref: ModelRef,
   ): ThinkingLevel | undefined => {
-    const wanted = requestedThinking ?? configuredThinking(role) ?? DEFAULT_THINKING_LEVEL;
+    const wanted = requestedThinking ?? configuredThinking(role) ?? defaultThinkingForRole(role);
     const modelObj = activeModels.models.getModel(ref.provider, ref.modelId);
     if (!modelObj) return wanted === "off" ? "off" : undefined;
     return clampThinkingLevel(modelObj, wanted) as ThinkingLevel;
   };
   const precheckedRootModel = resolveModelForRole(def.role);
-  // On approval resume, the conversation keeps its persisted model from activation #1; only fail
-  // invalidModelReason when starting a brand-new run (not when an admin switched providers mid-wait).
-  if (invalidModelReason && !isResume) {
-    return { kind: "failed", reason: invalidModelReason };
-  }
 
   // The models an admin enabled for the provider in use: `enabledModelPool` knows which list that is, and leaves out what
   // can't run here. A provider it doesn't know (a test's) gets the list as core sent it. With none to be had, the pool
@@ -1065,6 +1269,9 @@ export async function runHarness(
   /** Why a conversation stopped. What the provider said may name accounts and roles, so it is scrubbed in logs. */
   const explainFailure = (reason: string, detail: unknown, ref: ModelRef | undefined): string => {
     if (reason === "model_error") {
+      if (ref?.provider === "openrouter" && isProviderAuthError(detail)) {
+        allDeps.core.invalidateProviderSecret?.("openrouter");
+      }
       runLog.warn(`${ref?.modelId ?? "the model"} failed in task ${task.task_id}`, {
         event: "harness.model_error",
         fields: { task_id: task.task_id, provider: ref?.provider, model_id: ref?.modelId },
@@ -1088,7 +1295,6 @@ export async function runHarness(
     if (typeof custom === "string" && custom.trim()) return custom;
     return agent(role).instructions;
   };
-  const featureTools = await loadFeatureTools(deps.core);
   let recordUsage: (key: string, usage: Usage) => Promise<void> = async () => {};
   let turn: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
@@ -1147,6 +1353,9 @@ export async function runHarness(
     stopping: stopping.signal,
     recordUsage: (key, usage) => recordUsage(key, usage),
     maxConcurrentSubagents: maxSubagents,
+    onTaskStopped: () => {
+      sawTaskStopped = true;
+    },
   });
   const registry = createRegistry();
   registry.install(conclave.extension);
@@ -1160,6 +1369,10 @@ export async function runHarness(
     void lease.renew().catch(() => undefined);
     deps.heartbeat?.();
   }, 10_000);
+  const releaseEarly = async () => {
+    clearInterval(renew);
+    await lease.release().catch(() => undefined);
+  };
   const tokenBudget =
     typeof task.token_budget === "number" &&
     Number.isFinite(task.token_budget) &&
@@ -1171,12 +1384,50 @@ export async function runHarness(
   let quietTimer: NodeJS.Timeout | undefined;
   let steerTimer: NodeJS.Timeout | undefined;
   let budgetTimer: NodeJS.Timeout | undefined;
-  let tokenBudgetTimer: NodeJS.Timeout | undefined;
   const onWake = (wake: Wake) => {
     if (!wake.active) quiet();
   };
   let harness: Harness;
   try {
+    // Scan the task's Pi Durable directory AFTER acquiring the lease so lease takeover never reads
+    // stale `isResume` or persisted models from before the previous holder's final writes.
+    const journalState = await readPersistedJournalState(dir);
+    const persistedOR = journalState.openrouter;
+    const isResume = Boolean(input.decisions?.length) || journalState.hasMain;
+
+    // Re-register any custom model IDs persisted in the journal before opening the Harness so
+    // approval resumes NEVER fail with `no_model` even if platform_config changed mid-sleep!
+    for (const mid of persistedOR) {
+      activeModels.ensureOpenRouterModel?.(mid, true);
+    }
+    for (const mid of journalState.bedrock) {
+      activeModels.ensureBedrockModel?.(mid, baseModelOf(mid, rtCfg));
+    }
+    if (isResume && input.modelId?.trim() && isOpenRouterModelId(input.modelId.trim())) {
+      activeModels.ensureOpenRouterModel?.(input.modelId.trim(), true);
+    }
+
+    // Only fail on missing OpenRouter API key if this is a fresh OpenRouter run OR a resume whose journal uses OpenRouter.
+    const resumeUsesOpenRouter = !isResume || persistedOR.length > 0;
+    if (effectiveProvider === "openrouter" && resumeUsesOpenRouter) {
+      const envKey = process.env.OPENROUTER_API_KEY?.trim() || "";
+      if (!resolvedOpenRouterKey && !envKey) {
+        await releaseEarly();
+        return {
+          kind: "failed",
+          reason:
+            "OpenRouter is selected as the model provider, but no OpenRouter API key is configured. Add a key in Admin -> Platform or set OPENROUTER_API_KEY.",
+        };
+      }
+    }
+
+    // On approval resume, the conversation keeps its persisted model from activation #1; only fail
+    // invalidModelReason when starting a brand-new run (not when an admin switched providers mid-wait).
+    if (invalidModelReason && !isResume) {
+      await releaseEarly();
+      return { kind: "failed", reason: invalidModelReason };
+    }
+
     const storage = fenced(
       await (
         deps.openStorage ??
@@ -1192,14 +1443,19 @@ export async function runHarness(
         onWake,
         identity: { attribution: null },
         telemetry: otelTelemetry(),
-        settings: { toolExecution: "parallel", retry: { maxRetries: 3 } },
+        settings: {
+          toolExecution: "parallel",
+          retry: { maxRetries: 3 },
+          stream: { cacheRetention: resolveCacheRetentionSetting(def.role) },
+          // Keep ephemeral streaming drafts in memory until turn/tool boundaries or close (avoids 1s EFS fsync storms).
+          progress: { persistWithinMs: Infinity },
+        },
       },
       context,
     );
   } catch (err) {
     // Without this the timer would keep the lease alive for as long as this process runs, and no retry could get in.
-    clearInterval(renew);
-    await lease.release().catch(() => undefined);
+    await releaseEarly();
     throw err;
   }
   let abortedBySignal = false;
@@ -1528,7 +1784,12 @@ export async function runHarness(
       }
     };
     for (const s of input.steers ?? []) await applySteer(s);
-    if (deps.steers) {
+    const steerable = isTaskSteerable({
+      agent_role: def.role,
+      purpose: task.purpose,
+      result_schema: task.result_schema,
+    });
+    if (deps.steers && steerable) {
       steerTimer = setInterval(() => {
         void deps
           .steers!.pendingSteers(input.rootTaskId)
@@ -1628,7 +1889,6 @@ export async function runHarness(
         end() {},
       });
       detachCommitObserver = () => commitObs.detach();
-      tokenBudgetTimer = setInterval(checkTokenBudget, 500);
     }
 
     // A subagent that ended without giving its slot back (its last worker died on it) must not hold up those in line.
@@ -1697,8 +1957,6 @@ export async function runHarness(
     runSettled = true;
     detachCommitObserver?.();
     detachCommitObserver = undefined;
-    clearInterval(tokenBudgetTimer);
-    tokenBudgetTimer = undefined;
 
     if (abortedBySignal || deps.signal?.aborted) {
       return { kind: "cancelled", usage: await captureUsage(false) };
@@ -1712,11 +1970,15 @@ export async function runHarness(
     }
     if (settled?.status === "done" && settled.type === "input") {
       // If the task was cancelled or revoked mid-turn (e.g. MintDenied terminate), never return "done".
-      const latest = await deps.core
-        .getTask(input.rootTaskId)
-        .catch(() => undefined);
-      if (latest && latest.status === "cancelled") {
-        return { kind: "cancelled", usage: await captureUsage(false) };
+      // When invoked via Temporal `activate()` -> `finish()`, `finish()` immediately verifies status via core.getTask(),
+      // so skip the redundant check here unless this activation saw a stop/409 signal.
+      if (!deps.skipFinalTaskCheck || sawTaskStopped || sawInit409) {
+        const latest = await deps.core
+          .getTask(input.rootTaskId)
+          .catch(() => undefined);
+        if (latest && latest.status === "cancelled") {
+          return { kind: "cancelled", usage: await captureUsage(false) };
+        }
       }
       const entry = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
@@ -1732,19 +1994,20 @@ export async function runHarness(
         };
       }
       const finalText = answerText(entry?.model?.[0]);
-      if (finalText && finalText !== lastSentText) {
-        const isAppend = finalText.startsWith(lastSentText);
-        const reset = lastSentText.length > 0 && !isAppend;
+      // Cancel any superseded streaming deltas so final answer delivery never stalls behind queued partials.
+      clearTimeout(streamFlushTimer);
+      streamFlushTimer = undefined;
+      coalescer.cancelEphemeral(task.root_task_id);
+      if (finalText) {
         enqueueStream({
           kind: "token",
           seq: nextSeq(),
           role: def.role,
           text: finalText,
-          delta: isAppend ? finalText.slice(lastSentText.length) : finalText,
-          ...(reset ? { reset: true } : {}),
+          delta: finalText,
         });
       }
-      await streamed;
+      await coalescer.drain();
       const result = resultSchema ? (seen?.result ?? jsonFromText(finalText)) : undefined;
       if (resultSchema && result === undefined) {
         return {
@@ -1794,8 +2057,9 @@ export async function runHarness(
         ).length;
       // Clear ephemeral draft while parked for approval so the card doesn't sit stale (M1).
       clearTimeout(streamFlushTimer);
+      streamFlushTimer = undefined;
       enqueueStream({ kind: "clear" });
-      await streamed;
+      await coalescer.drain();
       return {
         kind: "asleep",
         wakeAt: harness.wake().at,
@@ -1818,7 +2082,6 @@ export async function runHarness(
     clearTimeout(quietTimer);
     clearTimeout(budgetTimer);
     clearTimeout(streamFlushTimer);
-    clearInterval(tokenBudgetTimer);
     clearInterval(steerTimer);
     clearInterval(renew);
     detachCommitObserver?.();

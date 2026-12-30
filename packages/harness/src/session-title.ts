@@ -12,6 +12,7 @@ import {
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_MODEL_ID,
   isOpenRouterModelId,
+  isProviderAuthError,
   modelsInForce,
   type ConclaveModels,
   type RuntimeModelConfig,
@@ -211,6 +212,7 @@ export async function generateSessionTitle(
   const prompt = input.prompt.trim();
   if (!prompt) return { status: "skipped", reason: "empty_prompt" };
 
+  let effectiveProviderForCatch = "";
   try {
     const activeModels = deps.models.forActivation ? deps.models.forActivation() : deps.models;
     let rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
@@ -234,6 +236,7 @@ export async function generateSessionTitle(
             ? "openrouter"
             : "conclave-scripted"
         : activeModels.model.provider;
+    effectiveProviderForCatch = effectiveProvider;
 
     // Skip the offline demo planner (keep core's deterministic fallback title); allow non-live faux test models.
     if (effectiveProvider === "conclave-scripted" && activeModels.liveSwitchable) {
@@ -306,6 +309,13 @@ export async function generateSessionTitle(
 
     // Reject truncated ("length"), failed ("error"), or aborted outputs so garbage never becomes a session title.
     if (message.stopReason !== "stop") {
+      if (
+        model.provider === "openrouter" &&
+        message.stopReason === "error" &&
+        isProviderAuthError((message as { errorMessage?: unknown }).errorMessage)
+      ) {
+        deps.core.invalidateProviderSecret?.("openrouter");
+      }
       return { status: "skipped", reason: message.stopReason };
     }
     const rawText = message.content
@@ -319,6 +329,9 @@ export async function generateSessionTitle(
       ? { status: "updated", title: applied.name }
       : { status: "unchanged", title: applied.name };
   } catch (err) {
+    if (effectiveProviderForCatch === "openrouter" && isProviderAuthError(err)) {
+      deps.core.invalidateProviderSecret?.("openrouter");
+    }
     titleLog.warn(`session title generation skipped for ${input.rootTaskId}`, {
       event: "session_title.skipped",
       fields: { task_id: input.rootTaskId },

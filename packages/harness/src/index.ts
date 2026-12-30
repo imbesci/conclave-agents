@@ -1,4 +1,5 @@
 export {
+  clearProjectedTokenCache,
   CoreClient,
   CoreHttpError,
   BrokerUnavailable,
@@ -8,13 +9,26 @@ export {
   type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
+  type RuntimeConfigSnapshot,
   type SupervisedWork,
   type QuestionOutcome,
   type QuestionWake,
   type TaskCalculatorCatalogItem,
   type TaskRecord,
 } from "./core.ts";
-export { ApprovalDecided, ConclaveSeen, ConclaveTask, conclaveExtension, forRun, isReplaySafe, piToolName, REPLAY_SAFE_TOOLS, SUBMIT_RESULT } from "./extension.ts";
+export {
+  ApprovalDecided,
+  ConclaveSeen,
+  ConclaveTask,
+  conclaveExtension,
+  forRun,
+  isReplaySafe,
+  piToolName,
+  reorderSystemSectionsForCache,
+  REPLAY_SAFE_TOOLS,
+  splitSystemPromptCacheBlocks,
+  SUBMIT_RESULT,
+} from "./extension.ts";
 export { assertSafeConnectorUrl, BUILTIN_MCP_SERVERS, McpBridge, parseServers, resolveMcpCallTimeout, type McpTool } from "./mcp.ts";
 export { isBedrockModelId } from "./bedrock-models.ts";
 export {
@@ -23,6 +37,7 @@ export {
   enabledModelPool,
   isEnabledModel,
   isOpenRouterModelId,
+  isProviderAuthError,
   isValidThinkingLevel,
   keywords,
   listAvailableModels,
@@ -36,12 +51,15 @@ export {
   type ThinkingLevel,
 } from "./models.ts";
 export {
+  isTaskSteerable,
   runHarness,
   RunInterrupted,
   ServerUnavailable,
+  StreamCoalescer,
   type RunDeps,
   type RunInput,
   type RunOutcome,
+  type StreamEvent,
   type TaskUsageSummary,
 } from "./run.ts";
 export {

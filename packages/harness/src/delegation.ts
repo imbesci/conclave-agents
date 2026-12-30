@@ -14,6 +14,17 @@ export type PoolModel = { provider: string; id: string; name: string; note: stri
 
 /** What a conversation thinks with when neither the person nor an admin set a level. */
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
+/** Default thinking levels for lightweight mechanical background specialist roles. */
+export const BACKGROUND_ROLE_DEFAULT_THINKING: Readonly<Record<string, ThinkingLevel>> = {
+  checker: "low",
+  extractor: "low",
+  watcher: "low",
+};
+
+export function defaultThinkingForRole(role: string): ThinkingLevel {
+  return BACKGROUND_ROLE_DEFAULT_THINKING[role] ?? DEFAULT_THINKING_LEVEL;
+}
+
 /** The most turns a subagent gets when the platform sets no other limit. */
 export const MAX_SUBAGENT_TURNS = 40;
 
@@ -97,7 +108,7 @@ export const ConclaveSubagents = defineDoc<{
   history: "latest",
   fork: "initial",
   initial: () => ({ byTask: {} }),
-  checkpointWhen: () => true,
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 });
 
 /** How often the model of this conversation answered. A follow-up's history starts in the conversation it goes on from,

@@ -173,17 +173,60 @@ const CURATED_BEDROCK: ReadonlyArray<{
   { id: "amazon.nova-2-lite-v1:0", name: "Amazon Nova 2 Lite", group: "Amazon" },
 ];
 
+let cachedBaseOpenRouter: ReturnType<typeof openrouterProvider> | undefined;
 let cachedOpenRouterById: Map<string, Model<Api>> | undefined;
+
+function baseOpenRouterProvider(): ReturnType<typeof openrouterProvider> {
+  return (cachedBaseOpenRouter ??= openrouterProvider());
+}
 
 function openrouterCatalogMap(): Map<string, Model<Api>> {
   if (!cachedOpenRouterById) {
     cachedOpenRouterById = new Map(
-      openrouterProvider()
+      baseOpenRouterProvider()
         .getModels()
         .map((m) => [m.id, m]),
     );
   }
   return cachedOpenRouterById;
+}
+
+type PreparedOpenRouterBase = {
+  base: ReturnType<typeof openrouterProvider>;
+  effectiveBaseUrl: string;
+  models: Model<"anthropic-messages" | "openai-completions">[];
+  allModels: ReturnType<NonNullable<ReturnType<typeof openrouterProvider>["getAllModels"]>>;
+  byId: Map<string, Model<"anthropic-messages" | "openai-completions">>;
+};
+
+const preparedOpenRouterCache = new Map<string, PreparedOpenRouterBase>();
+
+function getPreparedOpenRouterBase(customBaseUrl: string | undefined): PreparedOpenRouterBase {
+  const key = customBaseUrl ?? "";
+  const hit = preparedOpenRouterCache.get(key);
+  if (hit) return hit;
+
+  const base = baseOpenRouterProvider();
+  const effectiveBaseUrl = customBaseUrl ?? base.baseUrl ?? "https://openrouter.ai/api/v1";
+  const applyBase = <T extends Model<Api>>(m: T): T => ({
+    ...m,
+    ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
+    maxTokens: Math.min(m.maxTokens, MAX_OUTPUT_TOKENS),
+  });
+  const models = base.getModels().map((m) => applyBase(m));
+  const rawAll = base.getAllModels ? base.getAllModels() : base.getModels();
+  const allModels = rawAll.map((m) =>
+    "maxTokens" in m ? applyBase(m as Model<Api>) : m,
+  ) as ReturnType<NonNullable<typeof base.getAllModels>>;
+  const byId = new Map(models.map((m) => [m.id, m]));
+  const prepared: PreparedOpenRouterBase = { base, effectiveBaseUrl, models, allModels, byId };
+  // Keep cache bounded if tests sweep arbitrary OPENROUTER_BASE_URL values.
+  if (preparedOpenRouterCache.size >= 16) {
+    const oldest = preparedOpenRouterCache.keys().next().value;
+    if (oldest !== undefined) preparedOpenRouterCache.delete(oldest);
+  }
+  preparedOpenRouterCache.set(key, prepared);
+  return prepared;
 }
 
 function modelGroupFromId(id: string): string {
@@ -470,6 +513,26 @@ const BEDROCK_REFUSED_RE =
   /AccessDenied|not authorized|don.t have access|ResourceNotFound|could not resolve the foundation model|model identifier is invalid|invalid model identifier|on-demand throughput|end of its life/i;
 const BEDROCK_CREDENTIALS_RE = /UnrecognizedClient|ExpiredToken|InvalidSignature|security token|could not load credentials/i;
 
+/** Whether a provider error detail indicates an HTTP 401/403 authentication failure (e.g. rotated/revoked API key). */
+export function isProviderAuthError(detail: unknown): boolean {
+  if (detail && typeof detail === "object") {
+    const rec = detail as {
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      message?: unknown;
+      error?: unknown;
+    };
+    for (const val of [rec.status, rec.statusCode, rec.code]) {
+      if (val === 401 || val === 403 || val === "401" || val === "403") return true;
+    }
+    if (rec.error !== undefined && isProviderAuthError(rec.error)) return true;
+    if (typeof rec.message === "string" && isProviderAuthError(rec.message)) return true;
+  }
+  const said = typeof detail === "string" ? detail : detail == null ? "" : JSON.stringify(detail);
+  return /(?:^\s*|(?:http|status|statusCode|code|error)["']?\s*[:=(]?\s*)(401|403)\b/i.test(said);
+}
+
 /** Why a run stopped, in words for the person who asked. */
 export function failureReason(reason: string, detail?: unknown, model?: { provider: string; name: string }): string {
   if (reason !== "model_error") return reason;
@@ -491,18 +554,23 @@ export function failureReason(reason: string, detail?: unknown, model?: { provid
 }
 
 function createConclaveOpenRouterProvider() {
-  const base = openrouterProvider();
   const customBaseUrl =
     process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") || undefined;
-  const effectiveBaseUrl =
-    customBaseUrl ?? base.baseUrl ?? "https://openrouter.ai/api/v1";
+  const {
+    base,
+    effectiveBaseUrl,
+    models: baseModels,
+    allModels: baseAllModels,
+    byId: baseById,
+  } = getPreparedOpenRouterBase(customBaseUrl);
   const dynamicModels = new Map<string, Model<"openai-completions">>();
+  let mergedModels: Model<"anthropic-messages" | "openai-completions">[] = baseModels;
+  let mergedAllModels = baseAllModels;
 
-  const applyBase = <T extends Model<Api>>(m: T): T => ({
-    ...m,
-    ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
-    maxTokens: Math.min(m.maxTokens, MAX_OUTPUT_TOKENS),
-  });
+  const rebuildMerged = () => {
+    mergedModels = [...baseModels, ...dynamicModels.values()];
+    mergedAllModels = [...baseAllModels, ...dynamicModels.values()];
+  };
 
   const ensureModel = (
     rawId: string,
@@ -510,8 +578,8 @@ function createConclaveOpenRouterProvider() {
   ): Model<Api> | undefined => {
     const id = rawId.trim();
     if (!id || !OPENROUTER_MODEL_ID_RE.test(id)) return undefined;
-    const existing = base.getModels().find((m) => m.id === id);
-    if (existing) return applyBase(existing);
+    const existing = baseById.get(id);
+    if (existing) return existing;
     const isDynamicGemini = DYNAMIC_GEMINI_RE.test(id);
     let dyn = dynamicModels.get(id);
     if (!dyn) {
@@ -538,9 +606,11 @@ function createConclaveOpenRouterProvider() {
         maxTokens: 16_384,
       };
       dynamicModels.set(id, dyn);
+      rebuildMerged();
     } else if (enableReasoning && !dyn.reasoning) {
       dyn = { ...dyn, reasoning: true };
       dynamicModels.set(id, dyn);
+      rebuildMerged();
     }
     return dyn;
   };
@@ -548,16 +618,8 @@ function createConclaveOpenRouterProvider() {
   const provider: Provider<"anthropic-messages" | "openai-completions"> = {
     ...base,
     baseUrl: effectiveBaseUrl,
-    getModels: () => [
-      ...base.getModels().map((m) => applyBase(m)),
-      ...dynamicModels.values(),
-    ],
-    getAllModels: () => [
-      ...(base.getAllModels ? base.getAllModels() : base.getModels()).map((m) =>
-        "maxTokens" in m ? applyBase(m as Model<Api>) : m,
-      ) as ReturnType<NonNullable<typeof base.getAllModels>>,
-      ...dynamicModels.values(),
-    ],
+    getModels: () => mergedModels,
+    getAllModels: () => mergedAllModels,
   };
 
   return { provider, ensureModel };

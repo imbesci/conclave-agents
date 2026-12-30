@@ -93,6 +93,7 @@ export async function activate(input: RunInput): Promise<RunOutcome> {
           signal: cancelled.signal,
           interrupted: interrupted.signal,
           allowPartialServers: ctx.info.attempt >= SERVER_WAIT_ATTEMPTS,
+          skipFinalTaskCheck: true,
         });
       } catch (err) {
         if (err instanceof ServerUnavailable && ctx.info.attempt >= SERVER_WAIT_ATTEMPTS) {
@@ -172,7 +173,11 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     }
     const current = await orStop(core.getTask(rootTaskId));
     if (current.status !== "running") {
-      // Task was cancelled or revoked while finishing; discard its output without delivering.
+      // Task was cancelled or stopped while finishing; discard output without delivering,
+      // but still record accrued usage without overwriting its terminal status.
+      if (usage && (current.status === "cancelled" || current.status === "failed")) {
+        await setStatus(core, rootTaskId, current.status, usage);
+      }
       return;
     }
     if (!current.purpose) throw new Error("core did not say what this run was for");

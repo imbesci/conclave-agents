@@ -432,6 +432,8 @@ type Deps = {
   recordUsage?: (key: string, usage: Usage) => Promise<void>;
   /** Subagents of one run that may work at once; the others wait their turn. */
   maxConcurrentSubagents?: number;
+  /** Called if a tool call observes task cancellation/revocation (e.g. MintDenied stopped or 409). */
+  onTaskStopped?: () => void;
 };
 
 function text(s: string) {
@@ -691,6 +693,58 @@ function reportStep(
   return { pushed, saved };
 }
 
+/** Serializes Postgres step upserts per tool call so non-blocking "running" writes never race final status writes. */
+function makeStepRecorder(
+  deps: Deps,
+  task: Pick<ConclaveTaskDoc, "taskId" | "rootTaskId" | "role">,
+  step: StepShown,
+): (status: StepStatus, info?: StepLogInfo) => Promise<void> {
+  let pgChain: Promise<void> = Promise.resolve();
+  return (status: StepStatus, info: StepLogInfo = {}): Promise<void> => {
+    const argsPreview = info.argsPreview ?? step.argsPreview;
+    const endedAt = status === "done" || status === "failed" ? new Date().toISOString() : undefined;
+    void deps.core
+      .pushStream?.(task.taskId, {
+        kind: "activity",
+        step_id: step.stepId,
+        tool: step.tool,
+        label: step.label,
+        role: task.role,
+        status,
+        ...(step.title ? { title: step.title } : {}),
+        ...(step.startedAt ? { started_at: step.startedAt } : {}),
+        ...(endedAt ? { ended_at: endedAt } : {}),
+        ...(step.childTaskId ? { child_task_id: step.childTaskId } : {}),
+        ...(argsPreview ? { args_preview: argsPreview } : {}),
+        ...(info.detail ? { detail: info.detail } : {}),
+        ...(info.error ? { error: info.error } : {}),
+      })
+      ?.catch?.(() => undefined);
+    if (!deps.steps) return pgChain;
+    const record: TaskStep = {
+      stepId: step.stepId,
+      rootTaskId: task.rootTaskId || task.taskId,
+      taskId: task.taskId,
+      role: task.role,
+      tool: step.tool,
+      label: step.label,
+      replaySafe: step.replaySafe,
+      status,
+      ...(step.title ? { title: step.title } : {}),
+      ...(step.startedAt ? { startedAt: step.startedAt } : {}),
+      ...(endedAt ? { endedAt } : {}),
+      ...(step.childTaskId ? { childTaskId: step.childTaskId } : {}),
+      ...(argsPreview ? { argsPreview } : {}),
+      ...(info.detail ? { detail: info.detail } : {}),
+      ...(info.error ? { error: info.error } : {}),
+    };
+    pgChain = pgChain
+      .then(() => deps.steps!.upsertStep(record))
+      .catch(() => undefined);
+    return pgChain;
+  };
+}
+
 /** Shows and saves how a `delegate` call stands, on the lead's task. */
 function recordDelegateStep(
   deps: Deps,
@@ -818,7 +872,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
         argsPreview: summarizeArgs(full, args),
         startedAt,
       };
-      const recordStep = (status: StepStatus, info?: StepLogInfo) => reportStep(deps, task, step, status, info).saved;
+      const recordStep = makeStepRecorder(deps, task, step);
 
       const decision = await approvalDecision(api, context);
       if (decision === "expired") {
@@ -837,7 +891,9 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           isError: true,
         };
       }
-      await recordStep("running");
+      // Overlap non-critical "running" PG write with approval/mint checks; recordStep chains all writes for this stepId
+      // so terminal/waiting status updates always commit after "running" and flush before returning.
+      void recordStep("running");
       return tracer.startActiveSpan(`execute_tool ${full}`, async (span) => {
         span.setAttributes({
           "gen_ai.operation.name": "execute_tool",
@@ -862,6 +918,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               );
             } catch (err) {
               if (err instanceof CoreHttpError && err.status === 409) {
+                deps.onTaskStopped?.();
                 await recordStep("failed", { error: "Task was stopped before tool execution." });
                 return {
                   output: text("This task was stopped; finish now."),
@@ -921,6 +978,7 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
               };
             }
             if (!(err instanceof MintDenied)) throw err;
+            if (err.stopped) deps.onTaskStopped?.();
             span.setAttributes({
               "conclave.token": "denied",
               "conclave.reason": err.reason,
@@ -1733,6 +1791,91 @@ export function pruneToolImages(
   return { messages: changed ? out : [...messages], changed };
 }
 
+const ROOM_CONTEXT_SECTION_MARKER = "\n\n<conclave-room-context>";
+
+/**
+ * Reorder system message `sections` in memory (request-time only) so static `instructions` precede volatile
+ * `conclave-room-context`, keeping the leading prompt prefix cache-stable across rooms and turns.
+ */
+export function reorderSystemSectionsForCache(
+  messages: readonly Message[],
+): { messages: Message[]; changed: boolean } {
+  let changed = false;
+  const out = messages.map((msg) => {
+    if (msg.role !== "system") return msg;
+    const sections = (msg as { sections?: Record<string, string | null> }).sections;
+    if (!sections || !("conclave-room-context" in sections) || !("instructions" in sections)) {
+      return msg;
+    }
+    const keys = Object.keys(sections);
+    const roomIdx = keys.indexOf("conclave-room-context");
+    const instrIdx = keys.indexOf("instructions");
+    if (roomIdx < 0 || instrIdx < 0 || instrIdx < roomIdx) return msg;
+    const reordered: Record<string, string | null> = {};
+    for (const k of keys) {
+      if (k === "conclave-room-context") continue;
+      reordered[k] = sections[k]!;
+    }
+    reordered["conclave-room-context"] = sections["conclave-room-context"]!;
+    changed = true;
+    return { ...msg, sections: reordered } as Message;
+  });
+  return { messages: changed ? out : [...messages], changed };
+}
+
+/**
+ * Split a cached Bedrock or Anthropic system prompt block at `<conclave-room-context>` so the static prefix
+ * gets its own cross-room/cross-turn cache breakpoint while the volatile room suffix keeps its within-run breakpoint.
+ */
+export function splitSystemPromptCacheBlocks(payload: unknown): unknown | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const rec = payload as Record<string, unknown>;
+  const sys = rec.system;
+  if (!Array.isArray(sys)) return undefined;
+
+  // Bedrock Converse shape: [{ text: string }, { cachePoint: { type, ttl? } }]
+  if (sys.length === 2) {
+    const first = sys[0] as { text?: unknown } | undefined;
+    const second = sys[1] as { cachePoint?: unknown } | undefined;
+    if (typeof first?.text === "string" && second && "cachePoint" in second && second.cachePoint) {
+      const splitAt = first.text.indexOf(ROOM_CONTEXT_SECTION_MARKER);
+      if (splitAt > 0) {
+        const staticPart = first.text.slice(0, splitAt);
+        const volatilePart = first.text.slice(splitAt + 2);
+        if (staticPart.trim() && volatilePart.trim()) {
+          return {
+            ...rec,
+            system: [{ text: staticPart }, second, { text: volatilePart }, second],
+          };
+        }
+      }
+    }
+  }
+
+  // Anthropic Messages shape: [{ type: "text", text: string, cache_control: { type: "ephemeral", ttl? } }]
+  if (sys.length === 1) {
+    const block = sys[0] as { type?: unknown; text?: unknown; cache_control?: unknown } | undefined;
+    if (block?.type === "text" && typeof block.text === "string" && block.cache_control) {
+      const splitAt = block.text.indexOf(ROOM_CONTEXT_SECTION_MARKER);
+      if (splitAt > 0) {
+        const staticPart = block.text.slice(0, splitAt);
+        const volatilePart = block.text.slice(splitAt + 2);
+        if (staticPart.trim() && volatilePart.trim()) {
+          return {
+            ...rec,
+            system: [
+              { ...block, text: staticPart },
+              { ...block, text: volatilePart },
+            ],
+          };
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
 export function withNotice(messages: readonly Message[], notice: string, timestamp: number): Message[] {
   const at = messages.findLastIndex((m) => m.role !== "system");
   const last = messages[at];
@@ -1848,6 +1991,7 @@ async function checkCoreToolGate(
     );
   } catch (err) {
     if (err instanceof CoreHttpError && err.status === 409) {
+      deps.onTaskStopped?.();
       await recordStep("failed", { error: "Task was stopped before tool execution." });
       return {
         proceed: false,
@@ -1921,6 +2065,7 @@ async function handleCore409(
     // Terminate ONLY when core confirms the task is no longer running!
     const latest = await deps.core.getTask(taskId).catch(() => undefined);
     if (latest && latest.status !== "running") {
+      deps.onTaskStopped?.();
       return {
         output: text("This task was stopped; finish now."),
         isError: true,
@@ -2356,14 +2501,15 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         argsPreview,
         startedAt,
       };
+      const recordStep = makeStepRecorder(deps, task, step);
       const push = (status: StepStatus, info?: StepLogInfo) => {
         const shown = !spec.logAs ? info : status === "failed" ? { error: "This wasn't done." } : status === "waiting" ? info : {};
-        return reportStep(deps, task, step, status, shown).saved;
+        return recordStep(status, shown);
       };
       const gateArgs = spec.gateArgs ? spec.gateArgs(args) : args;
       const gated = await checkCoreToolGate(deps, task, spec.name, gateArgs, api, context, push, startedAt);
       if (!gated.proceed) return gated.result;
-      await push("running");
+      void push("running");
       return tracer.startActiveSpan(
         `execute_tool ${spec.name}`,
         {
@@ -2565,12 +2711,27 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
       if (!ref || ref.provider === "conclave-scripted" || ref.provider === "faux") {
         return undefined;
       }
-      const model = api.models.getModel(ref.provider, ref.modelId);
-      if (!model) return undefined;
+      const primaryModel = api.models.getModel(ref.provider, ref.modelId);
+      if (!primaryModel) return undefined;
+      // Route compaction to the fast/specialist model when available, falling back seamlessly to the primary model.
+      const specRef = deps.modelForTier?.("specialist");
+      const specialistModel =
+        specRef &&
+        specRef.provider !== "conclave-scripted" &&
+        specRef.provider !== "faux"
+          ? api.models.getModel(specRef.provider, specRef.modelId)
+          : undefined;
+      const model = specialistModel ?? primaryModel;
+      const fallbackModel =
+        specialistModel && (specialistModel.provider !== primaryModel.provider || specialistModel.id !== primaryModel.id)
+          ? primaryModel
+          : undefined;
       try {
         const summary = await summarizeHistory(compaction.messages, {
           models: api.models,
           model,
+          ...(fallbackModel ? { fallbackModel } : {}),
+          reduceModel: primaryModel,
           now: api.now(),
           ...(compaction.instructions ? { focus: compaction.instructions } : {}),
           ...(deps.stopping ? { signal: deps.stopping } : {}),
@@ -2586,28 +2747,33 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
   });
 
   // Runs before every LLM request (modifies what is sent to the model only; persisted history is untouched):
-  // 1. Prunes tool-result images from earlier turns and caps current-turn tool images (M5).
-  // 2. For subagents nearing maxTurns, appends a wrap-up notice so work is not lost on the final turn.
+  // 1. Places static `instructions` ahead of volatile `conclave-room-context` so the leading prefix stays cache-stable.
+  // 2. Prunes tool-result images from earlier turns and caps current-turn tool images (M5).
+  // 3. For subagents nearing maxTurns, appends a wrap-up notice so work is not lost on the final turn.
+  // 4. On Bedrock/Anthropic provider payloads with prompt caching enabled, splits static vs volatile system blocks
+  //    at `<conclave-room-context>` so the static prefix gets its own cross-room/cross-turn cache breakpoint.
   const wrapUpHook = hook(GenerationTask, {
     async beforeRequest(request, api, context) {
-      const pruned = pruneToolImages(request.messages);
+      const reordered = reorderSystemSectionsForCache(request.messages);
+      const pruned = pruneToolImages(reordered.messages);
       const baseMessages = pruned.messages;
+      const changed = reordered.changed || pruned.changed;
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!task?.delegateTaskId) return pruned.changed ? { messages: baseMessages } : undefined;
+      if (!task?.delegateTaskId) return changed ? { messages: baseMessages } : undefined;
       const maxTurns = (await api.snapshot(AgentDoc, api.conversationId, context))?.maxTurns;
       const turns = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.turns;
       if (typeof maxTurns !== "number" || maxTurns < 3 || typeof turns !== "number") {
-        return pruned.changed ? { messages: baseMessages } : undefined;
+        return changed ? { messages: baseMessages } : undefined;
       }
       const wrapUp = turns >= maxTurns - 2;
       // Files take the longest to put right, so one that is asked for and not there yet is asked for again earlier.
       const early = task.deliverables?.length && turns > 0 && (turns === Math.floor((maxTurns * 2) / 3) || turns === maxTurns - 4);
-      if (!wrapUp && !early) return pruned.changed ? { messages: baseMessages } : undefined;
+      if (!wrapUp && !early) return changed ? { messages: baseMessages } : undefined;
       const files = task.deliverables?.length
         ? (await api.snapshot(ConclaveSeen, api.conversationId, context))?.files
         : undefined;
       const missing = missingDeliverables(task.deliverables, files);
-      if (!wrapUp && !missing.length) return pruned.changed ? { messages: baseMessages } : undefined;
+      if (!wrapUp && !missing.length) return changed ? { messages: baseMessages } : undefined;
       const final = turns >= maxTurns - 1;
       const told = final ? FINAL_TURN_NOTICE : wrapUp ? WRAP_UP_NOTICE : turnsLeftNotice(maxTurns - turns);
       const left = !missing.length
@@ -2617,6 +2783,10 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           : ` Not exported yet: ${missing.join(", ")}. Export a complete version of each now${wrapUp ? "" : ", then improve it if turns are left"}.`;
       return { messages: withNotice(baseMessages, told + left, api.now()) };
     },
+    beforeProviderRequest(req) {
+      const next = splitSystemPromptCacheBlocks(req.payload);
+      return next === undefined ? undefined : { payload: next };
+    },
   });
 
   const extension = defineExtension({
@@ -2624,6 +2794,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
     tools: [...all.values()],
     hooks: [compactionHook, wrapUpHook],
     sections: [
+      // Static, cross-room & cross-turn cacheable prefix first: role, guidelines, sandbox, tool directory, firm rules.
       section("conclave-context", async (input, context) => {
         const task = await input.read.snapshot(
           ConclaveTask,
@@ -2631,9 +2802,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           context,
         );
         if (!task?.taskId) return undefined;
-        const parts: string[] = [
-          `Space: ${task.spaceId}. Requested by: ${task.requestedBy}. Your role: ${task.role}.`,
-        ];
+        const parts: string[] = [`Your role: ${task.role}.`];
         const enabledNames = new Set([
           ...input.agent.tools.map((t) => t.name),
           ...(input.agent.deferred ?? []).map((t) => t.name),
@@ -2660,24 +2829,6 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         if (deps.nobodyAnswers && !task.delegateTaskId) parts.push(NOBODY_ANSWERS);
         const sandboxFacts = sandboxGuide(enabledNames);
         if (sandboxFacts) parts.push(sandboxFacts);
-        if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
-          parts.push(
-            "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
-          );
-        }
-        if (deps.unavailableServers?.length) {
-          parts.push(
-            `These data services could not be reached right now and their tools are unavailable: ${deps.unavailableServers.join(", ")}. Tell the user clearly if their question needs them instead of guessing.`,
-          );
-        }
-        if (deps.unconnectedServices?.length) {
-          parts.push(
-            [
-              "These connected services exist but can't be used in this run. If the request needs one, say which and what to do about it, instead of guessing or saying that there is no such service:",
-              ...deps.unconnectedServices.map((s) => `- ${s}`),
-            ].join("\n"),
-          );
-        }
         // Loaded tools stay on the list, so that this text is the same before and after a search.
         const loadable = enabledNames.has(TOOL_SEARCH)
           ? [...input.agent.tools.filter((t) => t.deferred), ...(input.agent.deferred ?? [])].map((t) => t.name)
@@ -2702,6 +2853,47 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
         if (notes.length) {
           parts.push(["<connected_services>", "About the services some of your tools belong to:", ...notes, "</connected_services>"].join("\n"));
         }
+        const canUseSlidePacks =
+          enabledNames.has("sandbox__office_create") ||
+          enabledNames.has("sandbox__office_slide_packs") ||
+          enabledNames.has("sandbox__office_slide_pack_inspect");
+        if (enabledNames.has("scenarios__run") && deps.calculatorRules) parts.push(deps.calculatorRules);
+        if (canUseSlidePacks && deps.slidePackRules) parts.push(deps.slidePackRules);
+        return parts.join("\n\n");
+      }),
+      // Volatile per-request / per-room / per-turn suffix placed AFTER static instructions for prompt-cache preservation.
+      section("conclave-room-context", async (input, context) => {
+        const task = await input.read.snapshot(
+          ConclaveTask,
+          input.conversationId,
+          context,
+        );
+        if (!task?.taskId) return undefined;
+        const enabledNames = new Set([
+          ...input.agent.tools.map((t) => t.name),
+          ...(input.agent.deferred ?? []).map((t) => t.name),
+        ]);
+        const parts: string[] = [
+          `Space: ${task.spaceId}. Requested by: ${task.requestedBy}.`,
+        ];
+        if (task.taskId === task.rootTaskId && deps.earlierThreadMessagesHidden) {
+          parts.push(
+            "Earlier messages in this thread exist that you cannot read. Ask the user for any needed context from them instead of guessing.",
+          );
+        }
+        if (deps.unavailableServers?.length) {
+          parts.push(
+            `These data services could not be reached right now and their tools are unavailable: ${deps.unavailableServers.join(", ")}. Tell the user clearly if their question needs them instead of guessing.`,
+          );
+        }
+        if (deps.unconnectedServices?.length) {
+          parts.push(
+            [
+              "These connected services exist but can't be used in this run. If the request needs one, say which and what to do about it, instead of guessing or saying that there is no such service:",
+              ...deps.unconnectedServices.map((s) => `- ${s}`),
+            ].join("\n"),
+          );
+        }
         const canUseRoomFiles =
           enabledNames.has("room_files__search") ||
           enabledNames.has("room_files__read") ||
@@ -2714,17 +2906,16 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
           enabledNames.has("sandbox__office_create") ||
           enabledNames.has("sandbox__office_slide_packs") ||
           enabledNames.has("sandbox__office_slide_pack_inspect");
-        if (enabledNames.has("scenarios__run") && deps.calculatorRules) parts.push(deps.calculatorRules);
-        if (canUseSlidePacks && deps.slidePackRules) parts.push(deps.slidePackRules);
+        // Ordered from least-volatile (catalogs) to most-volatile (files, pins, turn-by-turn conversation history).
         const untrustedBlocks: string[] = [];
-        if (task.taskId === task.rootTaskId && deps.conversationHistorySummary) {
-          untrustedBlocks.push(deps.conversationHistorySummary);
-        }
-        if (canUseRoomFiles && deps.roomFilesSummary) untrustedBlocks.push(deps.roomFilesSummary);
-        if (deps.pinnedMemoriesSummary) untrustedBlocks.push(deps.pinnedMemoriesSummary);
         if (canUseSkills && deps.skillsSummary) untrustedBlocks.push(deps.skillsSummary);
         if (canUseCalculators && deps.calculatorsSummary) untrustedBlocks.push(deps.calculatorsSummary);
         if (canUseSlidePacks && deps.slidePacksSummary) untrustedBlocks.push(deps.slidePacksSummary);
+        if (canUseRoomFiles && deps.roomFilesSummary) untrustedBlocks.push(deps.roomFilesSummary);
+        if (deps.pinnedMemoriesSummary) untrustedBlocks.push(deps.pinnedMemoriesSummary);
+        if (task.taskId === task.rootTaskId && deps.conversationHistorySummary) {
+          untrustedBlocks.push(deps.conversationHistorySummary);
+        }
         if (untrustedBlocks.length) {
           parts.push(
             [

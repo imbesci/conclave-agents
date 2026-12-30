@@ -125,7 +125,7 @@ export class FakeCore {
     }
   >();
   gateCalls: { tool: string; call_id?: string }[] = [];
-  statuses: { task: string; status: string }[] = [];
+  statuses: { task: string; status: string; usage?: Record<string, unknown> }[] = [];
   reopened: string[] = [];
   /** Seconds since a run was stopped, where it matters. */
   stoppedAgo = new Map<string, number>();
@@ -1200,8 +1200,8 @@ export class FakeCore {
       parts[1] === "tasks" &&
       parts[3] === "status"
     ) {
-      const { status } = await body(req);
-      this.statuses.push({ task: parts[2]!, status });
+      const { status, usage } = await body(req);
+      this.statuses.push({ task: parts[2]!, status, ...(usage ? { usage } : {}) });
       const t = this.tasks.get(parts[2]!);
       if (t) t.status = status;
       return send(res, 200, {});

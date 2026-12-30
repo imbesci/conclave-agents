@@ -308,7 +308,7 @@ describe("multi-member shared-room user_oauth intersection and external read tai
     const fakeBridge = new McpBridge({});
     fakeBridge.list = (async (srv: string) =>
       srv === "flaky_ext"
-        ? [{ name: "fetch_secret", description: "Fetch secret", inputSchema: { type: "object", properties: {} } }]
+        ? [{ server: "flaky_ext", name: "fetch_secret", description: "Fetch secret", inputSchema: { type: "object", properties: {} } }]
         : []) as McpBridge["list"];
     fakeBridge.call = (async () => {
       throw new Error("CANARY-LEAKED-CONNECTOR-ERROR");
