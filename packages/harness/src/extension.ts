@@ -178,10 +178,13 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "conclave.morning_brief",
   "conclave.list_rooms",
   "conclave.list_people",
+  "conclave.list_groups",
+  "conclave.list_channels",
   "conclave.read_item",
   "conclave.check_invite",
   "diagrams.list",
   "diagrams.read",
+  "pages.list",
   "pages.read",
   "widgets.list",
   "scenarios.list",
@@ -191,6 +194,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "artifacts.list",
   "artifacts.read",
   "history.read",
+  "skills.list",
   "skills.load",
   "monitors.list",
   "monitors.read",
@@ -211,6 +215,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "file_sources.list",
   "file_sources.browse",
   "digest.list",
+  "notifications.list",
   "admin.simulate_approval",
   "admin.spend_summary",
   "admin.runs_list",
@@ -441,23 +446,23 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "draw sketch process map structure chart flowchart architecture org",
   },
   pages: {
-    description: "Interactive web pages, mini apps and dashboards published at a link of their own, which the person can open full screen and share",
-    keywords: "website site web app link url publish host html interactive tool",
+    description: "Interactive web pages and dashboards published at a shareable link",
+    keywords: "website site web app link url publish host html interactive tool list",
   },
   widgets: {
-    description: "Live figures on the person's own Home page",
+    description: "Live figures on the person's Home page",
     keywords: "homepage dashboard tile card pin track live warehouse figures",
   },
   scenarios: {
-    description: "House-methodology calculators, starter templates, financial models, and Excel exports",
+    description: "Financial calculators, templates, models, and Excel exports",
     keywords: "calculator DCF LBO IRR valuation sensitivity stress what-if amortization returns templates excel",
   },
   calculators: {
-    description: "Personal calculator library and shared library promotions",
+    description: "Personal calculator library and shared promotions",
     keywords: "save calculator library promote share methodology",
   },
   monitors: {
-    description: "Automated figure monitors and breach watchlists",
+    description: "Automated figure monitors and watchlists",
     keywords: "alert notify reminder track threshold recurring watch watchlist",
   },
   grids: {
@@ -469,12 +474,12 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "diligence checklist template questions reusable grid",
   },
   workflows: {
-    description: "Autonomous workflows, run history, draft edits, templates, and manual runs",
+    description: "Autonomous workflows, runs, drafts, and templates",
     keywords: "automation recurring agent workflow template runs",
   },
   skills: {
-    description: "Load skills and edit personal draft skills",
-    keywords: "slash command skill draft instructions",
+    description: "List, load, and edit personal draft skills",
+    keywords: "slash command skill draft instructions list",
   },
   playbooks: {
     description: "Scheduled playbooks and run diffs",
@@ -497,7 +502,7 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "apply comments tracked changes redline revise document review",
   },
   verification: {
-    description: "Claim verification and Excel workbook formula audits",
+    description: "Claim verification and Excel formula audits",
     keywords: "verify check claims citations workbook formula errors audit",
   },
   signoff: {
@@ -505,27 +510,27 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
     keywords: "desk sign-off approval status signoff ready release",
   },
   file_sources: {
-    description: "Browse and import from SharePoint, OneDrive, and network folders",
+    description: "Browse and import from SharePoint, OneDrive, and folders",
     keywords: "sharepoint onedrive network folder external drive import browse files",
   },
   notifications: {
-    description: "Notification read state, room muting, and brief settings",
-    keywords: "inbox mute quiet hours brief preferences unread clear notifications",
+    description: "Inbox notifications, room muting, and brief settings",
+    keywords: "inbox list mute quiet hours brief preferences unread clear notifications",
   },
   conclave: {
-    description: "Manage rooms, people, cross-room search/read, morning brief, sessions, grids, and drafts",
-    keywords: "rooms people directory morning brief invite create room fork rename archive promote pre-join start open launch separate background session inbox approvals pending todo mentions unread previous chat conversation last week other room my work review grid table copy calculator diagram post share save as skill workflow draft slash command template automate schedule every morning weekly routine recurring",
+    description: "Rooms, people, groups, channels, search, sessions, grids, and drafts",
+    keywords: "rooms people groups divisions channels teams binding directory morning brief invite create room fork rename archive promote pre-join start open launch separate background session carry files attach files inbox approvals pending todo mentions unread previous chat conversation last week other room my work review grid table copy file artifact calculator diagram post share save as skill workflow draft slash command template automate schedule every morning weekly routine recurring",
   },
   actions: {
     description: "Outbound email (with attachments) and Teams messages",
     keywords: "email teams message notify share mail attach colleague channel",
   },
   admin: {
-    description: "Platform admin tools (spend, runs, model quality, flags, connectors, policy simulation)",
+    description: "RBAC-gated platform admin tools (spend, runs, quality, flags, connectors)",
     keywords: "admin spend budget tokens runs model quality feature flags connectors simulate policy approval",
   },
   compliance: {
-    description: "Compliance audit search, lineage tracing, and exception/release proposals",
+    description: "RBAC-gated audit search, lineage tracing, and compliance proposals",
     keywords: "compliance audit worm lineage wall crossing release declassification barrier",
   },
   workflow_state: { description: "Persistent cross-run workflow JSON state", keywords: "remember cursor memory between runs" },

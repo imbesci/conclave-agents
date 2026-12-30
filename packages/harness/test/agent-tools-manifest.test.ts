@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { describe, it } from "vitest";
 
+import { AGENTS } from "@conclave/agent-defs";
 import { CoreClient, CoreHttpError } from "../src/core.ts";
 import { CHILD_DENIED_TOOLS, conclaveExtension, piToolName } from "../src/extension.ts";
 import {
@@ -51,7 +52,7 @@ describe("agent-tools manifest and feature tool safety", () => {
       // First call fails -> falls back to built-in tools and does NOT pin failure in cache.
       const fallback = await loadFeatureTools(core);
       assert.equal(requests, 1);
-      assert.equal(fallback.length, 100);
+      assert.equal(fallback.length, 105);
 
       // Core recovers -> next call hits HTTP endpoint and uses remote manifest.
       mode = "ok";
@@ -71,7 +72,7 @@ describe("agent-tools manifest and feature tool safety", () => {
   });
 
   it("ensures every array schema has `items` and preserves rich descriptions + parity with core manifest", () => {
-    assert.equal(CORE_TOOL_MANIFEST.length, 100);
+    assert.equal(CORE_TOOL_MANIFEST.length, 105);
     const missingItems: string[] = [];
     const walk = (node: unknown, loc: string) => {
       if (!node || typeof node !== "object") return;
@@ -96,7 +97,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const manifestText = readFileSync(agentsManifest, "utf8");
     // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "f5064b9945722df42ff2b13ee145dab2c51fd92634af436854aea2bceaa12bc3");
+    assert.equal(sha256, "59648ead5512ba520bb73a288ae704dda28e213ca50132121ad3ee418cd579a5");
 
     // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
@@ -237,11 +238,41 @@ describe("agent-tools manifest and feature tool safety", () => {
       },
     } as unknown as CoreClient;
     const first = await loadFeatureTools(syncThrowCore);
-    assert.equal(first.length, 100);
+    assert.equal(first.length, 105);
     const second = await loadFeatureTools(syncThrowCore);
     assert.equal(calls, 2);
-    assert.equal(second.length, 100);
+    assert.equal(second.length, 105);
     clearFeatureToolCache();
+  });
+
+  it("exposes all 5 new producer tools and start_session files parameter in manifest and lead v21", () => {
+    const byName = new Map(CORE_TOOL_MANIFEST.map((t) => [t.name, t]));
+    const leadTools: readonly string[] = AGENTS.lead.tools;
+    for (const tool of [
+      "skills.list",
+      "pages.list",
+      "notifications.list",
+      "conclave.list_groups",
+      "conclave.list_channels",
+    ]) {
+      assert.ok(byName.has(tool), `missing manifest tool ${tool}`);
+      assert.ok(leadTools.includes(tool), `missing ${tool} in AGENTS.lead.tools`);
+    }
+    assert.equal(AGENTS.lead.version, 21);
+    const startSession = byName.get("conclave.start_session")!;
+    assert.ok(startSession.body_fields?.includes("files"));
+    const props = (startSession.parameters as { properties: Record<string, unknown> }).properties;
+    assert.ok("files" in props);
+
+    // Check gateArgs for new query-based producer tools
+    const compiled = new Map(buildFeatureTools(CORE_TOOL_MANIFEST).map((t) => [t.name, t]));
+    assert.deepEqual(
+      compiled.get("skills.list")!.gateArgs!({ query: "credit", scope: "personal", include_disabled: true }),
+      { q: "credit", scope: "personal", include_disabled: true },
+    );
+    assert.deepEqual(compiled.get("pages.list")!.gateArgs!({ query: "dash" }), { q: "dash" });
+    assert.deepEqual(compiled.get("notifications.list")!.gateArgs!({ unread: true }), { unread: true, limit: 25 });
+    assert.deepEqual(compiled.get("conclave.list_channels")!.gateArgs!({ provider: "teams" }), { provider: "teams" });
   });
 
   it("aligns feature tool gateArgs with final HTTP request parameters (Pass 3 #8)", () => {
