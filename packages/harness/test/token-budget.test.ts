@@ -325,7 +325,7 @@ describe("division token budget enforcement", () => {
     ]);
     const task = core.root("lead");
     // Generous budget during activation 1 so it parks cleanly on approval.
-    task.token_budget = 20_000;
+    task.token_budget = 50_000;
     const input = {
       rootTaskId: task.task_id,
       prompt: "Send email to ben",
