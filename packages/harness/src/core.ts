@@ -229,6 +229,8 @@ export type TaskRecord = {
   auto_title?: boolean;
   /** Whether this run may ask the people in its room right now. */
   can_ask?: boolean;
+  /** Tool patterns disabled for this task by firm-wide or scoped feature flags. */
+  disabled_feature_tools?: string[];
   /** Started by a schedule, with nobody in the conversation. */
   unattended?: boolean;
 };

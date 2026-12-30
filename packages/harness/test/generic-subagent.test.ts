@@ -192,6 +192,15 @@ describe("the generic subagent", () => {
     expect(names(["netsuite.*", "sandbox.*"])).toEqual(["sandbox__python", "netsuite__list_invoices"]);
     expect(toolsFor("lead", ["store1.*"]).map((t) => t.name)).toContain("delegate");
     expect(toolsFor("lead", []).map((t) => t.name)).not.toContain("delegate");
+
+    const disabledDelegate = conclaveExtension(tools as never, {
+      core: d.core,
+      bridge: d.bridge,
+      parks: d.parks,
+      workflowId: "wf",
+      disabledToolPatterns: ["delegate"],
+    });
+    expect(disabledDelegate.toolsFor("lead", ["store1.*"]).map((t) => t.name)).not.toContain("delegate");
   });
 
   it("starts with the lead's scope and tools, the sandbox included", async () => {

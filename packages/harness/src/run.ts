@@ -1451,7 +1451,7 @@ export async function runHarness(
     explainFailure,
     maxSubagentTurns: positiveInt(cfg.max_subagent_turns),
     extraReplaySafe,
-    disabledToolPatterns: rtCfg?.disabled_feature_tools ?? [],
+    disabledToolPatterns: [...new Set([...(rtCfg?.disabled_feature_tools ?? []), ...(task.disabled_feature_tools ?? [])])],
     dynamicServers,
     connectorMeta,
     deferTools: useDeferredDiscovery,
