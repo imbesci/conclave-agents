@@ -6,6 +6,7 @@
  * validated manifest into runnable `FeatureTool` registrations, with the byte-identical `manifest.json` fallback.
  */
 import { readFileSync } from "node:fs";
+import { toolMatches } from "@conclave/agent-defs";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
@@ -14,10 +15,15 @@ import { createLogger } from "../observability.ts";
 
 const toolsLog = createLogger("conclave.harness.tools");
 
+/** Words that are only for a run in which `tool` isn't turned off, so that nobody is told of what they can't use. */
+export type WordsIf = { tool: string; text: string };
+
 export type FeatureTool = {
   /** `server.name`, e.g. `monitors.create`. The model sees `monitors__create`. */
   name: string;
   description: string;
+  /** Added to the description, each when its tool is on. */
+  descriptionIf?: WordsIf[];
   parameters: ToolRegistration["parameters"];
   /** `safe` only when running it twice changes nothing. */
   replay: "safe" | "unsafe";
@@ -46,6 +52,8 @@ export type FeatureTool = {
 export type AgentToolManifestEntry = {
   name: string;
   description: string;
+  /** `tool` can also be a part of a tool that has a switch of its own, such as `pages.store`. */
+  description_if?: WordsIf[];
   replay: "safe" | "unsafe";
   method: "GET" | "POST" | "PUT" | "DELETE";
   path: string;
@@ -64,6 +72,11 @@ export type AgentToolManifestEntry = {
   detail_mode?: string;
   label_template?: string;
 };
+
+/** `base` with the words for what is on, given the patterns of what is turned off. */
+export function withWordsIf(base: string, words: readonly WordsIf[] | undefined, off: readonly string[]): string {
+  return [base, ...(words ?? []).filter((w) => !off.some((p) => toolMatches(p, w.tool))).map((w) => w.text)].filter(Boolean).join(" ");
+}
 
 const VALID_METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
@@ -116,6 +129,9 @@ function isValidManifestEntry(raw: unknown): raw is AgentToolManifestEntry {
     ALLOWED_REMOTE_NAMESPACES.has(e.name.split(".")[0]!) &&
     typeof e.description === "string" &&
     e.description.length > 0 &&
+    (e.description_if === undefined ||
+      (Array.isArray(e.description_if) &&
+        e.description_if.every((w) => typeof w?.tool === "string" && TOOL_NAME_RE.test(w.tool) && typeof w.text === "string"))) &&
     (e.replay === "safe" || e.replay === "unsafe") &&
     typeof e.method === "string" &&
     VALID_METHODS.has(e.method) &&
@@ -276,6 +292,7 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
   return manifest.map((spec): FeatureTool => ({
     name: spec.name,
     description: spec.description,
+    ...(spec.description_if?.length ? { descriptionIf: spec.description_if } : {}),
     parameters: spec.parameters as ToolRegistration["parameters"],
     ...(typeof spec.log_as === "string" ? { logAs: spec.log_as } : {}),
     replay: BUILTIN_UNSAFE_NAMES.has(spec.name) ? "unsafe" : spec.replay,

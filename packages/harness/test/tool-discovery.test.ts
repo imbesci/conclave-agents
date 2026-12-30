@@ -4,7 +4,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 
 import { domainNotes, findTools, searchReply, type ToolDomain, toolDirectory, toolsNamedIn } from "../src/discovery.ts";
-import { BUILTIN_DOMAINS, conclaveExtension, EAGER_LEAD_TOOLS } from "../src/extension.ts";
+import { builtinDomain, conclaveExtension, EAGER_LEAD_TOOLS } from "../src/extension.ts";
 import type { McpBridge, McpTool } from "../src/index.ts";
 
 const servers = JSON.parse(readFileSync(new URL("./catalog/servers.json", import.meta.url), "utf8")) as McpTool[];
@@ -28,7 +28,7 @@ const offered = tools.filter((t) => EAGER_LEAD_TOOLS.has(t.name));
 const deferred = tools.filter((t) => t.deferred);
 const domainOf = (tool: string) => tool.split("__")[0];
 const domains = (d: string): ToolDomain | undefined =>
-  d === "netsuite" ? { description: "Accounts payable: vendor invoices, bills and payments", name: "NetSuite ERP", instructions: "Verify PO match first. Not for charts or email." } : BUILTIN_DOMAINS[d];
+  d === "netsuite" ? { description: "Accounts payable: vendor invoices, bills and payments", name: "NetSuite ERP", instructions: "Verify PO match first. Not for charts or email." } : builtinDomain(d);
 const find = (query: string, limit?: number) => findTools(query, deferred, offered, domainOf, domains, limit);
 
 /** What people ask for, and the tools any of which would do. */

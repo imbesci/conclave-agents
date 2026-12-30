@@ -79,7 +79,7 @@ import {
 } from "./questions.ts";
 import type { ParkStore, StepStore, TaskStep } from "./state.ts";
 import { acquireSlot, finishTool, parkSlot, releaseSlot, SlotGranted, startTool, subagentLimit } from "./slots.ts";
-import { FEATURE_TOOLS, type FeatureTool } from "./tools/index.ts";
+import { FEATURE_TOOLS, type FeatureTool, type WordsIf, withWordsIf } from "./tools/index.ts";
 
 export type ConclaveTaskDoc = {
   taskId: string;
@@ -415,7 +415,7 @@ export const EAGER_LEAD_TOOLS = new Set([
 ]);
 
 /** What the built-in domains are for. The keywords are other words for it that people and models search by. */
-export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
+export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: WordsIf[] }> = {
   store1: {
     description: "Firm data warehouse: positions, exposures, deals, limits, and queries",
     keywords: "portfolio holdings loans concentration utilization ratings issuers borrowers sectors database SQL structured data figures",
@@ -434,7 +434,10 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   },
   artifacts: {
     description: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos",
-    not: "For diagrams and whiteboards, use diagrams. For a web page with its own link, use pages.",
+    not: [
+      { tool: "diagrams.create", text: "For diagrams and whiteboards, use diagrams." },
+      { tool: "pages.publish", text: "For a web page with its own link, use pages." },
+    ],
     keywords: "graph plot visualization dashboard page",
   },
   history: {
@@ -537,6 +540,15 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   digest: { description: "Daily Digest feed reading, feedback, and publishing", keywords: "article news feed digest save dismiss" },
   events: { description: "Emit canonical events onto the Event Bus", keywords: "trigger signal" },
 };
+
+/** A built-in domain as a run sees it that has the tools in `off` turned off. */
+export function builtinDomain(domain: string, off: readonly string[] = []): ToolDomain | undefined {
+  const d = BUILTIN_DOMAINS[domain];
+  if (!d) return undefined;
+  const { not, ...rest } = d;
+  const words = withWordsIf("", not, off);
+  return { ...rest, ...(words ? { not: words } : {}) };
+}
 
 type Deps = {
   core: CoreClient;
@@ -2920,7 +2932,7 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
     );
   return defineTool<object, JsonValue, GateCheckpoint>({
     name,
-    description: spec.description,
+    description: withWordsIf(spec.description, spec.descriptionIf, deps.disabledToolPatterns ?? []),
     parameters: spec.parameters as McpTool["inputSchema"],
     replay: effectiveReplay,
     ...(deferred ? { deferred: true } : {}),
@@ -3096,7 +3108,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
   const domainOf = (tool: string) => fullNames.get(tool)?.split(".")[0];
   const domainInfo = (domain: string): ToolDomain | undefined => {
     const meta = deps.connectorMeta?.get(domain);
-    const builtin = BUILTIN_DOMAINS[domain];
+    const builtin = builtinDomain(domain, disabledTools);
     if (!meta && !builtin) return undefined;
     const name = meta?.display_name?.trim() ?? "";
     return {
