@@ -3041,7 +3041,9 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
   if (artRead) byName.set("artifacts.read", maybeDefer(artRead));
   if (artCreate) byName.set("artifacts.create", maybeDefer(artCreate));
   if (artRevise) byName.set("artifacts.revise", maybeDefer(artRevise));
+  const searchedBy = new Map<string, string>();
   for (const spec of deps.featureTools ?? FEATURE_TOOLS) {
+    if (spec.descriptionIf) searchedBy.set(piToolName(...(spec.name.split(".") as [string, string])), spec.description);
     if (!byName.has(spec.name)) byName.set(spec.name, featureTool(spec, deps));
   }
   const memToolList = memoryTools(deps);
@@ -3122,6 +3124,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
   };
   const search = toolSearchTool({
     domainOf,
+    searchedBy: (tool) => searchedBy.get(tool),
     domains: domainInfo,
     onSearch: async (api, query, outcome, context) => {
       const task = await api.snapshot(ConclaveTask, api.conversationId, context);

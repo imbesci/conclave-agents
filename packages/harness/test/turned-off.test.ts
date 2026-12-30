@@ -53,13 +53,25 @@ const LOOK = ["pages__publish", "widgets__add", "publish an interactive web page
 
 it("tells the model of saving on pages, and of pages and widgets, when they are on", async () => {
   const said = await heard([], LOOK);
-  for (const word of ["conclave.store", "pages__publish", "widgets__add", "web page with its own link", "publish a page with pages__publish"]) expect(said).toContain(word);
+  for (const word of ["conclave.store", "conclave:NAME", "three@", "pages__publish", "widgets__add", "web page with its own link", "publish a page with pages__publish"]) expect(said).toContain(word);
 });
 
 it.each(["firm", "task"] as const)("says nothing of saving on pages when that is off for the %s", async (where) => {
   const said = await heard(["pages.store"], LOOK, where);
   expect(said).toContain("Publish a complete, interactive web page");
   expect(said).not.toMatch(/conclave\.(store|me)|pages\.store|Saving on pages/i);
+});
+
+it("isn't found by what its advice mentions", async () => {
+  const said = await heard([], ["change the title of the chart"]);
+  expect(said).not.toContain("conclave:NAME");
+  expect(said).toContain('artifacts__revise');
+});
+
+it("says nothing of the libraries for pages when those are off", async () => {
+  const said = await heard(["pages.libraries"], LOOK);
+  expect(said).toContain("conclave.store");
+  expect(said).not.toMatch(/conclave:|three@|pdfjs|librar(y|ies) come/i);
 });
 
 it("says nothing of pages, or of widgets, when they are off", async () => {

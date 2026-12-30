@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { domainNotes, findTools, searchReply, type ToolDomain, toolDirectory, toolsNamedIn } from "../src/discovery.ts";
 import { builtinDomain, conclaveExtension, EAGER_LEAD_TOOLS } from "../src/extension.ts";
-import type { McpBridge, McpTool } from "../src/index.ts";
+import { FEATURE_TOOLS, type McpBridge, type McpTool } from "../src/index.ts";
 
 const servers = JSON.parse(readFileSync(new URL("./catalog/servers.json", import.meta.url), "utf8")) as McpTool[];
 /** A vendor's connector that says next to nothing of its tools, as many do. What it is for is in the admin's words. */
@@ -23,7 +23,11 @@ const { extension } = conclaveExtension([...servers, ...vendor], {
   deferTools: true,
 });
 const LEFT_OUT = /^(workflow_state|digest|events|questions|memory)__/;
-const tools = (extension.tools as ToolRegistration[]).filter((t) => t.name.includes("__") && !LEFT_OUT.test(t.name));
+/** As a search reads them: without the words that depend on what is turned on. */
+const plain = new Map(FEATURE_TOOLS.map((t) => [t.name.replace(".", "__"), t.description]));
+const tools = (extension.tools as ToolRegistration[])
+  .filter((t) => t.name.includes("__") && !LEFT_OUT.test(t.name))
+  .map((t) => ({ ...t, description: plain.get(t.name) ?? t.description }));
 const offered = tools.filter((t) => EAGER_LEAD_TOOLS.has(t.name));
 const deferred = tools.filter((t) => t.deferred);
 const domainOf = (tool: string) => tool.split("__")[0];

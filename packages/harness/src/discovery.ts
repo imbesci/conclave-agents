@@ -227,6 +227,8 @@ type Api = ToolExecutionApi<JsonValue, never>;
 export function toolSearchTool(opts: {
   domainOf: (tool: string) => string | undefined;
   domains: (domain: string) => ToolDomain | undefined;
+  /** What a tool is searched by, when that is less than its description: advice on using it matches what it isn't for. */
+  searchedBy?: (tool: string) => string | undefined;
   /** Told of every search, for the activity log and the trace. */
   onSearch?: (api: Api, query: string, outcome: SearchOutcome, context: Parameters<ToolRegistration["execute"]>[2]) => Promise<void>;
 }): ToolRegistration {
@@ -250,7 +252,8 @@ export function toolSearchTool(opts: {
     replay: "safe",
     execute: async ({ query, limit }, api, context) => {
       const { tools, deferred } = await api.agent(context);
-      const outcome = findTools(query, deferred, tools, opts.domainOf, opts.domains, limit);
+      const searched = <T extends Described>(list: readonly T[]) => list.map((t) => ({ ...t, description: opts.searchedBy?.(t.name) ?? t.description }));
+      const outcome = findTools(query, searched(deferred), searched(tools), opts.domainOf, opts.domains, limit);
       const known = new Map([...tools, ...deferred].map((t) => [t.name, t.description]));
       const rest = [...new Set(deferred.flatMap((t) => opts.domainOf(t.name) ?? []))]
         .sort()
