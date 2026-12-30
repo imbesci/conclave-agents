@@ -2,6 +2,7 @@
  * The agents' own small database:
  * - harness_lease: one writer per task's storage
  * - parked_call: which Pi task is waiting on which approval, so a decision can be routed back after any restart
+ * - call_wake: decisions and settled questions, read by a run that is still at work (Temporal wakes one that sleeps)
  * - task_step: live step timeline (tool name, replay safety, status) shown in the Task Detail UI
  * - task_steer: queued mid-task steer messages injected into Pi Durable after the current tool round
  */
@@ -38,6 +39,15 @@ begin
     alter table parked_call add primary key (approval_id, pi_task_id);
   end if;
 end $$;
+create table if not exists call_wake (
+  workflow_id  text not null,
+  kind         text not null,
+  key          text not null,
+  pi_task_id   text not null,
+  status       text not null,
+  created_at   timestamptz not null default now(),
+  primary key (workflow_id, kind, key, pi_task_id)
+);
 create table if not exists task_step (
   step_id      text primary key,
   root_task_id text not null,
@@ -142,10 +152,16 @@ export interface LeaseStore {
   acquire(rootTaskId: string, holder: string): Promise<Lease>;
 }
 
+/** What a waiting call hears: how its approval was decided, or that its question is settled. */
+export type CallWake = { kind: "approval" | "question"; key: string; piTaskId: string; status: string };
+
 export interface ParkStore {
   record(approvalId: string, workflowId: string, piTaskId: string): Promise<void>;
   lookup(approvalId: string): Promise<{ workflowId: string; piTaskId: string } | undefined>;
   lookupAll(approvalId: string): Promise<{ workflowId: string; piTaskId: string }[]>;
+  /** Keep a wake where the run finds it while it is at work. Saying it twice changes nothing. */
+  addWake(workflowId: string, wake: CallWake): Promise<void>;
+  wakes(workflowId: string): Promise<CallWake[]>;
 }
 
 export interface StepStore {
@@ -361,6 +377,21 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     return rows.map((r) => ({ workflowId: r.workflow_id, piTaskId: r.pi_task_id }));
   }
 
+  async addWake(workflowId: string, wake: CallWake): Promise<void> {
+    await this.pool.query(
+      "insert into call_wake (workflow_id, kind, key, pi_task_id, status) values ($1, $2, $3, $4, $5) on conflict do nothing",
+      [workflowId, wake.kind, wake.key, wake.piTaskId, wake.status],
+    );
+  }
+
+  async wakes(workflowId: string): Promise<CallWake[]> {
+    const { rows } = await this.pool.query(
+      "select kind, key, pi_task_id, status from call_wake where workflow_id = $1 order by created_at",
+      [workflowId],
+    );
+    return rows.map((r) => ({ kind: r.kind, key: r.key, piTaskId: r.pi_task_id, status: r.status }));
+  }
+
   async upsertStep(step: TaskStep): Promise<void> {
     await this.pool.query(
       `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, child_task_id,
@@ -525,6 +556,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore {
   private readonly leases = new Map<string, { holder: string; token: number; expiresAt: number }>();
   readonly parks = new Map<string, { workflowId: string; piTaskId: string }[]>();
+  private readonly callWakes = new Map<string, CallWake[]>();
   readonly steps = new Map<string, TaskStep & { updatedAt?: string }>();
   readonly steers = new Map<string, TaskSteer>();
 
@@ -564,6 +596,16 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
 
   async lookupAll(approvalId: string) {
     return [...(this.parks.get(approvalId) ?? [])];
+  }
+
+  async addWake(workflowId: string, wake: CallWake): Promise<void> {
+    const list = this.callWakes.get(workflowId) ?? [];
+    if (!list.some((w) => w.kind === wake.kind && w.key === wake.key && w.piTaskId === wake.piTaskId)) list.push(wake);
+    this.callWakes.set(workflowId, list);
+  }
+
+  async wakes(workflowId: string): Promise<CallWake[]> {
+    return [...(this.callWakes.get(workflowId) ?? [])];
   }
 
   async upsertStep(step: TaskStep): Promise<void> {

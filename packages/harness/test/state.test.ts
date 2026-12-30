@@ -47,6 +47,17 @@ async function keepsApplied(state: MemoryState | PgState) {
   expect((await state.listSteers("asked")).map((s) => [s.steerId, s.applied])).toEqual([["st_answer", true], ["st_plain", false]]);
 }
 
+/** A run at work finds its own wakes, each once and as first said. */
+async function keepsWakes(state: MemoryState | PgState) {
+  const wake = { kind: "approval" as const, key: "apr_1", piTaskId: "63", status: "approved" };
+  await state.addWake("wf_a", wake);
+  await state.addWake("wf_a", { ...wake, status: "declined" });
+  await state.addWake("wf_b", { ...wake, kind: "question", status: "settled" });
+  expect(await state.wakes("wf_a")).toEqual([wake]);
+  expect(await state.wakes("wf_b")).toEqual([{ ...wake, kind: "question", status: "settled" }]);
+  expect(await state.wakes("wf_c")).toEqual([]);
+}
+
 /** What an admin is told about runs that go on: that something happens, not what. */
 async function tellsActivity(state: MemoryState | PgState) {
   const [busy, idle, unknown] = [randomUUID(), randomUUID(), randomUUID()] as [string, string, string];
@@ -81,6 +92,8 @@ describe("steps in memory", () => {
   it("keep when they first began and ended", () => keepsTimes(new MemoryState()));
 
   it("keep a message that was an answer without handing it on", () => keepsApplied(new MemoryState()));
+
+  it("keep wakes for a run at work", () => keepsWakes(new MemoryState()));
 
   it("say whether a run is being worked on, and nothing of what about", () => tellsActivity(new MemoryState()));
 
@@ -126,6 +139,8 @@ describe.skipIf(!reachable)("steps in Postgres", () => {
   it("keep when they first began and ended", () => keepsTimes(state));
 
   it("keep a message that was an answer without handing it on", () => keepsApplied(state));
+
+  it("keep wakes for a run at work", () => keepsWakes(state));
 
   it("say whether a run is being worked on, and nothing of what about", () => tellsActivity(state));
 

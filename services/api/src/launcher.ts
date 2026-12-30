@@ -12,6 +12,7 @@ import {
   isEnabledModel,
   isValidThinkingLevel,
   type LaunchSpec,
+  type CallWake,
   type ParkStore,
   piTaskOf,
   startSpan,
@@ -110,6 +111,17 @@ async function start(
   );
 }
 
+/** For a run at work now. The Temporal signal wakes one that sleeps, and still arrives in the end if this fails. */
+async function leaveWake(parks: ParkStore, workflowId: string, wake: CallWake): Promise<void> {
+  await parks.addWake(workflowId, wake).catch((err) =>
+    log.warn("could not leave a wake for a run at work", {
+      event: "launcher.leave_wake_failed",
+      fields: { workflow_id: workflowId, kind: wake.kind },
+      error: err,
+    }),
+  );
+}
+
 /** Tell every call waiting on this approval how core says it was decided. Returns the workflows told. */
 export async function routeDecision(
   core: CoreClient,
@@ -130,9 +142,10 @@ export async function routeDecision(
     async () => {
       const parked = await parks.lookupAll(approvalId);
       await Promise.all(
-        parked.map((park) =>
-          decide(temporal, park.workflowId, { approvalId, piTaskId: park.piTaskId, status: approval.status }),
-        ),
+        parked.map(async ({ workflowId, piTaskId }) => {
+          await leaveWake(parks, workflowId, { kind: "approval", key: approvalId, piTaskId, status: approval.status });
+          await decide(temporal, workflowId, { approvalId, piTaskId, status: approval.status });
+        }),
       );
       return parked.map((p) => p.workflowId);
     },
@@ -167,7 +180,7 @@ export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkSt
  * Tell each run whose question core has settled. Core keeps handing a question out until this confirms it, or the run is
  * over, so an answer given while this service or Temporal was away still arrives. Hearing it twice does no harm.
  */
-export async function wakeAnswered(core: CoreClient, temporal: Client): Promise<number> {
+export async function wakeAnswered(core: CoreClient, temporal: Client, parks: ParkStore): Promise<number> {
   const wakes = await suppressTracing(() => core.claimQuestionWakes());
   if (!wakes.length) return 0;
   const counts = await Promise.all(
@@ -182,7 +195,9 @@ export async function wakeAnswered(core: CoreClient, temporal: Client): Promise<
             attributes: { "conclave.question_id": w.question_id, "conclave.task_id": w.task_id },
           },
           async () => {
-            await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId: piTaskOf(w.call_id) });
+            const piTaskId = piTaskOf(w.call_id);
+            await leaveWake(parks, w.workflow_id, { kind: "question", key: w.question_id, piTaskId, status: "settled" });
+            await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId });
             await core.questionWakeDone(w.question_id);
           },
         );
@@ -242,7 +257,7 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
         })(),
         (async () => {
           try {
-            const n = await wakeAnswered(core, temporal);
+            const n = await wakeAnswered(core, temporal, parks);
             noQuestions = false;
             return n;
           } catch (err) {

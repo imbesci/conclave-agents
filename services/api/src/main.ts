@@ -656,7 +656,7 @@ export function createApi(deps: Deps) {
           })
           .catch(() => undefined);
         if (!taken) await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(() => undefined);
-        if (closed) await wakeAnswered(deps.core, deps.temporal).catch(() => undefined);
+        if (closed) await wakeAnswered(deps.core, deps.temporal, deps.parks).catch(() => undefined);
         return send(res, 202, { steered: true, steer: record, ...(closed ? { answered_question: true } : {}) });
       }
       if (
@@ -676,7 +676,7 @@ export function createApi(deps: Deps) {
       }
       if (req.method === "POST" && parts[1] === "questions" && parts[3] === "answered" && parts.length === 4) {
         // Only saves the wait for the launcher's next round: whom to wake and why comes from core.
-        await wakeAnswered(deps.core, deps.temporal);
+        await wakeAnswered(deps.core, deps.temporal, deps.parks);
         return send(res, 202, { routed: true });
       }
       if (req.method === "GET" && url.pathname === "/v1/schedules") {

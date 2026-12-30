@@ -13,6 +13,7 @@ import {
   CoreClient,
   createConclaveModels,
   McpBridge,
+  piTaskOf,
   MemoryState,
   runHarness,
   RunInterrupted,
@@ -233,6 +234,71 @@ describe("subagents of one run", () => {
     expect(seen.finished).toEqual(["Birch", "Alder"]);
     expect(seen.lead).toContain("a-1");
     expect(await slotsOf(join(d.harnessDir, task.task_id))).toEqual(NO_ONE);
+  });
+
+  it.each(["approved", "declined"] as const)("hears an approval %s while another subagent is still at work", async (status) => {
+    const d = deps();
+    core.toolGates.set("store1.get", { approvalId: "apr_live", status: "approval_required" });
+    const seen = play(d, { Alder: [get("a-1")], Birch: [search("Birch")] });
+    const task = core.root("lead");
+    const input = { rootTaskId: task.task_id, prompt: "Check both", workflowId: "wf-live" };
+    const got: string[] = [];
+    onGet = async (id) => void got.push(id);
+    let before: string[] | undefined;
+    onSearch = async () => {
+      let parked;
+      while (!(parked = await d.state.lookup("apr_live"))) await pause(10);
+      core.toolGates.set("store1.get", { approvalId: "apr_live", status });
+      await d.state.addWake("wf-live", { kind: "approval", key: "apr_live", piTaskId: parked.piTaskId, status });
+      for (let n = 0; n < 400 && !seen.finished.includes("Alder"); n++) await pause(10);
+      before = [...seen.finished];
+    };
+
+    // One activation: nothing had to go to sleep and be woken by Temporal.
+    expect(await runHarness(input, d)).toMatchObject({ kind: "done", text: "All in." });
+    expect(before, "Alder went on while Birch was still searching").toEqual(["Alder"]);
+    expect(got).toEqual(status === "approved" ? ["a-1"] : []);
+  });
+
+  it("hears the answer to its question while a subagent is still at work", async () => {
+    const d = deps();
+    const task = core.root("lead");
+    task.can_ask = true;
+    let answered = false;
+    core.questions = [];
+    d.models.faux!.setResponses(
+      Array.from({ length: 10 }, () => ((ctx: { messages: unknown[] }) => {
+        const messages = ctx.messages as Message[];
+        const results = messages.some((m) => m.role === "toolResult");
+        if (textOf(messages.find((m) => m.role === "user")).includes("Look into Birch")) {
+          return results
+            ? fauxAssistantMessage([fauxText("Birch is fine.")])
+            : fauxAssistantMessage([fauxToolCall("store1__search", { query: "Birch" })], { stopReason: "toolUse" });
+        }
+        if (results) return fauxAssistantMessage([fauxText("All in.")]);
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("delegate", { title: "Check Birch", task: "Look into Birch" }),
+            fauxToolCall("questions__ask", { kind: "yes_no", question: "In EUR?", why: "Both are there.", recommended: ["yes"] }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      }) as never),
+    );
+    onSearch = async () => {
+      const step = async () => (await d.state.listSteps(task.task_id)).find((s) => s.tool === "questions.ask");
+      while ((await step())?.status !== "waiting") await pause(10);
+      const q = core.questions[0]!;
+      core.settle(q, "answered", { answered_by: "Ben", answer: "yes" });
+      await d.state.addWake("wf-ask-live", { kind: "question", key: q.question_id, piTaskId: piTaskOf(q.call_id), status: "settled" });
+      for (let n = 0; n < 400 && !answered; n++) {
+        await pause(10);
+        answered = (await step())?.status === "done";
+      }
+    };
+    const out = await runHarness({ rootTaskId: task.task_id, prompt: "Check it", workflowId: "wf-ask-live" }, d);
+    expect(out).toMatchObject({ kind: "done", text: "All in." });
+    expect(answered).toBe(true);
   });
 
   it("shows again what a subagent was asked when it goes on after an approval", async () => {

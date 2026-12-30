@@ -105,6 +105,7 @@ export {
   SCHEMA,
   type Lease,
   type LeaseStore,
+  type CallWake,
   type ParkStore,
   type SteerStore,
   type StepStore,

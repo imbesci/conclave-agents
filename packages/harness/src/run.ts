@@ -79,6 +79,7 @@ import {
 import {
   fenced,
   type LeaseStore,
+  type CallWake,
   type ParkStore,
   type SteerStore,
   type StepStore,
@@ -1516,6 +1517,7 @@ export async function runHarness(
   let quiet: () => void = () => {};
   let quietTimer: NodeJS.Timeout | undefined;
   let steerTimer: NodeJS.Timeout | undefined;
+  let wakeTimer: NodeJS.Timeout | undefined;
   let budgetTimer: NodeJS.Timeout | undefined;
   const onWake = (wake: Wake) => {
     if (!wake.active) quiet();
@@ -1635,20 +1637,21 @@ export async function runHarness(
         };
       }
     }
+    const woken = new Set<string>();
+    /** Told twice, or to a call that has ended, this changes nothing. */
+    const wakeCall = async (w: CallWake) => {
+      const id = `${w.kind}:${w.key}:${w.piTaskId}`;
+      const piTaskId = Number(w.piTaskId) as TaskId;
+      if (woken.has(id) || !Number.isSafeInteger(piTaskId)) return;
+      if (w.kind === "approval") await harness.signal(piTaskId, ApprovalDecided, w.key, { status: w.status }, context);
+      else await harness.signal(piTaskId, QuestionSettled, w.key, { settled: true }, context);
+      woken.add(id);
+    };
     for (const d of input.decisions ?? []) {
-      await harness.signal(
-        Number(d.piTaskId) as TaskId,
-        ApprovalDecided,
-        d.approvalId,
-        { status: d.status },
-        context,
-      );
+      await wakeCall({ kind: "approval", key: d.approvalId, piTaskId: d.piTaskId, status: d.status });
     }
     for (const a of input.answers ?? []) {
-      const piTaskId = Number(a.piTaskId);
-      if (!Number.isSafeInteger(piTaskId)) continue;
-      // Told twice, or to a call that has ended, this changes nothing.
-      await harness.signal(piTaskId as TaskId, QuestionSettled, a.questionId, { settled: true }, context);
+      await wakeCall({ kind: "question", key: a.questionId, piTaskId: a.piTaskId, status: "settled" });
     }
     const rootModel = precheckedRootModel;
     const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
@@ -1998,6 +2001,23 @@ export async function runHarness(
           .catch(() => undefined);
       }, 1_500);
     }
+
+    // Temporal hands decisions and answers over only when an activation begins. While a subagent keeps this one going, a
+    // call that waits for a person hears from here, so it doesn't wait for the subagent too.
+    let readingWakes = false;
+    wakeTimer = setInterval(() => {
+      if (readingWakes || runSettled) return;
+      readingWakes = true;
+      void deps.parks
+        .wakes(input.workflowId)
+        .then(async (list) => {
+          for (const w of list) if (!runSettled) await wakeCall(w);
+        })
+        .catch((err) => runLog.warn("could not read decisions during a run", { event: "run.wake_poll_failed", error: err }))
+        .finally(() => {
+          readingWakes = false;
+        });
+    }, 1_500);
 
     onAbort = () => {
       abortedBySignal = true;
@@ -2392,6 +2412,7 @@ export async function runHarness(
     clearTimeout(budgetTimer);
     clearTimeout(streamFlushTimer);
     clearInterval(steerTimer);
+    clearInterval(wakeTimer);
     clearInterval(renew);
     detachCommitObserver?.();
     detachObserver?.();
