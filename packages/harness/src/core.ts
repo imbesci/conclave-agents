@@ -205,6 +205,9 @@ export type MissingHouseFigure = {
   slug?: string;
 };
 
+/** One widget's answer, or why there is none. `denied`: the person may not read this source, so an old answer goes too. */
+export type WidgetReadResult = { key: string; rows?: unknown[]; label_ids?: number[]; error?: string; denied?: boolean };
+
 export type TaskRecord = {
   task_id: string;
   space_id: string;
@@ -1612,6 +1615,19 @@ export class CoreClient {
   /** Fetch the canonical core-served agent feature tool manifest (short timeout so fallback stays fast). */
   async getAgentToolsManifest(): Promise<{ version: number; tools: Record<string, unknown>[] }> {
     return this.ok("GET", "/v1/agent-tools/manifest", undefined, 5_000);
+  }
+
+  /** Which of a person's widgets are due, and the task to read them with. No task means that nothing is due. */
+  beginWidgetReads(ask: { viewer: string; widget_ids?: string[]; force?: boolean; preview?: unknown }) {
+    return this.ok<{
+      task_id: string | null;
+      reads: { key: string; server: string; tool: string; args: Record<string, unknown> }[];
+    }>("POST", "/v1/widget-reads", ask);
+  }
+
+  /** Hand in what the widgets' reads brought back, and end their task. */
+  endWidgetReads(taskId: string, results: WidgetReadResult[]) {
+    return this.ok<{ ok: boolean }>("POST", `/v1/widget-reads/${encodeURIComponent(taskId)}/done`, { results });
   }
 
   /** A 5-minute token for one tool on one server, for this task only. */
