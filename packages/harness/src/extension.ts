@@ -186,7 +186,6 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "scenarios.read",
   "scenarios.run",
   "scenarios.templates",
-  "scenarios.export_excel",
   "artifacts.list",
   "artifacts.read",
   "history.read",
@@ -1145,7 +1144,13 @@ function bridgeTool(t: McpTool, deps: Deps): ToolRegistration {
           }
           let token: string;
           try {
-            token = await deps.core.mint(task.taskId, full, approvedId);
+            token = await deps.core.mint(
+              task.taskId,
+              full,
+              approvedId,
+              approvedId && !full.startsWith("actions.") ? String(api.taskId) : undefined,
+              approvedId ? (args as Record<string, unknown>) : undefined,
+            );
           } catch (err) {
             if (err instanceof BrokerUnavailable) {
               await recordStep("failed", { error: "Could not be reached" });
@@ -2281,6 +2286,11 @@ function roomFileTools(deps: Deps): ToolRegistration[] {
       }),
       replay: "safe",
       label: () => "Search uploaded room files",
+      gateArgs: (args) => ({
+        query: typeof args.query === "string" ? args.query : "",
+        ...(typeof args.artifact_id === "string" ? { artifact_id: args.artifact_id } : {}),
+        k: typeof args.k === "number" ? args.k : 8,
+      }),
       run: async ({ core, task }, args) => {
         const res = await core.searchRoomFiles(task.taskId, {
           query: typeof args.query === "string" ? args.query : "",

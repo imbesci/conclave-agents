@@ -1615,9 +1615,17 @@ export class CoreClient {
   }
 
   /** A 5-minute token for one tool on one server, for this task only. */
-  async mint(taskId: string, tool: string, approvalId?: string): Promise<string> {
+  async mint(
+    taskId: string,
+    tool: string,
+    approvalId?: string,
+    callId?: string,
+    args?: Record<string, unknown>,
+  ): Promise<string> {
     const payload: Record<string, unknown> = { task_id: taskId, tool };
     if (approvalId) payload.approval_id = approvalId;
+    if (callId) payload.call_id = callId;
+    if (args) payload.args = args;
     const { status, data } = await this.request<{
       token?: string;
       detail?: unknown;
