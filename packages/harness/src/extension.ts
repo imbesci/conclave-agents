@@ -183,6 +183,7 @@ export const REPLAY_SAFE_TOOLS = new Set([
   "diagrams.list",
   "diagrams.read",
   "pages.read",
+  "widgets.list",
   "scenarios.list",
   "scenarios.read",
   "scenarios.run",
@@ -293,6 +294,8 @@ export const NEVER_REPLAY_SAFE_TOOLS = new Set([
   "diagrams.create",
   "diagrams.update",
   "pages.publish",
+  "widgets.add",
+  "widgets.update",
   "events.emit",
   "memory.remember",
   "memory.update",
@@ -310,6 +313,7 @@ export const CHILD_DENIED_TOOLS = new Set([
   piToolName("grids", "add_columns"), piToolName("grids", "add_files"), piToolName("grids", "rerun"), piToolName("grids", "stop"),
   piToolName("monitors", "update"), piToolName("monitors", "resume"), piToolName("monitors", "check_now"),
   piToolName("monitors", "follow"), piToolName("monitors", "delete"),
+  piToolName("widgets", "add"), piToolName("widgets", "update"),
   piToolName("calculators", "propose_promotion"), piToolName("workflows", "run"),
   piToolName("memory", "remember"), piToolName("memory", "update"), piToolName("memory", "request_removal"),
   piToolName("memory", "pin"), piToolName("memory", "unpin"),
@@ -439,6 +443,10 @@ export const BUILTIN_DOMAINS: Record<string, ToolDomain> = {
   pages: {
     description: "Interactive web pages, mini apps and dashboards published at a link of their own, which the person can open full screen and share",
     keywords: "website site web app link url publish host html interactive tool",
+  },
+  widgets: {
+    description: "Live figures on the person's own Home page",
+    keywords: "homepage dashboard tile card pin track live warehouse figures",
   },
   scenarios: {
     description: "House-methodology calculators, starter templates, financial models, and Excel exports",

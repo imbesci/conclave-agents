@@ -81,6 +81,6 @@ describe("the test of a model's choice of tools", () => {
     expect(passes(missing())).toBe(true);
     expect(passes(missing("email", "org-chart"))).toBe(true);
     expect(passes(missing("sub-connector"))).toBe(false);
-    expect(passes(missing("email", "org-chart", "house-view-rates", "one-record"))).toBe(false);
+    expect(passes(missing("email", "org-chart", "house-view-rates", "one-record", "home-widget"))).toBe(false);
   });
 });

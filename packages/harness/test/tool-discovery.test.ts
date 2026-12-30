@@ -79,6 +79,8 @@ const REQUESTS: [string, string[]][] = [
   ["change in exposure since last quarter", ["store1__query"]],
   ["prepare for a call with an investor", ["crm__search"]],
   ["share the results by email", ["actions__email_send"]],
+  ["put this figure on my homepage", ["widgets__add"]],
+  ["change a home widget", ["widgets__update"]],
   ["stop a monitor", ["monitors__pause"]],
   ["update the flowchart", ["diagrams__update"]],
   ["change the title of the chart", ["artifacts__revise"]],
@@ -216,7 +218,7 @@ describe("the directory in the prompt", () => {
     expect(lines.find((l) => l.startsWith("- netsuite"))).toBe(
       "- netsuite, called NetSuite ERP (3 tools): Accounts payable: vendor invoices, bills and payments. Tools: netsuite__get_rec, netsuite__list_rec, netsuite__post_txn. Guidance: Verify PO match first. Not for charts or email.",
     );
-    expect(lines.join("\n").length, "about what one Office tool takes").toBeLessThan(5000);
+    expect(lines.join("\n").length, "about what one Office tool takes").toBeLessThan(5100);
   });
 
   it("says what a domain is not for, which a search doesn't go by", () => {

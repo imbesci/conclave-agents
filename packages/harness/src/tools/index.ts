@@ -71,6 +71,7 @@ const ALLOWED_REMOTE_NAMESPACES = new Set([
   "scenarios",
   "diagrams",
   "pages",
+  "widgets",
   "grids",
   "conclave",
   "monitors",
