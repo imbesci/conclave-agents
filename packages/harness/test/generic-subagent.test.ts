@@ -25,7 +25,7 @@ import {
   RunInterrupted,
   type RunDeps,
 } from "../src/index.ts";
-import { withNotice } from "../src/extension.ts";
+import { withNotice } from "../src/extension/prompt/notices.ts";
 import { FakeCore, FakeMcp } from "./fakes.ts";
 
 let core: FakeCore;

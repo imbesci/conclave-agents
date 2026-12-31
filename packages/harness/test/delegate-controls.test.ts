@@ -38,7 +38,7 @@ import {
   turnsFor,
   withStatus,
 } from "../src/delegation.ts";
-import { EAGER_LEAD_TOOLS } from "../src/extension.ts";
+import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
 import { FakeCore, FakeMcp } from "./fakes.ts";
 
 let core: FakeCore;

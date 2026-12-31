@@ -10,7 +10,9 @@ import {
   toolDirectory,
   toolsNamedIn,
 } from "../src/discovery.ts";
-import { builtinDomain, conclaveExtension, EAGER_LEAD_TOOLS } from "../src/extension.ts";
+import { conclaveExtension } from "../src/extension/create.ts";
+import { builtinDomain } from "../src/extension/tool-rules/domains.ts";
+import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
 import { FEATURE_TOOLS, type McpBridge, type McpTool } from "../src/index.ts";
 
 const servers = JSON.parse(

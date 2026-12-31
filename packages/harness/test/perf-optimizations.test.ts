@@ -11,7 +11,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { summarizeHistory } from "../src/compaction.ts";
+import { summarizeHistory } from "../src/compaction/history.ts";
 import {
   clearProjectedTokenCache,
   CoreClient,

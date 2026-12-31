@@ -16,7 +16,7 @@ import {
   XRayCompatibleIdGenerator,
 } from "@conclave/harness";
 
-import { createApi } from "../src/main.ts";
+import { createApi } from "../src/http/server.ts";
 
 describe("conclave-agents W3C observability", () => {
   let fakeCoreServer: ReturnType<typeof createServer>;

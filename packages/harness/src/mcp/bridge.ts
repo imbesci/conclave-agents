@@ -1,7 +1,6 @@
 import { type JsonRpcResponse, parseSseJsonRpc, parseMcpToolResult } from "./json-rpc.ts";
 import { canonicalJson, intersectSharedOAuthResults } from "./shared-oauth.ts";
-import { normalizeReadOnlyAllowlist, isCustomToolAllowed } from "./catalog-listing.ts";
-import { listAllTools } from "./catalog-listing.ts";
+import { normalizeReadOnlyAllowlist, isCustomToolAllowed, listAllTools } from "./catalog-listing.ts";
 import {
   type CacheEntry,
   type FailureEntry,
@@ -12,8 +11,7 @@ import {
   pruneMap,
   MCP_STATELESS_PROTOCOL_VERSION,
 } from "./catalog-cache.ts";
-import { CUSTOM_LIST_TIMEOUT_MS } from "./timeouts.ts";
-import { resolveMcpCallTimeout } from "./timeouts.ts";
+import { CUSTOM_LIST_TIMEOUT_MS, resolveMcpCallTimeout } from "./timeouts.ts";
 import { assertSafeConnectorUrl } from "./connector-urls.ts";
 import {
   parseServers,
@@ -22,12 +20,11 @@ import {
   type McpResult,
   type McpTool,
 } from "./types.ts";
-import { createHash } from "crypto";
+import { createHash } from "node:crypto";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp";
 import { Client } from "@modelcontextprotocol/sdk/client";
-import { createLogger, injectTraceHeaders, currentTraceHeaders } from "../observability.ts";
+import { injectTraceHeaders, currentTraceHeaders } from "../observability.ts";
 
-export const mcpLog = createLogger("conclave.harness.mcp");
 export class McpBridge {
   readonly servers: Record<string, string>;
   private readonly tools = new Map<string, CacheEntry>();

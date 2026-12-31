@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createK8sCallerCheck, unverifiedJwtExpMs } from "../src/main.ts";
+import { createK8sCallerCheck } from "../src/auth/kubernetes.ts";
+import { unverifiedJwtExpMs } from "../src/auth/token-cache.ts";
 
 function fakeJwt(payload: Record<string, unknown>): string {
   const h = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");

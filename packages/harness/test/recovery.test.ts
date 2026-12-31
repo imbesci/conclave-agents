@@ -8,7 +8,8 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { partSize, splitTranscript, summarizeHistory, transcriptOf } from "../src/compaction.ts";
+import { summarizeHistory } from "../src/compaction/history.ts";
+import { partSize, splitTranscript, transcriptOf } from "../src/compaction/transcript.ts";
 import {
   CoreClient,
   createConclaveModels,

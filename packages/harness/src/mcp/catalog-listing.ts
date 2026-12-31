@@ -1,5 +1,5 @@
 import type { Client } from "@modelcontextprotocol/sdk/client";
-import { mcpLog } from "./bridge.ts";
+import { mcpLog } from "./log.ts";
 import { type DynamicServerConfig, BUILTIN_MCP_SERVERS } from "./types.ts";
 
 const MAX_SERVER_TOOLS = 500;

@@ -21,19 +21,16 @@ export {
   type TaskMemoryContextPack,
   type TaskRecord,
 } from "./core.ts";
+export { ApprovalDecided, ConclaveSeen, ConclaveTask } from "./extension/task-documents.ts";
+export { conclaveExtension } from "./extension/create.ts";
+export { forRun } from "./extension/tool-rules/child-tools.ts";
+export { isReplaySafe, REPLAY_SAFE_TOOLS } from "./extension/tool-rules/replay.ts";
+export { piToolName } from "./extension/tool-rules/names.ts";
 export {
-  ApprovalDecided,
-  ConclaveSeen,
-  ConclaveTask,
-  conclaveExtension,
-  forRun,
-  isReplaySafe,
-  piToolName,
   reorderSystemSectionsForCache,
-  REPLAY_SAFE_TOOLS,
   splitSystemPromptCacheBlocks,
-  SUBMIT_RESULT,
-} from "./extension.ts";
+} from "./extension/prompt/cache-order.ts";
+export { SUBMIT_RESULT } from "./extension/platform-tools/submit-result.ts";
 export { assertSafeConnectorUrl } from "./mcp/connector-urls.ts";
 export { BUILTIN_MCP_SERVERS, parseServers, type McpTool } from "./mcp/types.ts";
 export { McpBridge } from "./mcp/bridge.ts";
@@ -58,18 +55,12 @@ export {
   type ModelsCatalog,
   type ThinkingLevel,
 } from "./models.ts";
-export {
-  isTaskSteerable,
-  runHarness,
-  RunInterrupted,
-  ServerUnavailable,
-  StreamCoalescer,
-  type RunDeps,
-  type RunInput,
-  type RunOutcome,
-  type StreamEvent,
-  type TaskUsageSummary,
-} from "./run.ts";
+export { isTaskSteerable } from "./run/steering/steerable.ts";
+export { runHarness } from "./run/run-harness.ts";
+export { RunInterrupted, ServerUnavailable } from "./run/interruptions.ts";
+export { StreamCoalescer } from "./run/stream/coalescer.ts";
+export { type RunDeps, type RunInput, type RunOutcome, type TaskUsageSummary } from "./run/types.ts";
+export { type StreamEvent } from "./run/stream/events.ts";
 export {
   buildTitleUserMessage,
   cleanGeneratedTitle,

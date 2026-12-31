@@ -4,7 +4,7 @@ import type { Client } from "@temporalio/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { launchOnce } from "../src/launcher.ts";
-import { createApi } from "../src/main.ts";
+import { createApi } from "../src/http/server.ts";
 import { CoreClient } from "../../../packages/harness/src/core.ts";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,

@@ -960,7 +960,7 @@ describe("runHarness", () => {
   });
 
   it("creates and surgically revises interactive artifacts, propagates IDs onto RunOutcome, and enforces replay/kill-switch guards", async () => {
-    const { isReplaySafe } = await import("../src/extension.ts");
+    const { isReplaySafe } = await import("../src/extension/tool-rules/replay.ts");
     expect(isReplaySafe("artifacts.read")).toBe(true);
     expect(isReplaySafe("artifacts.create", new Set(["artifacts.create"]))).toBe(false);
     expect(isReplaySafe("artifacts.revise", new Set(["artifacts.revise"]))).toBe(false);

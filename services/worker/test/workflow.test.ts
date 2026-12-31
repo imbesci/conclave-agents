@@ -15,7 +15,7 @@ import { CoreClient, createConclaveModels, McpBridge, MemoryState } from "@concl
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
 import { launchOnce } from "../../api/src/launcher.ts";
 import { sweepLost } from "../../api/src/lost-sweep.ts";
-import { createApi } from "../../api/src/main.ts";
+import { createApi } from "../../api/src/http/server.ts";
 import { sweepStopped } from "../../api/src/stop-sweep.ts";
 import { configureActivities } from "../src/activities.ts";
 import * as activities from "../src/activities.ts";

@@ -20,7 +20,7 @@ import {
   runHarness,
   type RunDeps,
 } from "../src/index.ts";
-import { summarizeHistory } from "../src/compaction.ts";
+import { summarizeHistory } from "../src/compaction/history.ts";
 import { FakeCore } from "./fakes.ts";
 
 describe("Autonomous Memory harness primitives", () => {

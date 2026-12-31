@@ -4,14 +4,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { describe, expect, it } from "vitest";
 import { slidePackRules, slidePacksSummary } from "../src/slide-packs.ts";
-import {
-  conclaveExtension,
-  ConclaveTask,
-  EAGER_LEAD_TOOLS,
-  MAX_TOOL_IMAGES_PER_TURN,
-  pruneToolImages,
-  REPLAY_SAFE_TOOLS,
-} from "../src/extension.ts";
+import { conclaveExtension } from "../src/extension/create.ts";
+import { MAX_TOOL_IMAGES_PER_TURN, pruneToolImages } from "../src/extension/prompt/tool-images.ts";
+import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
+import { REPLAY_SAFE_TOOLS } from "../src/extension/tool-rules/replay.ts";
+import { ConclaveTask } from "../src/extension/task-documents.ts";
 import { McpBridge } from "../src/mcp/bridge.ts";
 import type { TaskSlidePackCatalogItem } from "../src/core.ts";
 

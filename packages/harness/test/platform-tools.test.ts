@@ -7,7 +7,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { AGENTS } from "@conclave/agent-defs";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { forRun, NEVER_REPLAY_SAFE_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
+import { forRun } from "../src/extension/tool-rules/child-tools.ts";
+import { NEVER_REPLAY_SAFE_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension/tool-rules/replay.ts";
 import { CORE_TOOL_MANIFEST } from "../src/tools/index.ts";
 import { FakeCore } from "./fakes.ts";
 

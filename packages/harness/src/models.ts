@@ -24,6 +24,7 @@ import {
   isBedrockModelId,
   UNKNOWN_PRICE,
 } from "./bedrock-models.ts";
+import { planner } from "./models/scripted/planner.ts";
 
 export const DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 export const DEFAULT_OPENROUTER_MODEL_ID = "anthropic/claude-sonnet-4.5";
@@ -87,8 +88,8 @@ export type ConclaveModels = {
   setOpenRouterKey?: (apiKey: string | undefined) => Promise<void>;
 };
 
-export { DEMO_LABEL, DEMO_NOTICE, keywords, planner, sampleFor } from "./scripted-planner.ts";
-import { planner } from "./scripted-planner.ts";
+export { DEMO_LABEL, DEMO_NOTICE, keywords, sampleFor } from "./models/scripted/demo.ts";
+export { planner } from "./models/scripted/planner.ts";
 
 export const OPENROUTER_MODEL_ID_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:/+-]{1,180}$/;
 

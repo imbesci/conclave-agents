@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Client } from "@temporalio/client";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
-import { createApi } from "../src/main.ts";
+import { createApi } from "../src/http/server.ts";
 import { CoreClient } from "../../../packages/harness/src/core.ts";
 import { MemoryState } from "../../../packages/harness/src/state.ts";
 import { FakeCore } from "../../../packages/harness/test/fakes.ts";

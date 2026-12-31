@@ -7,7 +7,9 @@ import { describe, it } from "vitest";
 
 import { AGENTS } from "@conclave/agent-defs";
 import { CoreClient, CoreHttpError } from "../src/core.ts";
-import { CHILD_DENIED_TOOLS, conclaveExtension, piToolName } from "../src/extension.ts";
+import { conclaveExtension } from "../src/extension/create.ts";
+import { CHILD_DENIED_TOOLS } from "../src/extension/tool-rules/child-tools.ts";
+import { piToolName } from "../src/extension/tool-rules/names.ts";
 import {
   CORE_TOOL_MANIFEST,
   buildFeatureTools,

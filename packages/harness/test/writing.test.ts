@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { writingOf } from "../src/run.ts";
+import { writingOf } from "../src/run/stream/writing-preview.ts";
 
 it("names the tool, counts lines and chars, and includes a tail preview for code/file tools", () => {
   expect(writingOf("sandbox__python", { title: "Model", code: "a = 1\nb = 2\nprint(a + b)" })).toEqual({

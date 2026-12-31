@@ -9,7 +9,7 @@ import {
   MintDenied,
   type WidgetReadResult,
 } from "../../../packages/harness/src/core.ts";
-import { createApi } from "../src/main.ts";
+import { createApi } from "../src/http/server.ts";
 import { refreshWidgets } from "../src/widgets.ts";
 
 const meta = {
