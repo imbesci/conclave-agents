@@ -1,8 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, TaskId } from "@earendil-works/pi-durable";
 import { ApprovalDecided } from "../extension/task-documents.ts";
-import { QuestionSettled } from "../questions.ts";
-import type { CallWake } from "../state.ts";
+import { QuestionSettled } from "../questions/tool.ts";
+import type { CallWake } from "../state/types.ts";
 import type { RunDeps, RunInput } from "./types.ts";
 import { runLog } from "./log.ts";
 import type { RunTimers, RunFlags } from "./state.ts";

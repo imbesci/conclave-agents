@@ -6,16 +6,14 @@ import path from "node:path";
 import { describe, it } from "vitest";
 
 import { AGENTS } from "@conclave/agent-defs";
-import { CoreClient, CoreHttpError } from "../src/core.ts";
+import { CoreClient } from "../src/core/client/client.ts";
+import { CoreHttpError } from "../src/core/errors.ts";
 import { conclaveExtension } from "../src/extension/create.ts";
 import { CHILD_DENIED_TOOLS } from "../src/extension/tool-rules/child-tools.ts";
 import { piToolName } from "../src/extension/tool-rules/names.ts";
-import {
-  CORE_TOOL_MANIFEST,
-  buildFeatureTools,
-  clearFeatureToolCache,
-  loadFeatureTools,
-} from "../src/tools/index.ts";
+import { buildFeatureTools } from "../src/tools/build.ts";
+import { CORE_TOOL_MANIFEST } from "../src/tools/manifest.ts";
+import { clearFeatureToolCache, loadFeatureTools } from "../src/tools/loading.ts";
 import { FakeCore } from "./fakes.ts";
 
 describe("agent-tools manifest and feature tool safety", () => {

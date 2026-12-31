@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { DEMO_LABEL, DEMO_NOTICE, planner } from "../src/models.ts";
+import { DEMO_LABEL, DEMO_NOTICE } from "../src/models/scripted/demo.ts";
+import { planner } from "../src/models/scripted/planner.ts";
 
 const TOOLS = [
   "artifacts__create",

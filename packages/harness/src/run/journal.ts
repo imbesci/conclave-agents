@@ -1,7 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { CoreClient } from "../core.ts";
-import { type ConclaveModels, baseModelOf, isOpenRouterModelId } from "../models.ts";
+import type { CoreClient } from "../core/client/client.ts";
+import { baseModelOf } from "../models/pool.ts";
+import { type ConclaveModels } from "../models/types.ts";
+import { isOpenRouterModelId } from "../models/ids.ts";
 import type { ModelChoice } from "./state.ts";
 import type { RunInput, RunOutcome } from "./types.ts";
 

@@ -1,14 +1,12 @@
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { CoreClient } from "../src/core.ts";
-import { createConclaveModels } from "../src/models.ts";
-import {
-  buildTitleUserMessage,
-  cleanGeneratedTitle,
-  generateSessionTitle,
-  resolveTitleModel,
-} from "../src/session-title.ts";
+import { CoreClient } from "../src/core/client/client.ts";
+import { createConclaveModels } from "../src/models/create.ts";
+import { resolveTitleModel } from "../src/session-title/model.ts";
+import { cleanGeneratedTitle } from "../src/session-title/cleaning.ts";
+import { buildTitleUserMessage } from "../src/session-title/prompt.ts";
+import { generateSessionTitle } from "../src/session-title/running.ts";
 import { FakeCore } from "./fakes.ts";
 
 describe("cleanGeneratedTitle", () => {

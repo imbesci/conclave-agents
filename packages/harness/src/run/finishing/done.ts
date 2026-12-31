@@ -1,7 +1,7 @@
 import type { AgentDefinition } from "@conclave/agent-defs";
 import type { Context } from "@earendil-works/chord/context";
 import { Harness, type Conversation, AssistantEntry } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
 import { ConclaveSeen } from "../../extension/task-documents.ts";
 import { answerText, jsonFromText } from "../answers.ts";
 import type { NoticedOnTheWay, RunFlags, RunAnswer } from "../state.ts";

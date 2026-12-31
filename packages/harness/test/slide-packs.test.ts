@@ -3,14 +3,14 @@ import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { describe, expect, it } from "vitest";
-import { slidePackRules, slidePacksSummary } from "../src/slide-packs.ts";
+import { slidePackRules, slidePacksSummary } from "../src/prompt-notes/slide-packs.ts";
 import { conclaveExtension } from "../src/extension/create.ts";
 import { MAX_TOOL_IMAGES_PER_TURN, pruneToolImages } from "../src/extension/prompt/tool-images.ts";
 import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
 import { REPLAY_SAFE_TOOLS } from "../src/extension/tool-rules/replay.ts";
 import { ConclaveTask } from "../src/extension/task-documents.ts";
 import { McpBridge } from "../src/mcp/bridge.ts";
-import type { TaskSlidePackCatalogItem } from "../src/core.ts";
+import type { TaskSlidePackCatalogItem } from "../src/core/records/calculators.ts";
 
 const oneLine = (raw: string | undefined, maxLen: number): string =>
   (raw ?? "")

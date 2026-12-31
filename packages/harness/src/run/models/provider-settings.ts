@@ -1,4 +1,4 @@
-import type { CoreClient } from "../../core.ts";
+import type { CoreClient } from "../../core/client/client.ts";
 import type { RunDeps, RunOutcome } from "../types.ts";
 
 export async function loadProviderSettings(deps: RunDeps) {

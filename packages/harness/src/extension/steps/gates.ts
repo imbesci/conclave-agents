@@ -1,6 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration, ToolExecutionApi } from "@earendil-works/pi-durable";
-import type { TaskStep } from "../../state.ts";
+import type { TaskStep } from "../../state/types.ts";
 import { ApprovalDecided } from "../task-documents.ts";
 
 export const APPROVAL_WAIT_MS = Number(process.env.CONCLAVE_APPROVAL_WAIT_MS ?? 3 * 24 * 60 * 60 * 1000);

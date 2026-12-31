@@ -22,7 +22,14 @@ import {
   type RunDeps,
   type SubagentSlotsDoc,
 } from "../src/index.ts";
-import { acquireSlot, finishTool, parkSlot, releaseSlot, settleSlots, startTool } from "../src/slots.ts";
+import {
+  acquireSlot,
+  finishTool,
+  parkSlot,
+  releaseSlot,
+  settleSlots,
+  startTool,
+} from "../src/delegation/slots.ts";
 import { FakeCore, FakeMcp } from "./fakes.ts";
 
 let core: FakeCore;

@@ -1,12 +1,13 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
-import type { CoreClient, RuntimeConnectorConfig } from "../core.ts";
-import type { PoolModel } from "../delegation.ts";
+import type { CoreClient } from "../core/client/client.ts";
+import type { RuntimeConnectorConfig } from "../core/settings.ts";
+import type { PoolModel } from "../delegation/effort.ts";
 import type { McpBridge } from "../mcp/bridge.ts";
 import type { DynamicServerConfig } from "../mcp/types.ts";
-import type { ThinkingLevel } from "../models.ts";
-import type { ParkStore, StepStore } from "../state.ts";
-import type { FeatureTool } from "../tools/index.ts";
+import type { ThinkingLevel } from "../models/thinking.ts";
+import type { ParkStore, StepStore } from "../state/types.ts";
+import type { FeatureTool } from "../tools/types.ts";
 
 export type Deps = {
   core: CoreClient;

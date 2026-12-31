@@ -8,7 +8,7 @@ import {
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Deps } from "../http/dependencies.ts";
 import { send, json } from "../http/json.ts";
-import { routeDecision, wakeAnswered } from "../launcher.ts";
+import { routeDecision, wakeAnswered } from "../loops/waking.ts";
 
 export async function answerWorkflowRoutes({
   deps,

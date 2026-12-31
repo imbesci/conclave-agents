@@ -1,21 +1,23 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type ToolRegistration, defineTool, InboxDoc } from "@earendil-works/pi-durable";
-import { type QuestionOutcome, CoreHttpError } from "../../core.ts";
+import { CoreHttpError } from "../../core/errors.ts";
+import { type QuestionOutcome } from "../../core/records/tasks.ts";
 import type { McpTool } from "../../mcp/types.ts";
 import {
-  ASK_TOOL,
-  ASK_DESCRIPTION,
-  ASK_PARAMETERS,
   questionCallId,
-  ASK_FULL_NAME,
   isPassing,
-  MAX_ASK_TRIES,
   retryDelay,
   refusalText,
+  answerForModel,
+} from "../../questions/answering.ts";
+import { ASK_DESCRIPTION, ASK_PARAMETERS } from "../../questions/parameters.ts";
+import {
+  ASK_TOOL,
+  ASK_FULL_NAME,
+  MAX_ASK_TRIES,
   QuestionSettled,
   SETTLE_MARGIN_MS,
-  answerForModel,
-} from "../../questions.ts";
+} from "../../questions/tool.ts";
 import type { Deps } from "../dependencies.ts";
 import { handleCore409 } from "../gates/task-stopped.ts";
 import type { StepStatus } from "../steps/gates.ts";

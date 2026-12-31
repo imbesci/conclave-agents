@@ -1,8 +1,8 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type ToolRegistration, defineTool } from "@earendil-works/pi-durable";
-import { exportedNames } from "../../delegation.ts";
+import { exportedNames } from "../../delegation/deliverables.ts";
 import { type McpTool, BUILTIN_MCP_SERVERS } from "../../mcp/types.ts";
-import { recordScrubbedException } from "../../observability.ts";
+import { recordScrubbedException } from "../../observability/spans.ts";
 import type { Deps } from "../dependencies.ts";
 import { type GateCheckpoint, approvalDecision } from "../steps/gates.ts";
 import { stepLabel } from "../steps/labels.ts";

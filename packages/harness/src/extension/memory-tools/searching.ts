@@ -1,7 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj, str, opt, oneOf, int } from "@earendil-works/pi-schema";
-import { withToolApprovalContext } from "../../core.ts";
+import { withToolApprovalContext } from "../../core/tool-approval-context.ts";
 import type { McpTool } from "../../mcp/types.ts";
 import type { Deps } from "../dependencies.ts";
 import { checkCoreToolGate } from "../gates/core-gate.ts";

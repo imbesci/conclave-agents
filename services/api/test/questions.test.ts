@@ -4,8 +4,8 @@ import type { Client } from "@temporalio/client";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 import { createApi } from "../src/http/server.ts";
-import { CoreClient } from "../../../packages/harness/src/core.ts";
-import { MemoryState } from "../../../packages/harness/src/state.ts";
+import { CoreClient } from "../../../packages/harness/src/core/client/client.ts";
+import { MemoryState } from "../../../packages/harness/src/state/in-memory.ts";
 import { FakeCore } from "../../../packages/harness/test/fakes.ts";
 
 let core: FakeCore;

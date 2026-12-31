@@ -1,9 +1,10 @@
 import type { Storage } from "@earendil-works/pi-durable";
-import type { CoreClient } from "../core.ts";
+import type { CoreClient } from "../core/client/client.ts";
 import type { McpBridge } from "../mcp/bridge.ts";
-import type { CorrectionViolation } from "../memory-check.ts";
-import type { ThinkingLevel, ConclaveModels } from "../models.ts";
-import type { LeaseStore, ParkStore, StepStore, SteerStore } from "../state.ts";
+import type { CorrectionViolation } from "../memory/standing-corrections.ts";
+import type { ConclaveModels } from "../models/types.ts";
+import type { ThinkingLevel } from "../models/thinking.ts";
+import type { LeaseStore, ParkStore, StepStore, SteerStore } from "../state/types.ts";
 
 export type TaskUsageSummary = {
   input_tokens: number;

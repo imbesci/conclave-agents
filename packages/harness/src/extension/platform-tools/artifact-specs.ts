@@ -1,7 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { obj, oneOf, str, opt, arr } from "@earendil-works/pi-schema";
 import { createHash } from "node:crypto";
-import type { FeatureTool } from "../../tools/index.ts";
+import type { FeatureTool } from "../../tools/types.ts";
 
 export function createArtifactSpec(): FeatureTool {
   return {

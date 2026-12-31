@@ -1,7 +1,7 @@
 import { toolMatches, type AgentDefinition, agent, AGENTS } from "@conclave/agent-defs";
 import { type ToolRegistration, defineExtension } from "@earendil-works/pi-durable";
 import type { McpTool } from "../mcp/types.ts";
-import { ASK_FULL_NAME } from "../questions.ts";
+import { ASK_FULL_NAME } from "../questions/tool.ts";
 import { createHooks } from "./assembling/hooks.ts";
 import { addPlatformTools, addMemoryTools } from "./assembling/offered-tools.ts";
 import { roomContextSection } from "./assembling/room-context.ts";

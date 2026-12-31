@@ -15,7 +15,7 @@ import {
   MemoryState,
   runHarness,
 } from "../src/index.ts";
-import { FEATURE_TOOLS } from "../src/tools/index.ts";
+import { FEATURE_TOOLS } from "../src/tools/build.ts";
 import { FakeCore } from "./fakes.ts";
 
 let core: FakeCore;

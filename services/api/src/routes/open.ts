@@ -3,7 +3,7 @@ import { resolveEffectiveModelsCatalog } from "@conclave/harness";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Deps } from "../http/dependencies.ts";
 import { send, json } from "../http/json.ts";
-import { refreshWidgets } from "../widgets.ts";
+import { refreshWidgets } from "./widgets.ts";
 
 export async function answerOpenRoutes(
   deps: Deps,

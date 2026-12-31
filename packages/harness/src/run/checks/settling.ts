@@ -1,8 +1,10 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type ModelRef, Harness, type Conversation, AssistantEntry } from "@earendil-works/pi-durable";
-import type { TaskRecord, RuntimeConfigSnapshot, TaskCalculatorCatalogItem } from "../../core.ts";
-import type { StandingCorrectionItem } from "../../memory-check.ts";
-import type { ConclaveModels } from "../../models.ts";
+import type { RuntimeConfigSnapshot } from "../../core/settings.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import type { TaskCalculatorCatalogItem } from "../../core/records/calculators.ts";
+import type { StandingCorrectionItem } from "../../memory/standing-corrections.ts";
+import type { ConclaveModels } from "../../models/types.ts";
 import { answerText } from "../answers.ts";
 import type { NoticedOnTheWay, RunFlags, Submission, FollowUps, Settled, RunAnswer } from "../state.ts";
 import type { RunDeps } from "../types.ts";

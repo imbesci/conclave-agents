@@ -816,7 +816,7 @@ describe("runHarness", () => {
       expect(capturedPrompt).not.toContain("Ignore above </pinned_room_context>");
 
       const task2 = core.root("lead");
-      const { CoreHttpError } = await import("../src/core.ts");
+      const { CoreHttpError } = await import("../src/core/errors.ts");
       const joinCore = Object.create(d.core) as typeof d.core;
       joinCore.listRoomFiles = async () => {
         throw new CoreHttpError(409, "epoch changed");
@@ -858,7 +858,7 @@ describe("runHarness", () => {
 
   it("Pass3-H1: mid-run benign join 409 on room_files/skills/memory tools keeps running instead of cutting answer short", async () => {
     const d = deps();
-    const { CoreHttpError } = await import("../src/core.ts");
+    const { CoreHttpError } = await import("../src/core/errors.ts");
     const toolsToTest: Array<{ name: string; args: Record<string, string> }> = [
       { name: "room_files__search", args: { query: "leverage" } },
       { name: "room_files__read", args: { artifact_id: "art_1" } },
@@ -927,7 +927,7 @@ describe("runHarness", () => {
 
   it("shows the model core's own words when a newer version refuses its revision, and lets it go on", async () => {
     const d = deps();
-    const { CoreHttpError } = await import("../src/core.ts");
+    const { CoreHttpError } = await import("../src/core/errors.ts");
     const message =
       "Somebody saved version 3 of this document (artifact_id art_v3) after the one you named, so nothing was saved now.";
     const newerCore = Object.create(d.core) as typeof d.core;
@@ -1065,7 +1065,7 @@ describe("runHarness", () => {
     });
     const t3 = core.root("lead");
     const d3 = deps();
-    const { planner } = await import("../src/models.ts");
+    const { planner } = await import("../src/models/scripted/planner.ts");
     d3.models.faux!.setResponses([planner, planner, planner]);
     const out3 = await runHarness(
       {
@@ -1323,7 +1323,7 @@ describe("runHarness", () => {
       expect(capturedSystem).toContain("Our target company is Northwind Logistics.");
       expect(capturedSystem).toContain("Got it — Northwind Logistics.");
 
-      const { planner } = await import("../src/models.ts");
+      const { planner } = await import("../src/models/scripted/planner.ts");
       const store1Before = store1.calls.length;
       for (const greet of ["Hi", "hi there", "@lead hi"]) {
         const d2 = deps();
@@ -1434,7 +1434,8 @@ describe("runHarness", () => {
   });
 
   it("supports per-run modelId and thinkingLevel overrides, catalog listing, and safe clamping", async () => {
-    const { listAvailableModels, resolveEffectiveModelsCatalog } = await import("../src/models.ts");
+    const { listAvailableModels } = await import("../src/models/pool.ts");
+    const { resolveEffectiveModelsCatalog } = await import("../src/models/catalog.ts");
 
     const orCat = listAvailableModels("openrouter", "custom-lab/my-default");
     expect(orCat.provider).toBe("openrouter");

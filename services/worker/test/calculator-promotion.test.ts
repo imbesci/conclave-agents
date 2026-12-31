@@ -18,13 +18,15 @@ import {
 } from "@conclave/harness";
 
 import * as activities from "../src/activities.ts";
-import { configureActivities } from "../src/activities.ts";
-import { calculatorPromotionWorkflowIdFor, createDataConverter, temporalClient } from "../src/index.ts";
+import { configureActivities } from "../src/activities/dependencies.ts";
+import { createDataConverter } from "../src/index.ts";
+import { calculatorPromotionWorkflowIdFor } from "../src/client/ids.ts";
+import { temporalClient } from "../src/client/connection.ts";
 import {
   calculatorPromotionApproval,
   calculatorPromotionDecisionSignal,
   cancelCalculatorPromotionSignal,
-} from "../src/workflows.ts";
+} from "../src/workflows/calculator-promotion.ts";
 
 async function startCalculatorPromotion(
   client: Client,

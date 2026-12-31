@@ -1,5 +1,6 @@
 import { agent, serversOf, toolMatches } from "@conclave/agent-defs";
-import { type TaskRecord, MintDenied } from "../core.ts";
+import { MintDenied } from "../core/errors.ts";
+import { type TaskRecord } from "../core/records/tasks.ts";
 import { type DynamicServerConfig, type McpTool, BUILTIN_MCP_SERVERS } from "../mcp/types.ts";
 import { ServerUnavailable } from "./interruptions.ts";
 import type { RunDeps } from "./types.ts";

@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Conversation } from "@earendil-works/pi-durable";
 import { ApprovalDecided } from "../../extension/task-documents.ts";
-import { QuestionSettled } from "../../questions.ts";
+import { QuestionSettled } from "../../questions/tool.ts";
 import type { RunFlags, RunAnswer } from "../state.ts";
 import type { StreamCoalescer } from "../stream/coalescer.ts";
 import type { TaskUsageSummary, RunOutcome } from "../types.ts";

@@ -9,8 +9,9 @@ import {
   AgentDoc,
   type ConversationId,
 } from "@earendil-works/pi-durable";
-import { deliverableNames, ConclaveSubagents } from "../../delegation.ts";
-import { releaseSlot, subagentLimit, acquireSlot, SlotGranted } from "../../slots.ts";
+import { ConclaveSubagents } from "../../delegation/subagents.ts";
+import { deliverableNames } from "../../delegation/deliverables.ts";
+import { releaseSlot, subagentLimit, acquireSlot, SlotGranted } from "../../delegation/slots.ts";
 import type { Deps } from "../dependencies.ts";
 import { type StepStatus, WAITING_FOR_SLOT } from "../steps/gates.ts";
 import { recordDelegateStep } from "../steps/recording.ts";

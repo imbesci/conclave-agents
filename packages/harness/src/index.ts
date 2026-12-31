@@ -1,26 +1,28 @@
+export { clearProjectedTokenCache } from "./core/tokens.ts";
+export { CoreClient } from "./core/client/client.ts";
+export { CoreHttpError, BrokerUnavailable, MintDenied } from "./core/errors.ts";
+export { type WidgetReadResult } from "./core/records/widgets.ts";
 export {
-  clearProjectedTokenCache,
-  CoreClient,
-  CoreHttpError,
-  BrokerUnavailable,
-  MintDenied,
-  type WidgetReadResult,
   type CalculatorPromotionRecord,
+  type TaskCalculatorCatalogItem,
+} from "./core/records/calculators.ts";
+export {
   type ExtractedMemoryItem,
-  type FeatureRequestRecord,
-  type LaunchSpec,
   type MemoryChangeRequestRecord,
+  type RuntimeMemoryEntry,
+  type TaskMemoryContextPack,
+} from "./core/records/memory.ts";
+export { type FeatureRequestRecord } from "./core/records/feature-requests.ts";
+export {
+  type LaunchSpec,
   type PlaybookRecord,
   type PlaybookTriggerResult,
-  type RuntimeConfigSnapshot,
-  type RuntimeMemoryEntry,
   type SupervisedWork,
   type QuestionOutcome,
   type QuestionWake,
-  type TaskCalculatorCatalogItem,
-  type TaskMemoryContextPack,
   type TaskRecord,
-} from "./core.ts";
+} from "./core/records/tasks.ts";
+export { type RuntimeConfigSnapshot } from "./core/settings.ts";
 export { ApprovalDecided, ConclaveSeen, ConclaveTask } from "./extension/task-documents.ts";
 export { conclaveExtension } from "./extension/create.ts";
 export { forRun } from "./extension/tool-rules/child-tools.ts";
@@ -35,26 +37,23 @@ export { assertSafeConnectorUrl } from "./mcp/connector-urls.ts";
 export { BUILTIN_MCP_SERVERS, parseServers, type McpTool } from "./mcp/types.ts";
 export { McpBridge } from "./mcp/bridge.ts";
 export { resolveMcpCallTimeout } from "./mcp/timeouts.ts";
-export { isBedrockModelId } from "./bedrock-models.ts";
+export { isBedrockModelId } from "./models/bedrock/catalog.ts";
+export { clampThinkingLevel } from "@earendil-works/pi-ai/models";
+export { keywords } from "./models/scripted/demo.ts";
+export { planner } from "./models/scripted/planner.ts";
+export { createConclaveModels } from "./models/create.ts";
+export { enabledModelPool, isEnabledModel } from "./models/in-force.ts";
+export { isOpenRouterModelId } from "./models/ids.ts";
+export { isProviderAuthError } from "./models/failures.ts";
+export { isValidThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "./models/thinking.ts";
+export { listAvailableModels } from "./models/pool.ts";
+export { resolveEffectiveModelsCatalog } from "./models/catalog.ts";
 export {
-  clampThinkingLevel,
-  createConclaveModels,
-  enabledModelPool,
-  isEnabledModel,
-  isOpenRouterModelId,
-  isProviderAuthError,
-  isValidThinkingLevel,
-  keywords,
-  listAvailableModels,
-  planner,
-  resolveEffectiveModelsCatalog,
-  THINKING_LEVELS,
   type ConclaveModels,
   type EnabledModel,
   type ModelOption,
   type ModelsCatalog,
-  type ThinkingLevel,
-} from "./models.ts";
+} from "./models/types.ts";
 export { isTaskSteerable } from "./run/steering/steerable.ts";
 export { runHarness } from "./run/run-harness.ts";
 export { RunInterrupted, ServerUnavailable } from "./run/interruptions.ts";
@@ -63,25 +62,26 @@ export { type RunDeps, type RunInput, type RunOutcome, type TaskUsageSummary } f
 export { type StreamEvent } from "./run/stream/events.ts";
 export {
   buildTitleUserMessage,
-  cleanGeneratedTitle,
-  generateSessionTitle,
   MAX_TITLE_PROMPT_CHARS,
-  resolveTitleModel,
   TITLE_SYSTEM_PROMPT,
+} from "./session-title/prompt.ts";
+export { cleanGeneratedTitle } from "./session-title/cleaning.ts";
+export { generateSessionTitle } from "./session-title/running.ts";
+export { resolveTitleModel } from "./session-title/model.ts";
+export {
   type SessionTitleDeps,
   type SessionTitleInput,
   type SessionTitleOutcome,
-} from "./session-title.ts";
+} from "./session-title/types.ts";
+export { buildExtractorUserMessage, EXTRACTOR_SYSTEM_PROMPT } from "./memory/extraction/prompt.ts";
+export { extractTurnMemories } from "./memory/extraction/running.ts";
+export { isMemoryRemovalCommand } from "./memory/extraction/removal-commands.ts";
+export { parseExtractedMemories } from "./memory/extraction/parsing.ts";
 export {
-  buildExtractorUserMessage,
-  EXTRACTOR_SYSTEM_PROMPT,
-  extractTurnMemories,
-  isMemoryRemovalCommand,
-  parseExtractedMemories,
   type MemoryExtractDeps,
   type MemoryExtractInput,
   type MemoryExtractOutcome,
-} from "./memory-extractor.ts";
+} from "./memory/extraction/types.ts";
 export {
   buildCorrectionRetryPrompt,
   checkStandingCorrections,
@@ -89,14 +89,11 @@ export {
   type CorrectionCheckResult,
   type CorrectionViolation,
   type StandingCorrectionItem,
-} from "./memory-check.ts";
+} from "./memory/standing-corrections.ts";
+export { fenced } from "./state/fencing.ts";
 export {
-  fenced,
   LeaseHeld,
   LeaseLost,
-  MemoryState,
-  PgState,
-  SCHEMA,
   type Lease,
   type LeaseStore,
   type CallWake,
@@ -105,63 +102,44 @@ export {
   type StepStore,
   type TaskSteer,
   type TaskStep,
-} from "./state.ts";
-export {
-  buildFeatureTools,
-  FEATURE_TOOLS,
-  loadFeatureTools,
-  type AgentToolManifestEntry,
-  type FeatureTool,
-} from "./tools/index.ts";
+} from "./state/types.ts";
+export { MemoryState } from "./state/in-memory.ts";
+export { PgState } from "./state/postgres/state.ts";
+export { SCHEMA } from "./state/schema.ts";
+export { buildFeatureTools, FEATURE_TOOLS } from "./tools/build.ts";
+export { loadFeatureTools } from "./tools/loading.ts";
+export { type AgentToolManifestEntry, type FeatureTool } from "./tools/types.ts";
 export {
   SlotGranted,
   SubagentSlots,
   subagentLimit,
   type SlotWaiter,
   type SubagentSlotsDoc,
-} from "./slots.ts";
+} from "./delegation/slots.ts";
+export { answerWithMessage, piTaskOf, questionCallId } from "./questions/answering.ts";
+export { ASK_PARAMETERS } from "./questions/parameters.ts";
+export { ASK_TOOL, QuestionSettled } from "./questions/tool.ts";
+export { adaptV1WorkflowSpan, sanitizeReadableSpan } from "./observability/span-sanitizing.ts";
+export { bindDomainContext, withDomainContext, type DomainFields } from "./observability/domain-context.ts";
+export { createLogger, type StructuredLogger } from "./observability/logging.ts";
+export { createOtlpTestHandle, createWorkflowSpanProcessor } from "./observability/span-processors.ts";
 export {
-  answerWithMessage,
-  ASK_PARAMETERS,
-  ASK_TOOL,
-  piTaskOf,
-  questionCallId,
-  QuestionSettled,
-} from "./questions.ts";
-export {
-  adaptV1WorkflowSpan,
-  bindDomainContext,
-  createLogger,
-  createOtlpTestHandle,
-  createWorkflowSpanProcessor,
   currentSpanId,
   currentTraceHeaders,
   currentTraceId,
   extractTraceContext,
-  getServiceName,
-  initTelemetry,
   injectTraceHeaders,
-  isTracingSuppressed,
-  normalizePath,
-  recordScrubbedException,
-  SAFE_DOMAIN_KEYS,
-  sanitizeReadableSpan,
-  sanitizeUrl,
-  scrubText,
-  scrubValue,
-  shutdownTelemetry,
-  SpanKind,
-  SpanStatusCode,
-  startSpan,
-  suppressTracing,
   traceIdFromTraceparent,
   traceparentForSpan,
-  withDomainContext,
   withExtractedContext,
-  XRayCompatibleIdGenerator,
-  type DomainFields,
-  type StructuredLogger,
-  type TelemetryHandle,
-} from "./observability.ts";
-export { otelTelemetry } from "./telemetry.ts";
-export { toolUsage, type ToolStep, type ToolUsage } from "./tool-usage.ts";
+} from "./observability/trace-headers.ts";
+export { getServiceName, isTracingSuppressed, suppressTracing } from "./observability/tracing-state.ts";
+export { initTelemetry, shutdownTelemetry, type TelemetryHandle } from "./observability/setup.ts";
+export { normalizePath, sanitizeUrl } from "./observability/urls.ts";
+export { recordScrubbedException, startSpan } from "./observability/spans.ts";
+export { SAFE_DOMAIN_KEYS } from "./observability/safe-keys.ts";
+export { scrubText, scrubValue } from "./observability/scrubbing.ts";
+export { SpanKind, SpanStatusCode } from "@opentelemetry/api";
+export { XRayCompatibleIdGenerator } from "./observability/propagation.ts";
+export { otelTelemetry } from "./observability/pi-telemetry.ts";
+export { toolUsage, type ToolStep, type ToolUsage } from "./tools/usage-report.ts";

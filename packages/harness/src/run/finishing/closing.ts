@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { RunTimers, RunFlags } from "../state.ts";
-import type { Lease } from "../../state.ts";
+import type { Lease } from "../../state/types.ts";
 import type { RunDeps } from "../types.ts";
 
 export const CLOSE_WAIT_MS = 5000;

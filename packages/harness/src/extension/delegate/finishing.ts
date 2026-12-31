@@ -4,10 +4,10 @@ import { type ToolExecutionApi, AgentDoc } from "@earendil-works/pi-durable";
 import {
   ConclaveSubagents,
   turnsTaken,
-  missingDeliverables,
   type SubagentStatus,
   withStatus,
-} from "../../delegation.ts";
+} from "../../delegation/subagents.ts";
+import { missingDeliverables } from "../../delegation/deliverables.ts";
 import type { Deps } from "../dependencies.ts";
 import type { StepStatus } from "../steps/gates.ts";
 import { type StepLogInfo, text } from "../steps/summaries.ts";

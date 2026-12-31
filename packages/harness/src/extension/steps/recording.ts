@@ -1,7 +1,7 @@
 import { trace } from "@opentelemetry/api";
 import type { StepLogInfo } from "./summaries.ts";
 import type { Deps } from "../dependencies.ts";
-import type { TaskStep } from "../../state.ts";
+import type { TaskStep } from "../../state/types.ts";
 import type { ConclaveTaskDoc } from "../task-documents.ts";
 import type { GateCheckpoint, StepStatus } from "./gates.ts";
 

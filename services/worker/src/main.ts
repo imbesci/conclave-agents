@@ -27,10 +27,12 @@ import {
   shutdownTelemetry,
 } from "@conclave/harness";
 
-import { configureActivities } from "./activities.ts";
+import { configureActivities } from "./activities/dependencies.ts";
 import * as activities from "./activities.ts";
-import { createDataConverter, destroyPayloadCodec } from "./codec.ts";
-import { reconcilePlaybookSchedules, TASK_QUEUE, temporalClient } from "./index.ts";
+import { createDataConverter, destroyPayloadCodec } from "./codec/create.ts";
+import { reconcilePlaybookSchedules } from "./client/schedules/syncing.ts";
+import { TASK_QUEUE } from "./client/ids.ts";
+import { temporalClient } from "./client/connection.ts";
 
 const log = createLogger("conclave.agents.worker");
 const temporalRuntimeLog = createLogger("conclave.temporal.runtime");

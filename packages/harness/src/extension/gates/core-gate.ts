@@ -1,6 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import { type CoreClient, CoreHttpError } from "../../core.ts";
+import { type CoreClient } from "../../core/client/client.ts";
+import { CoreHttpError } from "../../core/errors.ts";
 import type { Deps } from "../dependencies.ts";
 import {
   type GateCheckpoint,

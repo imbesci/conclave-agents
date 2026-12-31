@@ -13,30 +13,20 @@ import { z } from "zod";
 import { CoreClient, createConclaveModels, McpBridge, MemoryState } from "@conclave/harness";
 
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
-import { launchOnce } from "../../api/src/launcher.ts";
-import { sweepLost } from "../../api/src/lost-sweep.ts";
+import { launchOnce } from "../../api/src/loops/launching.ts";
+import { sweepLost } from "../../api/src/loops/lost-sweep.ts";
 import { createApi } from "../../api/src/http/server.ts";
-import { sweepStopped } from "../../api/src/stop-sweep.ts";
-import { configureActivities } from "../src/activities.ts";
+import { sweepStopped } from "../../api/src/loops/stop-sweep.ts";
+import { configureActivities } from "../src/activities/dependencies.ts";
 import * as activities from "../src/activities.ts";
-import {
-  createDataConverter,
-  ensureSupervised,
-  jobWorkflowIdFor,
-  KmsPayloadCodec,
-  listPlaybookSchedules,
-  LocalAesPayloadCodec,
-  openRuns,
-  reconcilePlaybookSchedules,
-  scheduleIdFor,
-  startTask,
-  state,
-  syncPlaybookSchedule,
-  temporalClient,
-  triggerPlaybookSchedule,
-  workflowIdFor,
-} from "../src/index.ts";
-import { scheduledPlaybookTask } from "../src/workflows.ts";
+import { createDataConverter, KmsPayloadCodec, LocalAesPayloadCodec } from "../src/index.ts";
+import { listPlaybookSchedules, triggerPlaybookSchedule } from "../src/client/schedules/listing.ts";
+import { reconcilePlaybookSchedules, syncPlaybookSchedule } from "../src/client/schedules/syncing.ts";
+import { ensureSupervised } from "../src/client/approvals.ts";
+import { openRuns, startTask, state } from "../src/client/tasks.ts";
+import { jobWorkflowIdFor, scheduleIdFor, workflowIdFor } from "../src/client/ids.ts";
+import { temporalClient } from "../src/client/connection.ts";
+import { scheduledPlaybookTask } from "../src/workflows/agent-task.ts";
 
 const hasTemporal = (() => {
   try {

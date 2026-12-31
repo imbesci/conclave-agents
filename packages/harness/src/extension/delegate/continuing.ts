@@ -1,8 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionApi, TaskId } from "@earendil-works/pi-durable";
-import { CoreHttpError } from "../../core.ts";
-import { ConclaveSubagents } from "../../delegation.ts";
+import { CoreHttpError } from "../../core/errors.ts";
+import { ConclaveSubagents } from "../../delegation/subagents.ts";
 import type { Deps } from "../dependencies.ts";
 import { clipLog } from "../steps/summaries.ts";
 import type { DelegateCheckpoint, DelegateProgress, DelegateChild } from "./types.ts";

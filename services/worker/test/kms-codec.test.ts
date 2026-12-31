@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { KmsPayloadCodec } from "../src/codec.ts";
+import { KmsPayloadCodec } from "../src/codec/kms/codec.ts";
 
 function makeMockKms() {
   let generateCalls = 0;

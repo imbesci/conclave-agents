@@ -1,5 +1,5 @@
 import type { TaskId } from "@earendil-works/pi-durable";
-import { subagentLimit, startTool, SlotGranted, finishTool, parkSlot } from "../../slots.ts";
+import { subagentLimit, startTool, SlotGranted, finishTool, parkSlot } from "../../delegation/slots.ts";
 import type { Deps } from "../dependencies.ts";
 import { ConclaveTask } from "../task-documents.ts";
 import {

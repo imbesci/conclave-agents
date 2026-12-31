@@ -1,14 +1,15 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type ModelRef, type Conversation, AssistantEntry } from "@earendil-works/pi-durable";
-import type { TaskRecord, CoreClient } from "../../core.ts";
-import { isWholeAnswer } from "../../house-calculators.ts";
+import type { CoreClient } from "../../core/client/client.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import { isWholeAnswer } from "../../prompt-notes/house-calculators.ts";
 import {
   type StandingCorrectionItem,
   checkStandingCorrections,
   buildCorrectionRetryPrompt,
-} from "../../memory-check.ts";
-import type { ConclaveModels } from "../../models.ts";
-import { resolveTitleModel } from "../../session-title.ts";
+} from "../../memory/standing-corrections.ts";
+import type { ConclaveModels } from "../../models/types.ts";
+import { resolveTitleModel } from "../../session-title/model.ts";
 import { answerText } from "../answers.ts";
 import type { RunFlags, Submission, Settled, RunAnswer } from "../state.ts";
 import type { RunDeps } from "../types.ts";

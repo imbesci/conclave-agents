@@ -2,14 +2,10 @@ import { readFileSync } from "node:fs";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 
-import {
-  domainNotes,
-  findTools,
-  searchReply,
-  type ToolDomain,
-  toolDirectory,
-  toolsNamedIn,
-} from "../src/discovery.ts";
+import { domainNotes, toolDirectory, toolsNamedIn } from "../src/tool-search/directory.ts";
+import { searchReply } from "../src/tool-search/replying.ts";
+import { findTools } from "../src/tool-search/matching.ts";
+import { type ToolDomain } from "../src/tool-search/types.ts";
 import { conclaveExtension } from "../src/extension/create.ts";
 import { builtinDomain } from "../src/extension/tool-rules/domains.ts";
 import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";

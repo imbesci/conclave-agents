@@ -2,7 +2,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { featureTool } from "./feature-tools.ts";
-import type { FeatureTool } from "../../tools/index.ts";
+import type { FeatureTool } from "../../tools/types.ts";
 import type { Deps } from "../dependencies.ts";
 import { createArtifactSpec, reviseArtifactSpec } from "./artifact-specs.ts";
 

@@ -15,7 +15,7 @@ import {
   MemoryState,
   runHarness,
 } from "../src/index.ts";
-import { sampleFor } from "../src/models.ts";
+import { sampleFor } from "../src/models/scripted/demo.ts";
 import { FakeCore } from "./fakes.ts";
 
 const SCHEMA = {

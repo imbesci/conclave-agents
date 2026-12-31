@@ -2,15 +2,11 @@ import type { AddressInfo } from "node:net";
 
 import { expect, it } from "vitest";
 
-import {
-  BrokerUnavailable,
-  type CoreClient,
-  CoreHttpError,
-  MintDenied,
-  type WidgetReadResult,
-} from "../../../packages/harness/src/core.ts";
+import { type CoreClient } from "../../../packages/harness/src/core/client/client.ts";
+import { BrokerUnavailable, CoreHttpError, MintDenied } from "../../../packages/harness/src/core/errors.ts";
+import { type WidgetReadResult } from "../../../packages/harness/src/core/records/widgets.ts";
 import { createApi } from "../src/http/server.ts";
-import { refreshWidgets } from "../src/widgets.ts";
+import { refreshWidgets } from "../src/routes/widgets.ts";
 
 const meta = {
   label_ids: [7],

@@ -1,4 +1,4 @@
-import { type ThinkingLevel, isValidThinkingLevel } from "../../models.ts";
+import { type ThinkingLevel, isValidThinkingLevel } from "../../models/thinking.ts";
 import type { DelegationConfig } from "./delegation-config.ts";
 
 export function thinkingLevelsByRole(cfg: DelegationConfig) {

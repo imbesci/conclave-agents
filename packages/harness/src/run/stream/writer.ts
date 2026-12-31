@@ -1,7 +1,7 @@
 import type { AgentDefinition } from "@conclave/agent-defs";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Conversation } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
 import type { WritingState, RunFlags, StreamProgress } from "../state.ts";
 import type { RunDeps } from "../types.ts";
 import { WRITING_EVERY_MS, writingOf } from "./writing-preview.ts";

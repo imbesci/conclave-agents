@@ -1,5 +1,5 @@
-import type { RuntimeMemoryEntry, TaskMemoryContextPack } from "../../core.ts";
-import type { StandingCorrectionItem } from "../../memory-check.ts";
+import type { RuntimeMemoryEntry, TaskMemoryContextPack } from "../../core/records/memory.ts";
+import type { StandingCorrectionItem } from "../../memory/standing-corrections.ts";
 import { oneLine } from "./one-line.ts";
 
 export const formatMemoryLine = (

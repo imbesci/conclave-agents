@@ -17,7 +17,7 @@ import {
   type MockInstance,
 } from "vitest";
 
-import { bedrockCatalog, bedrockGroup, bedrockModel } from "../src/bedrock-models.ts";
+import { bedrockCatalog, bedrockGroup, bedrockModel } from "../src/models/bedrock/catalog.ts";
 import {
   CoreClient,
   createConclaveModels,
@@ -28,7 +28,7 @@ import {
   type RunDeps,
   runHarness,
 } from "../src/index.ts";
-import { failureReason } from "../src/models.ts";
+import { failureReason } from "../src/models/failures.ts";
 import { FakeCore } from "./fakes.ts";
 
 const SONNET = "us.anthropic.claude-sonnet-4-6";

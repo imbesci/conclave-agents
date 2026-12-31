@@ -2,7 +2,7 @@ import type { Client } from "@temporalio/client";
 import { expect, it, vi } from "vitest";
 
 import type { CoreClient, SupervisedWork } from "@conclave/harness";
-import { type Seen, superviseOnce } from "../src/supervisor.ts";
+import { type Seen, superviseOnce } from "../src/loops/supervisor.ts";
 
 function setup() {
   let open: SupervisedWork[] = [];

@@ -1,7 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import { AssistantEntry, Harness, type Conversation } from "@earendil-works/pi-durable";
-import type { TaskCalculatorCatalogItem, TaskRecord } from "../../core.ts";
-import { houseCorrection, isWholeAnswer } from "../../house-calculators.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import type { TaskCalculatorCatalogItem } from "../../core/records/calculators.ts";
+import { houseCorrection, isWholeAnswer } from "../../prompt-notes/house-calculators.ts";
 import { oneLine } from "../context/one-line.ts";
 import { runLog } from "../log.ts";
 import type { NoticedOnTheWay, RunAnswer, RunFlags, Settled, Submission } from "../state.ts";

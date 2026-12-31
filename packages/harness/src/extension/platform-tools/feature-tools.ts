@@ -1,11 +1,12 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type ToolRegistration, defineTool } from "@earendil-works/pi-durable";
-import { withToolApprovalContext } from "../../core.ts";
-import { exportedNames } from "../../delegation.ts";
-import { toolsNamedIn } from "../../discovery.ts";
+import { withToolApprovalContext } from "../../core/tool-approval-context.ts";
+import { exportedNames } from "../../delegation/deliverables.ts";
+import { toolsNamedIn } from "../../tool-search/directory.ts";
 import type { McpTool } from "../../mcp/types.ts";
-import { recordScrubbedException } from "../../observability.ts";
-import { type FeatureTool, withWordsIf } from "../../tools/index.ts";
+import { recordScrubbedException } from "../../observability/spans.ts";
+import { withWordsIf } from "../../tools/when-words.ts";
+import { type FeatureTool } from "../../tools/types.ts";
 import type { Deps } from "../dependencies.ts";
 import { checkCoreToolGate } from "../gates/core-gate.ts";
 import { handleCore409 } from "../gates/task-stopped.ts";

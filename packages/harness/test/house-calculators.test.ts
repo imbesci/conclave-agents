@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { calculatorRules, calculatorsSummary } from "../src/house-calculators.ts";
+import { calculatorRules, calculatorsSummary } from "../src/prompt-notes/house-calculators.ts";
 import { FakeCore } from "./fakes.ts";
 
 let core: FakeCore;

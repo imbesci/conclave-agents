@@ -8,7 +8,12 @@ import { Client, Connection, type WorkflowHandle } from "@temporalio/client";
 import { historyToJSON } from "@temporalio/common/lib/proto-utils";
 import { NativeConnection, Worker } from "@temporalio/worker";
 
-import * as wf from "../src/workflows.ts";
+import * as calculatorPromotion from "../src/workflows/calculator-promotion.ts";
+import * as featureApproval from "../src/workflows/feature-approval.ts";
+import * as jobs from "../src/workflows/jobs.ts";
+import * as agentTask from "../src/workflows/agent-task.ts";
+import * as afterTurn from "../src/workflows/after-turn.ts";
+import * as signals from "../src/workflows/signals.ts";
 
 const version = process.argv[2];
 if (!version || !/^v\d+$/.test(version)) throw new Error("give the recordings a version, such as v2");
@@ -105,46 +110,49 @@ try {
 
   const scenes: Record<string, () => Promise<WorkflowHandle>> = {
     "task-done": async () => {
-      const h = await start(wf.agentTask, "task-done", { rootTaskId: "done", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-done", { rootTaskId: "done", prompt: "p" });
       await h.result();
       return h;
     },
     "task-failed": async () => {
-      const h = await start(wf.agentTask, "task-failed", { rootTaskId: "broken", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-failed", { rootTaskId: "broken", prompt: "p" });
       await h.result();
       return h;
     },
     "task-answer-refused": async () => {
-      const h = await start(wf.agentTask, "task-answer-refused", { rootTaskId: "refused", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-answer-refused", {
+        rootTaskId: "refused",
+        prompt: "p",
+      });
       await h.result();
       return h;
     },
     "task-asleep": async () => {
-      const h = await start(wf.agentTask, "task-asleep", { rootTaskId: "sleeps-1", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-asleep", { rootTaskId: "sleeps-1", prompt: "p" });
       await wait(1500);
       return h;
     },
     "task-woken": async () => {
-      const h = await start(wf.agentTask, "task-woken", { rootTaskId: "sleeps-2", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-woken", { rootTaskId: "sleeps-2", prompt: "p" });
       await wait(1000);
-      await h.signal(wf.approvalDecided, { approvalId: "a", piTaskId: "p", status: "approved" });
+      await h.signal(signals.approvalDecided, { approvalId: "a", piTaskId: "p", status: "approved" });
       await h.result();
       return h;
     },
     "task-cancelled": async () => {
-      const h = await start(wf.agentTask, "task-cancelled", { rootTaskId: "sleeps-3", prompt: "p" });
+      const h = await start(agentTask.agentTask, "task-cancelled", { rootTaskId: "sleeps-3", prompt: "p" });
       await wait(1000);
-      await h.signal(wf.cancelTask);
+      await h.signal(signals.cancelTask);
       await h.result();
       return h;
     },
     "playbook-run": async () => {
-      const h = await start(wf.scheduledPlaybookTask, "playbook-run", { playbookId: "brief" });
+      const h = await start(agentTask.scheduledPlaybookTask, "playbook-run", { playbookId: "brief" });
       await h.result();
       return h;
     },
     "playbook-busy": async () => {
-      const h = await start(wf.scheduledPlaybookTask, "playbook-busy", {
+      const h = await start(agentTask.scheduledPlaybookTask, "playbook-busy", {
         playbookId: "busy",
         busyPauseMs: 200,
       });
@@ -152,24 +160,28 @@ try {
       return h;
     },
     job: async () => {
-      const h = await start(wf.superviseJob, "job", { kind: "check", id: "c" });
+      const h = await start(jobs.superviseJob, "job", { kind: "check", id: "c" });
       await h.result();
       return h;
     },
     "playbook-paused": async () => {
-      const h = await start(wf.scheduledPlaybookTask, "playbook-paused", { playbookId: "paused" });
+      const h = await start(agentTask.scheduledPlaybookTask, "playbook-paused", { playbookId: "paused" });
       await h.result();
       return h;
     },
     "session-title": async () => {
-      const h = await start(wf.sessionTitle, "session-title", { rootTaskId: "t", prompt: "p" });
+      const h = await start(afterTurn.sessionTitle, "session-title", { rootTaskId: "t", prompt: "p" });
       await h.result();
       return h;
     },
   };
   for (const [name, type, decided] of [
-    ["feature", wf.featureChangeApproval, wf.featureDecisionSignal],
-    ["calculator", wf.calculatorPromotionApproval, wf.calculatorPromotionDecisionSignal],
+    ["feature", featureApproval.featureChangeApproval, featureApproval.featureDecisionSignal],
+    [
+      "calculator",
+      calculatorPromotion.calculatorPromotionApproval,
+      calculatorPromotion.calculatorPromotionDecisionSignal,
+    ],
   ] as const) {
     const open = (id: string, more: Record<string, unknown> = {}) =>
       requests.set(id, { request_id: id, status: "pending", current_stage: 0, created_at: soon(0), ...more });
@@ -216,7 +228,9 @@ try {
       scheduled_for: soon(3_600_000),
       created_at: soon(0),
     });
-    const h = await start(wf.featureChangeApproval, "feature-scheduled", { requestId: "scheduled" });
+    const h = await start(featureApproval.featureChangeApproval, "feature-scheduled", {
+      requestId: "scheduled",
+    });
     await wait(1000);
     return h;
   };
@@ -227,7 +241,9 @@ try {
       expires_at: soon(3_600_000),
       created_at: soon(0),
     });
-    const h = await start(wf.featureChangeApproval, "feature-waits-to-revert", { requestId: "timed" });
+    const h = await start(featureApproval.featureChangeApproval, "feature-waits-to-revert", {
+      requestId: "timed",
+    });
     await wait(1000);
     return h;
   };
@@ -239,7 +255,7 @@ try {
       expires_at: soon(1500),
       created_at: soon(0),
     });
-    const h = await start(wf.featureChangeApproval, "feature-reverted", { requestId: "over" });
+    const h = await start(featureApproval.featureChangeApproval, "feature-reverted", { requestId: "over" });
     await h.result();
     return h;
   };

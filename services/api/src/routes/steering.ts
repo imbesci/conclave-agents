@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Deps } from "../http/dependencies.ts";
 import { json, send } from "../http/json.ts";
-import { wakeAnswered } from "../launcher.ts";
+import { wakeAnswered } from "../loops/waking.ts";
 
 export async function steerTask(
   deps: Deps,

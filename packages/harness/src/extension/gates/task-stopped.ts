@@ -1,4 +1,4 @@
-import { CoreHttpError } from "../../core.ts";
+import { CoreHttpError } from "../../core/errors.ts";
 import type { Deps } from "../dependencies.ts";
 import { text } from "../steps/summaries.ts";
 

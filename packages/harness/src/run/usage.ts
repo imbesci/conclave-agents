@@ -1,7 +1,7 @@
 import { UsageDoc, type Conversation, type Harness, type UsageState } from "@earendil-works/pi-durable";
 import type { RunOutcome, TaskUsageSummary } from "./types.ts";
 import type { Context } from "@earendil-works/chord/context";
-import type { TaskRecord } from "../core.ts";
+import type { TaskRecord } from "../core/records/tasks.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 
 export function summarizeUsage(

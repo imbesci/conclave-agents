@@ -9,8 +9,8 @@ import {
   type ConversationId,
   configure,
 } from "@earendil-works/pi-durable";
-import { type PoolModel, resolveEffort, turnsFor } from "../../delegation.ts";
-import type { ThinkingLevel } from "../../models.ts";
+import { type PoolModel, resolveEffort, turnsFor } from "../../delegation/effort.ts";
+import type { ThinkingLevel } from "../../models/thinking.ts";
 import type { Deps } from "../dependencies.ts";
 import { clipLog } from "../steps/summaries.ts";
 import { type ConclaveTaskDoc, ConclaveTask, ConclaveSeen, addSeen } from "../task-documents.ts";

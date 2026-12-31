@@ -1,4 +1,4 @@
-import type { TaskRecord } from "../../core.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
 
 export const NON_STEERABLE_ROLES = new Set(["extractor", "checker", "watcher"]);
 export function isTaskSteerable(task: Pick<TaskRecord, "agent_role" | "purpose" | "result_schema">): boolean {

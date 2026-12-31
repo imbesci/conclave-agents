@@ -1,15 +1,15 @@
 import { agent } from "@conclave/agent-defs";
 import type { Model, Api } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
-import type { TaskRecord, CoreClient } from "../../core.ts";
+import type { CoreClient } from "../../core/client/client.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import { type ModelsInForce, noUsableModel } from "../../models/in-force.ts";
+import { type ConclaveModels } from "../../models/types.ts";
 import {
-  type ConclaveModels,
-  type ModelsInForce,
-  noUsableModel,
-  DEFAULT_OPENROUTER_MODEL_ID,
   isOpenRouterModelId,
+  DEFAULT_OPENROUTER_MODEL_ID,
   DEFAULT_BEDROCK_MODEL_ID,
-} from "../../models.ts";
+} from "../../models/ids.ts";
 import { runLog } from "../log.ts";
 import type { ModelChoice } from "../state.ts";
 

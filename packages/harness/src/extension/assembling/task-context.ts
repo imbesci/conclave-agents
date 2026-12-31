@@ -1,6 +1,8 @@
 import { type PromptSection, type ToolRegistration, section } from "@earendil-works/pi-durable";
-import { type ToolDomain, TOOL_SEARCH, toolDirectory, domainNotes } from "../../discovery.ts";
-import { ASK_TOOL, ASK_GUIDELINES, NOBODY_ANSWERS } from "../../questions.ts";
+import { toolDirectory, domainNotes } from "../../tool-search/directory.ts";
+import { type ToolDomain, TOOL_SEARCH } from "../../tool-search/types.ts";
+import { ASK_GUIDELINES, NOBODY_ANSWERS } from "../../questions/parameters.ts";
+import { ASK_TOOL } from "../../questions/tool.ts";
 import type { Deps } from "../dependencies.ts";
 import { sandboxGuide } from "../prompt/sandbox-guide.ts";
 import { ConclaveTask } from "../task-documents.ts";

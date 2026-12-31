@@ -3,16 +3,13 @@ import type { AddressInfo } from "node:net";
 import type { Client } from "@temporalio/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { launchOnce } from "../src/launcher.ts";
+import { launchOnce } from "../src/loops/launching.ts";
 import { createApi } from "../src/http/server.ts";
-import { CoreClient } from "../../../packages/harness/src/core.ts";
-import {
-  DEFAULT_OPENROUTER_MODEL_ID,
-  enabledModelPool,
-  isEnabledModel,
-  resolveEffectiveModelsCatalog,
-} from "../../../packages/harness/src/models.ts";
-import { MemoryState } from "../../../packages/harness/src/state.ts";
+import { CoreClient } from "../../../packages/harness/src/core/client/client.ts";
+import { resolveEffectiveModelsCatalog } from "../../../packages/harness/src/models/catalog.ts";
+import { enabledModelPool, isEnabledModel } from "../../../packages/harness/src/models/in-force.ts";
+import { DEFAULT_OPENROUTER_MODEL_ID } from "../../../packages/harness/src/models/ids.ts";
+import { MemoryState } from "../../../packages/harness/src/state/in-memory.ts";
 import { FakeCore } from "../../../packages/harness/test/fakes.ts";
 
 const SONNET = { id: "anthropic/claude-sonnet-4.5", name: "House Sonnet", note: "All-rounder." };

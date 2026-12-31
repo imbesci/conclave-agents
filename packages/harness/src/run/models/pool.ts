@@ -1,14 +1,11 @@
 import type { Model, Api } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
-import type { TaskRecord, CoreClient } from "../../core.ts";
-import type { PoolModel } from "../../delegation.ts";
-import {
-  type ConclaveModels,
-  type ModelsInForce,
-  enabledModelPool,
-  isProviderAuthError,
-  failureReason,
-} from "../../models.ts";
+import type { CoreClient } from "../../core/client/client.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import type { PoolModel } from "../../delegation/effort.ts";
+import { isProviderAuthError, failureReason } from "../../models/failures.ts";
+import { type ModelsInForce, enabledModelPool } from "../../models/in-force.ts";
+import { type ConclaveModels } from "../../models/types.ts";
 import { runLog } from "../log.ts";
 import type { RunDeps } from "../types.ts";
 import type { DelegationConfig } from "./delegation-config.ts";

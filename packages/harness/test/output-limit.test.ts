@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 
-import { createConclaveModels, failureReason, MAX_OUTPUT_TOKENS } from "../src/models.ts";
+import { createConclaveModels } from "../src/models/create.ts";
+import { failureReason } from "../src/models/failures.ts";
+import { MAX_OUTPUT_TOKENS } from "../src/models/limits.ts";
 
 it("never asks OpenRouter to set aside credit for a million-token answer", () => {
   const all = createConclaveModels("openrouter").models.getModels("openrouter");

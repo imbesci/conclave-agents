@@ -1,6 +1,6 @@
 import { hook, CompactionTask, AgentDoc, GenerationTask, LiveDoc } from "@earendil-works/pi-durable";
 import { summarizeHistory } from "../../compaction/history.ts";
-import { missingDeliverables } from "../../delegation.ts";
+import { missingDeliverables } from "../../delegation/deliverables.ts";
 import type { Deps } from "../dependencies.ts";
 import { reorderSystemSectionsForCache, splitSystemPromptCacheBlocks } from "../prompt/cache-order.ts";
 import { FINAL_TURN_NOTICE, WRAP_UP_NOTICE, turnsLeftNotice, withNotice } from "../prompt/notices.ts";

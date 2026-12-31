@@ -1,11 +1,8 @@
-import type {
-  RuntimeConfigSnapshot,
-  TaskCalculatorCatalogItem,
-  TaskSlidePackCatalogItem,
-  TaskMemoryContextPack,
-} from "../../core.ts";
-import { calculatorsSummary, calculatorRules } from "../../house-calculators.ts";
-import { slidePacksSummary, slidePackRules } from "../../slide-packs.ts";
+import type { RuntimeConfigSnapshot } from "../../core/settings.ts";
+import type { TaskCalculatorCatalogItem, TaskSlidePackCatalogItem } from "../../core/records/calculators.ts";
+import type { TaskMemoryContextPack } from "../../core/records/memory.ts";
+import { calculatorsSummary, calculatorRules } from "../../prompt-notes/house-calculators.ts";
+import { slidePacksSummary, slidePackRules } from "../../prompt-notes/slide-packs.ts";
 import type { NoticedOnTheWay } from "../state.ts";
 import { describeConversationHistory } from "./history.ts";
 import {

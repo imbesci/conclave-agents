@@ -1,13 +1,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import { Harness, ROOT_CONVERSATION_ID, type Conversation, type ModelRef } from "@earendil-works/pi-durable";
-import type { RuntimeConfigSnapshot, TaskRecord } from "../core.ts";
+import type { RuntimeConfigSnapshot } from "../core/settings.ts";
+import type { TaskRecord } from "../core/records/tasks.ts";
 import { SUBMIT_RESULT } from "../extension/platform-tools/submit-result.ts";
 import type { RunInput, RunOutcome } from "./types.ts";
 import { type AgentDefinition, modeInstructions } from "@conclave/agent-defs";
 import { ConclaveTask } from "../extension/task-documents.ts";
 import { forRun } from "../extension/tool-rules/child-tools.ts";
 import type { ConclaveExtension } from "../extension/types.ts";
-import type { ThinkingLevel } from "../models.ts";
+import type { ThinkingLevel } from "../models/thinking.ts";
 import type { ModelChoice } from "./state.ts";
 
 export async function submitPrompt({

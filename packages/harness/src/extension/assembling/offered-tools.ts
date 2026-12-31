@@ -1,5 +1,5 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { FEATURE_TOOLS } from "../../tools/index.ts";
+import { FEATURE_TOOLS } from "../../tools/build.ts";
 import type { Deps } from "../dependencies.ts";
 import { artifactTools } from "../platform-tools/artifacts.ts";
 import { featureTool } from "../platform-tools/feature-tools.ts";

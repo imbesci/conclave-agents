@@ -15,7 +15,7 @@ import {
   MemoryState,
   runHarness,
 } from "../src/index.ts";
-import { FEATURE_TOOLS } from "../src/tools/index.ts";
+import { FEATURE_TOOLS } from "../src/tools/build.ts";
 import { FakeCore } from "./fakes.ts";
 
 let core: FakeCore;
@@ -348,7 +348,7 @@ describe("collaborative diagram agent tools", () => {
 
   it("clamps thinkingLevel 'off' to 'low' for Gemini models on OpenRouter that lack reasoning effort 'none'", async () => {
     const { clampThinkingLevel } = await import("@earendil-works/pi-ai");
-    const { listAvailableModels } = await import("../src/models.ts");
+    const { listAvailableModels } = await import("../src/models/pool.ts");
     const models = createConclaveModels("openrouter");
     const gemini =
       models.models.getModel("openrouter", "google/gemini-3.1-pro-preview") ??

@@ -1,11 +1,11 @@
 import { CoreClient, initTelemetry, McpBridge, PgState, shutdownTelemetry } from "@conclave/harness";
 import { temporalClient } from "@conclave/worker";
 
-import { runLauncher } from "./launcher.ts";
-import { runLostSweep } from "./lost-sweep.ts";
-import { runScheduleSync } from "./schedule-sync.ts";
-import { runStopSweep } from "./stop-sweep.ts";
-import { runSupervisor } from "./supervisor.ts";
+import { runLauncher } from "./loops/launcher.ts";
+import { runLostSweep } from "./loops/lost-sweep.ts";
+import { runScheduleSync } from "./loops/schedule-sync.ts";
+import { runStopSweep } from "./loops/stop-sweep.ts";
+import { runSupervisor } from "./loops/supervisor.ts";
 import { apiLog } from "./http/log.ts";
 import { callerCheck } from "./auth/caller-check.ts";
 import { createApi } from "./http/server.ts";

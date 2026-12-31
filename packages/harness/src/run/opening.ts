@@ -3,12 +3,13 @@ import type { Context } from "@earendil-works/chord/context";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import { type Registry, type ToolRegistration, type Wake, Harness } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import type { RuntimeConfigSnapshot } from "../core.ts";
-import type { ConclaveModels } from "../models.ts";
+import type { RuntimeConfigSnapshot } from "../core/settings.ts";
+import type { ConclaveModels } from "../models/types.ts";
 import type { ModelChoice } from "./state.ts";
 import { prepareResume } from "./journal.ts";
-import { type Lease, fenced } from "../state.ts";
-import { otelTelemetry } from "../telemetry.ts";
+import { fenced } from "../state/fencing.ts";
+import { type Lease } from "../state/types.ts";
+import { otelTelemetry } from "../observability/pi-telemetry.ts";
 import type { RunInput, RunDeps, RunOutcome } from "./types.ts";
 
 const SHORT_CACHE_ROLES = new Set(["extractor", "checker", "watcher"]);

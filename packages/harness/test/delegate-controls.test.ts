@@ -30,14 +30,14 @@ import {
   type RunDeps,
   type RunInput,
 } from "../src/index.ts";
+import { withStatus } from "../src/delegation/subagents.ts";
 import {
   deliverableNames,
   exportedNames,
   findFile,
   missingDeliverables,
-  turnsFor,
-  withStatus,
-} from "../src/delegation.ts";
+} from "../src/delegation/deliverables.ts";
+import { turnsFor } from "../src/delegation/effort.ts";
 import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
 import { FakeCore, FakeMcp } from "./fakes.ts";
 

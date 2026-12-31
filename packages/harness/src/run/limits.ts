@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
-import type { CoreClient } from "../core.ts";
+import type { CoreClient } from "../core/client/client.ts";
 import type { RunTimers, RunFlags } from "./state.ts";
 import { countedTokens } from "./usage.ts";
 import type { RunInput, RunDeps } from "./types.ts";

@@ -13,7 +13,7 @@ import {
   AgentDoc,
 } from "@earendil-works/pi-durable";
 import type { TelemetryCarrier } from "@earendil-works/pi-telemetry";
-import { toolsNamedIn } from "../../discovery.ts";
+import { toolsNamedIn } from "../../tool-search/directory.ts";
 import { clipLog } from "../steps/summaries.ts";
 import { toolPattern } from "./prompt.ts";
 import type { DelegateArgs, DelegateCheckpoint, DelegateProgress } from "./types.ts";

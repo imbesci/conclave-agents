@@ -1,7 +1,7 @@
 import { toolMatches } from "@conclave/agent-defs";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ConversationId, ToolExecutionApi } from "@earendil-works/pi-durable";
-import { missingDeliverables, exportedNames, findFile } from "../../delegation.ts";
+import { missingDeliverables, exportedNames, findFile } from "../../delegation/deliverables.ts";
 import type { Deps } from "../dependencies.ts";
 import type { GatedExecute } from "../steps/gates.ts";
 import { stepLabel } from "../steps/labels.ts";

@@ -1,8 +1,8 @@
 import type { AgentDefinition } from "@conclave/agent-defs";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Conversation } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core.ts";
-import { answerWithMessage, isPassing } from "../../questions.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import { answerWithMessage, isPassing } from "../../questions/answering.ts";
 import type { RunFlags, Submission, FollowUps } from "../state.ts";
 import type { RunDeps } from "../types.ts";
 import { createChildSteering } from "./children.ts";

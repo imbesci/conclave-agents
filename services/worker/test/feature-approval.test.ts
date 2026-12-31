@@ -18,10 +18,16 @@ import {
 } from "@conclave/harness";
 
 import * as activities from "../src/activities.ts";
-import { configureActivities } from "../src/activities.ts";
-import { createDataConverter, featureWorkflowIdFor, temporalClient } from "../src/index.ts";
-import { superviseOnce, type Seen } from "../../api/src/supervisor.ts";
-import { featureApprovalState, featureChangeApproval, featureDecisionSignal } from "../src/workflows.ts";
+import { configureActivities } from "../src/activities/dependencies.ts";
+import { createDataConverter } from "../src/index.ts";
+import { featureWorkflowIdFor } from "../src/client/ids.ts";
+import { temporalClient } from "../src/client/connection.ts";
+import { superviseOnce, type Seen } from "../../api/src/loops/supervisor.ts";
+import {
+  featureApprovalState,
+  featureChangeApproval,
+  featureDecisionSignal,
+} from "../src/workflows/feature-approval.ts";
 
 async function startFeatureApproval(
   client: Client,

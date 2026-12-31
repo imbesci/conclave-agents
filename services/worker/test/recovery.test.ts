@@ -13,7 +13,11 @@ import { CoreClient, createConclaveModels, McpBridge, MemoryState, type RunOutco
 
 import { FakeCore } from "../../../packages/harness/test/fakes.ts";
 import * as activities from "../src/activities.ts";
-import { createDataConverter, startTask, state, temporalClient } from "../src/index.ts";
+import * as agentTasks from "../src/activities/agent-tasks.ts";
+import * as dependencies from "../src/activities/dependencies.ts";
+import { createDataConverter } from "../src/index.ts";
+import { startTask, state } from "../src/client/tasks.ts";
+import { temporalClient } from "../src/client/connection.ts";
 
 const hasTemporal = (() => {
   try {
@@ -31,7 +35,7 @@ let core: FakeCore;
 
 beforeAll(async () => {
   core = await new FakeCore().start();
-  activities.configureActivities({
+  dependencies.configureActivities({
     core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
     bridge: new McpBridge({}),
     models,
@@ -56,14 +60,14 @@ describe("handing the outcome to core", () => {
     const task = core.root("researcher");
     task.purpose = "monitor";
     core.failNext.set(`GET ${task.task_id}`, { status: 503, times: 1 });
-    await expect(activities.finish(task.task_id, { ...done, result: { value: 1 } })).rejects.toThrow(/503/);
+    await expect(agentTasks.finish(task.task_id, { ...done, result: { value: 1 } })).rejects.toThrow(/503/);
     expect(deliveredTo(task.task_id)).toEqual([]);
     delete task.purpose;
-    await expect(activities.finish(task.task_id, done)).rejects.toThrow(/what this run was for/);
+    await expect(agentTasks.finish(task.task_id, done)).rejects.toThrow(/what this run was for/);
     expect(deliveredTo(task.task_id)).toEqual([]);
 
     task.purpose = "monitor";
-    await activities.finish(task.task_id, { ...done, result: { value: 1 } });
+    await agentTasks.finish(task.task_id, { ...done, result: { value: 1 } });
     expect(core.submitted.filter((s) => s.task === task.task_id)).toMatchObject([{ result: { value: 1 } }]);
     expect(deliveredTo(task.task_id)).toEqual([]);
   });
@@ -71,9 +75,9 @@ describe("handing the outcome to core", () => {
   it("does not keep asking when core refuses for good, and does when core is only away", async () => {
     const task = core.root("researcher");
     core.failNext.set("POST deliver", { status: 409, times: 1 });
-    await expect(activities.finish(task.task_id, done)).rejects.toMatchObject({ nonRetryable: true });
+    await expect(agentTasks.finish(task.task_id, done)).rejects.toMatchObject({ nonRetryable: true });
     core.failNext.set("POST deliver", { status: 502, times: 1 });
-    const err = await activities.finish(task.task_id, done).catch((e: unknown) => e);
+    const err = await agentTasks.finish(task.task_id, done).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as { nonRetryable?: boolean }).nonRetryable).toBeFalsy();
   });
@@ -82,15 +86,15 @@ describe("handing the outcome to core", () => {
     for (const outcome of [{ kind: "cancelled" }, { kind: "failed", reason: "it broke" }] as RunOutcome[]) {
       const task = core.root("researcher");
       core.failNext.set("POST status", { status: 503, times: 1 });
-      await expect(activities.finish(task.task_id, outcome)).rejects.toThrow(/503/);
-      await activities.finish(task.task_id, outcome);
+      await expect(agentTasks.finish(task.task_id, outcome)).rejects.toThrow(/503/);
+      await agentTasks.finish(task.task_id, outcome);
       expect(statusesOf(task.task_id)).toEqual([outcome.kind]);
     }
   });
 
   it("drops characters the database can't store instead of losing the answer", async () => {
     const task = core.root("researcher");
-    await activities.finish(task.task_id, {
+    await agentTasks.finish(task.task_id, {
       kind: "done",
       text: "Lever\0age \ud83d is 4.1x \u{1F4C8}",
       artifacts: [],
@@ -112,7 +116,7 @@ describe("handing the outcome to core", () => {
       latency_ms: 420,
       models: {},
     };
-    await activities.finish(task.task_id, { kind: "done", text: "Late answer", artifacts: [], usage });
+    await agentTasks.finish(task.task_id, { kind: "done", text: "Late answer", artifacts: [], usage });
     expect(deliveredTo(task.task_id)).toEqual([]);
     expect(task.status).toBe("cancelled");
     expect(core.statuses.filter((s) => s.task === task.task_id)).toEqual([

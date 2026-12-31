@@ -2,7 +2,7 @@ import type { Client } from "@temporalio/client";
 import { describe, expect, it } from "vitest";
 import { type CoreClient, MemoryState } from "@conclave/harness";
 
-import { wakeAnswered, wakeOnce } from "../../api/src/launcher.ts";
+import { wakeAnswered, wakeOnce } from "../../api/src/loops/waking.ts";
 
 function world(status: Record<string, string>) {
   const queue = Object.keys(status);

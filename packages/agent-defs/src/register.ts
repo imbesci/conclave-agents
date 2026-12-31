@@ -1,4 +1,5 @@
-import { AGENTS, coreDefinition } from "./index.ts";
+import { coreDefinition } from "./lookups.ts";
+import { AGENTS } from "./agents.ts";
 
 export async function registerAgents(sessionUrl: string, headers: Record<string, string>): Promise<string[]> {
   const done: string[] = [];

@@ -1,4 +1,5 @@
-import { type ToolDomain, toolSearchTool, TOOL_SEARCH } from "../../discovery.ts";
+import { toolSearchTool } from "../../tool-search/tool.ts";
+import { type ToolDomain, TOOL_SEARCH } from "../../tool-search/types.ts";
 import { BUILTIN_MCP_SERVERS } from "../../mcp/types.ts";
 import type { Deps } from "../dependencies.ts";
 import { tracer, reportStep } from "../steps/recording.ts";

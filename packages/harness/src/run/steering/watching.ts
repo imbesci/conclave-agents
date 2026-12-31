@@ -1,5 +1,5 @@
 import type { AgentDefinition } from "@conclave/agent-defs";
-import type { TaskRecord } from "../../core.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
 import type { RunTimers } from "../state.ts";
 import type { RunInput, RunDeps } from "../types.ts";
 import { isTaskSteerable } from "./steerable.ts";

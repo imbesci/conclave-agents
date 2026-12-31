@@ -2,7 +2,8 @@ import type { Client } from "@temporalio/client";
 import { expect, it, vi } from "vitest";
 
 import type { CoreClient, ParkStore } from "@conclave/harness";
-import { launchOnce, runLauncher } from "../src/launcher.ts";
+import { runLauncher } from "../src/loops/launcher.ts";
+import { launchOnce } from "../src/loops/launching.ts";
 
 const run = { launch_id: "lnc_1", task_id: "t_1", prompt: "Go" };
 const grpc = (code: number) => Object.assign(new Error("no"), { code, details: "", metadata: {} });

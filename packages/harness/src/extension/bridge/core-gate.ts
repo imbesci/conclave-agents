@@ -2,7 +2,8 @@ import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { type Span } from "@opentelemetry/api";
-import { type CoreClient, CoreHttpError, BrokerUnavailable, MintDenied } from "../../core.ts";
+import { type CoreClient } from "../../core/client/client.ts";
+import { CoreHttpError, BrokerUnavailable, MintDenied } from "../../core/errors.ts";
 import type { Deps } from "../dependencies.ts";
 import {
   type GateCheckpoint,

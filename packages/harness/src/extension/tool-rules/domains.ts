@@ -1,5 +1,6 @@
-import type { ToolDomain } from "../../discovery.ts";
-import { type WordsIf, withWordsIf } from "../../tools/index.ts";
+import type { ToolDomain } from "../../tool-search/types.ts";
+import { withWordsIf } from "../../tools/when-words.ts";
+import { type WordsIf } from "../../tools/types.ts";
 
 export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: WordsIf[] }> = {
   store1: {

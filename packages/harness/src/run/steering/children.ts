@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Conversation, TaskId } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core.ts";
-import { SubagentSlots } from "../../slots.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import { SubagentSlots } from "../../delegation/slots.ts";
 import { oneLine } from "../context/one-line.ts";
 import type { SteerIn } from "./types.ts";
 

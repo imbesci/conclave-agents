@@ -1,0 +1,53 @@
+export type CoreOptions = {
+  sessionUrl?: string;
+  brokerUrl?: string;
+  service?: string;
+};
+
+export type RuntimeConnectorConfig = {
+  server_id: string;
+  display_name: string;
+  url: string;
+  description?: string;
+  instructions?: string;
+  access_mode?: "read_only" | "read_write";
+  auth_type?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
+  allow_shared_room_reads?: boolean;
+  label_groups?: string[];
+  is_public_data?: boolean;
+  enabled: boolean;
+  rollout_scope?: "global" | "divisions" | "spaces";
+  allowed_divisions?: string[];
+  allowed_spaces?: string[];
+  replay_safe_tools?: string[];
+  read_only_tools?: string[];
+  timeout_seconds?: number;
+  has_secret?: boolean;
+  catalog_version?: number;
+  catalog_tools?: { name: string; description?: string; inputSchema?: Record<string, unknown> }[];
+};
+export type RuntimeConfigSnapshot = {
+  model_provider?: string;
+  lead_model?: string;
+  specialist_model?: string;
+  openrouter_secret_stored?: boolean;
+  max_task_runtime_seconds?: number;
+  disabled_tools?: string[];
+  disabled_feature_tools?: string[];
+  replay_safe_tools?: string[];
+  system_prompts?: Record<string, string>;
+  enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
+  model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
+  max_subagent_turns?: number;
+  max_concurrent_subagents?: number;
+  lead_thinking_level?: string;
+  subagent_thinking_level?: string;
+  specialist_thinking_level?: string;
+  checker_thinking_level?: string;
+  extractor_thinking_level?: string;
+  watcher_thinking_level?: string;
+  researcher_thinking_level?: string;
+  reviewer_thinking_level?: string;
+  role_thinking_levels?: Record<string, string>;
+  connectors?: RuntimeConnectorConfig[];
+};

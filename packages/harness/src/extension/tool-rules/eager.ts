@@ -1,5 +1,5 @@
-import { TOOL_SEARCH } from "../../discovery.ts";
-import { ASK_TOOL } from "../../questions.ts";
+import { TOOL_SEARCH } from "../../tool-search/types.ts";
+import { ASK_TOOL } from "../../questions/tool.ts";
 
 export const EAGER_LEAD_TOOLS = new Set([
   TOOL_SEARCH,

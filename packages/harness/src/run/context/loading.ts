@@ -1,12 +1,12 @@
 import { toolMatches } from "@conclave/agent-defs";
+import { type CoreClient } from "../../core/client/client.ts";
+import { CoreHttpError } from "../../core/errors.ts";
+import { type TaskRecord } from "../../core/records/tasks.ts";
 import {
-  type TaskRecord,
-  CoreHttpError,
   type TaskCalculatorCatalogItem,
-  type TaskMemoryContextPack,
-  type CoreClient,
   type TaskSlidePackCatalogItem,
-} from "../../core.ts";
+} from "../../core/records/calculators.ts";
+import { type TaskMemoryContextPack } from "../../core/records/memory.ts";
 import { runLog } from "../log.ts";
 import type { NoticedOnTheWay } from "../state.ts";
 import type { RunInput, RunDeps } from "../types.ts";

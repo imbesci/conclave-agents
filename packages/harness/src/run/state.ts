@@ -1,5 +1,5 @@
 import type { Conversation } from "@earendil-works/pi-durable";
-import type { CorrectionViolation } from "../memory-check.ts";
+import type { CorrectionViolation } from "../memory/standing-corrections.ts";
 import type { WritingProgress } from "./stream/writing-preview.ts";
 
 export type RunFlags = {

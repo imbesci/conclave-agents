@@ -1,4 +1,6 @@
-import type { CoreClient, RuntimeConnectorConfig, TaskRecord } from "../core.ts";
+import type { CoreClient } from "../core/client/client.ts";
+import type { RuntimeConnectorConfig } from "../core/settings.ts";
+import type { TaskRecord } from "../core/records/tasks.ts";
 import { type DynamicServerConfig, BUILTIN_MCP_SERVERS } from "../mcp/types.ts";
 import { runLog } from "./log.ts";
 import type { RunDeps } from "./types.ts";
