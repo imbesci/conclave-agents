@@ -10,7 +10,7 @@ import { resolveEffectiveModelsCatalog } from "../../../packages/harness/src/mod
 import { enabledModelPool, isEnabledModel } from "../../../packages/harness/src/models/in-force.ts";
 import { DEFAULT_OPENROUTER_MODEL_ID } from "../../../packages/harness/src/models/ids.ts";
 import { MemoryState } from "../../../packages/harness/src/state/in-memory.ts";
-import { FakeCore } from "../../../packages/harness/test/fakes.ts";
+import { FakeCore } from "../../../packages/harness/test/fakes/core.ts";
 
 const SONNET = { id: "anthropic/claude-sonnet-4.5", name: "House Sonnet", note: "All-rounder." };
 const CUSTOM = { id: "lab/fast-1", name: "Fast One", note: "Cheap lookups." };

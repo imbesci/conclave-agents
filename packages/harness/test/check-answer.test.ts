@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 import { agent } from "@conclave/agent-defs";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 it("asks core for a check only when the person did", async () => {
   const bodies: Record<string, unknown>[] = [];

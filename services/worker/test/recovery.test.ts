@@ -11,7 +11,7 @@ import { NativeConnection, Worker } from "@temporalio/worker";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, type RunOutcome } from "@conclave/harness";
 
-import { FakeCore } from "../../../packages/harness/test/fakes.ts";
+import { FakeCore } from "../../../packages/harness/test/fakes/core.ts";
 import * as activities from "../src/activities.ts";
 import * as agentTasks from "../src/activities/agent-tasks.ts";
 import * as dependencies from "../src/activities/dependencies.ts";

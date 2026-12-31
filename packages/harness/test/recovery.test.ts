@@ -20,7 +20,8 @@ import {
   RunInterrupted,
   ServerUnavailable,
 } from "../src/index.ts";
-import { FakeCore, FakeMcp } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
+import { FakeMcp } from "./fakes/mcp.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -33,7 +33,8 @@ import {
   runHarness,
   type RunInput,
 } from "../src/index.ts";
-import { FakeCore, FakeMcp } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
+import { FakeMcp } from "./fakes/mcp.ts";
 
 const SONNET = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
 const HAIKU = "us.anthropic.claude-haiku-4-5-20251001-v1:0";

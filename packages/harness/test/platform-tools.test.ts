@@ -10,7 +10,7 @@ import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } 
 import { forRun } from "../src/extension/tool-rules/child-tools.ts";
 import { NEVER_REPLAY_SAFE_TOOLS, REPLAY_SAFE_TOOLS } from "../src/extension/tool-rules/replay.ts";
 import { CORE_TOOL_MANIFEST } from "../src/tools/manifest.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 const TOOLS = ["conclave.find_work", "conclave.needs_me"];
 const START = "conclave.start_session";

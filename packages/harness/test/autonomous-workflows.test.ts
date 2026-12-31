@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 describe("autonomous workflow runtime and user_oauth connectors", () => {
   const cleanups: (() => Promise<void> | void)[] = [];

@@ -20,7 +20,8 @@ import {
   runHarness,
   type RunDeps,
 } from "../src/index.ts";
-import { FakeCore, FakeMcp } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
+import { FakeMcp } from "./fakes/mcp.ts";
 
 class ExternalBearerMcp {
   private readonly server;

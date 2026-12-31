@@ -39,7 +39,8 @@ import {
 } from "../src/delegation/deliverables.ts";
 import { turnsFor } from "../src/delegation/effort.ts";
 import { EAGER_LEAD_TOOLS } from "../src/extension/tool-rules/eager.ts";
-import { FakeCore, FakeMcp } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
+import { FakeMcp } from "./fakes/mcp.ts";
 
 let core: FakeCore;
 let store1: FakeMcp;

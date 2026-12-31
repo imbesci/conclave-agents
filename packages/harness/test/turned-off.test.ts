@@ -12,7 +12,7 @@ import {
   type RunDeps,
   runHarness,
 } from "../src/index.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 let core: FakeCore;
 beforeAll(async () => {

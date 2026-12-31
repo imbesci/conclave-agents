@@ -16,7 +16,7 @@ import {
   runHarness,
 } from "../src/index.ts";
 import { sampleFor } from "../src/models/scripted/demo.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 const SCHEMA = {
   type: "object",

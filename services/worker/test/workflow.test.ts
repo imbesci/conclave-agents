@@ -12,7 +12,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CoreClient, createConclaveModels, McpBridge, MemoryState } from "@conclave/harness";
 
-import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
+import { FakeCore } from "../../../packages/harness/test/fakes/core.ts";
+import { FakeMcp } from "../../../packages/harness/test/fakes/mcp.ts";
 import { launchOnce } from "../../api/src/loops/launching.ts";
 import { sweepLost } from "../../api/src/loops/lost-sweep.ts";
 import { createApi } from "../../api/src/http/server.ts";

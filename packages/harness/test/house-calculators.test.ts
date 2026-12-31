@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
 import { calculatorRules, calculatorsSummary } from "../src/prompt-notes/house-calculators.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 let core: FakeCore;
 const NET_IRR = {

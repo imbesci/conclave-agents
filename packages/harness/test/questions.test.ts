@@ -16,7 +16,7 @@ import {
   type RunDeps,
   type RunInput,
 } from "../src/index.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 const QUESTION = {
   kind: "pick_one",

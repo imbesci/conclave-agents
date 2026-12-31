@@ -25,7 +25,7 @@ import {
   type ConclaveModels,
   type StreamEvent,
 } from "../src/index.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 describe("MCP bridge stateless JSON-RPC fast path and fallback", () => {
   const cleanups: (() => Promise<void> | void)[] = [];

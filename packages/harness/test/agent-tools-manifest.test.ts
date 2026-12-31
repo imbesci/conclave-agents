@@ -14,7 +14,7 @@ import { piToolName } from "../src/extension/tool-rules/names.ts";
 import { buildFeatureTools } from "../src/tools/build.ts";
 import { CORE_TOOL_MANIFEST } from "../src/tools/manifest.ts";
 import { clearFeatureToolCache, loadFeatureTools } from "../src/tools/loading.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 describe("agent-tools manifest and feature tool safety", () => {
   it("fetches /v1/agent-tools/manifest over HTTP via real CoreClient and does not cache failures", async () => {

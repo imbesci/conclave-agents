@@ -7,7 +7,7 @@ import { resolveTitleModel } from "../src/session-title/model.ts";
 import { cleanGeneratedTitle } from "../src/session-title/cleaning.ts";
 import { buildTitleUserMessage } from "../src/session-title/prompt.ts";
 import { generateSessionTitle } from "../src/session-title/running.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 describe("cleanGeneratedTitle", () => {
   it("strips quotes, markdown, prefixes, closed/unclosed think tags, preambles, and trailing punctuation", () => {

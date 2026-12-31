@@ -26,7 +26,8 @@ import {
   type RunDeps,
 } from "../src/index.ts";
 import { withNotice } from "../src/extension/prompt/notices.ts";
-import { FakeCore, FakeMcp } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
+import { FakeMcp } from "./fakes/mcp.ts";
 
 let core: FakeCore;
 let store1: FakeMcp;

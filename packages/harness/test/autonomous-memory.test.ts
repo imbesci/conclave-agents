@@ -21,7 +21,7 @@ import {
   type RunDeps,
 } from "../src/index.ts";
 import { summarizeHistory } from "../src/compaction/history.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 describe("Autonomous Memory harness primitives", () => {
   it("strips hallucinated standing corrections from compaction when none are verified, and preserves verified ones verbatim (L4)", async () => {

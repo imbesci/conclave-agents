@@ -29,7 +29,7 @@ import {
   runHarness,
 } from "../src/index.ts";
 import { failureReason } from "../src/models/failures.ts";
-import { FakeCore } from "./fakes.ts";
+import { FakeCore } from "./fakes/core.ts";
 
 const SONNET = "us.anthropic.claude-sonnet-4-6";
 const ACCOUNT = "arn:aws:bedrock:eu-west-1:123456789012:";

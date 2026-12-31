@@ -13,7 +13,7 @@ import {
   runHarness,
   type RunOutcome,
 } from "../src/index.ts";
-import { FakeCore } from "../test/fakes.ts";
+import { FakeCore } from "../test/fakes/core.ts";
 
 export type Case = {
   id: string;
