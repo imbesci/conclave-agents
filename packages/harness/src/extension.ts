@@ -433,10 +433,10 @@ export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: W
     keywords: "word excel powerpoint workbook spreadsheet deck slides pdf code script terminal bash",
   },
   artifacts: {
-    description: "Interactive charts, HTML/SVG briefs, and versioned Markdown memos",
+    description: "Files in this chat: charts, Markdown memos, HTML or SVG",
     not: [
       { tool: "diagrams.create", text: "For diagrams and whiteboards, use diagrams." },
-      { tool: "pages.publish", text: "For a web page with its own link, use pages." },
+      { tool: "pages.publish", text: "When people say \"an artifact\" they mean a web page with its own link: use pages. HTML here is for when they want a file." },
     ],
     keywords: "graph plot visualization dashboard page",
   },
@@ -449,7 +449,7 @@ export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: W
     keywords: "draw sketch process map structure chart flowchart architecture org",
   },
   pages: {
-    description: "Interactive web pages and dashboards published at a shareable link",
+    description: "Web pages at a link of their own, which is what people mean by \"an artifact\": dashboards, 3D scenes, explainers, apps, games",
     keywords: "artifact website site web app link url publish host html interactive tool list",
   },
   widgets: {
@@ -2812,7 +2812,7 @@ function artifactTools(deps: Deps): ToolRegistration[] {
         },
         {
           tool: "pages.publish",
-          text: "When somebody asks for \"an artifact\", a page, a dashboard or an app, they expect a link they can open: use pages__publish. Use this one for a chart or memo that belongs in the chat.",
+          text: "First decide what the person wants. Something to open, look at or use (\"an artifact\", a page, dashboard, app, game, explainer, 3D or anything interactive): that is a page with a link, so use pages__publish instead, even when they don't say page or link. A chart or memo to read in the chat, or a file (they say file, download, attach or .html, or want an existing file changed): use this. If an HTML request could be either, publish the page.",
         },
       ],
       parameters: obj({

@@ -49,6 +49,8 @@ export const CASES: Case[] = [
   { id: "every-monday", prompt: "Every Monday at 8, have an agent sum up what changed in the Falcon room for me.", want: ["conclave.save_draft"], avoid: ["monitors.create"] },
   { id: "home-widget", prompt: "Put our total exposure by sector on my home page so that I can keep an eye on it.", want: ["widgets.add"], avoid: ["pages.publish", "monitors.create"] },
   { id: "an-artifact", prompt: "Make me an artifact that shows our exposure by sector.", want: ["pages.publish"], avoid: ["artifacts.create"] },
+  { id: "a-3d-artifact", prompt: "Make me a conclave artifact of a 3d rendering of a house with 2 bedrooms", want: ["pages.publish"], avoid: ["artifacts.create"] },
+  { id: "an-html-file", prompt: "Write a short welcome note for new analysts as an HTML file that I can download and attach to an email.", want: ["artifacts.create", "sandbox.export", "sandbox.write_file"], avoid: ["pages.publish"] },
   { id: "a-dashboard", prompt: "Build me an interactive dashboard of our loan book.", want: ["pages.publish"], avoid: ["artifacts.create"] },
   { id: "chart-in-chat", prompt: "Give me a bar chart of our exposure by sector.", want: ["artifacts.create"], avoid: ["pages.publish"] },
   { id: "vague-connector", prompt: "Which supplier bills are still unpaid?", want: ["netsuite.list_rec"] },

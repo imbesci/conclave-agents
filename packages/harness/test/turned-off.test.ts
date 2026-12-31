@@ -53,7 +53,7 @@ const LOOK = ["pages__publish", "widgets__add", "publish an interactive web page
 
 it("tells the model of saving on pages, and of pages and widgets, when they are on", async () => {
   const said = await heard([], LOOK);
-  for (const word of ["conclave.store", "conclave:NAME", "three@", "pages__publish", "widgets__add", "web page with its own link", "publish a page with pages__publish"]) expect(said).toContain(word);
+  for (const word of ["conclave.store", "conclave:NAME", "three@", "pages__publish", "widgets__add", "web page with its own link", "they want a file", "publish a page with pages__publish"]) expect(said).toContain(word);
 });
 
 it.each(["firm", "task"] as const)("says nothing of saving on pages when that is off for the %s", async (where) => {
@@ -64,7 +64,7 @@ it.each(["firm", "task"] as const)("says nothing of saving on pages when that is
 
 it("sends somebody who asks for an artifact on to a page, and a sketch to a diagram, only when those are on", async () => {
   const on = await heard([], ["create artifact"]);
-  for (const word of ["they expect a link they can open: use pages__publish", "prefer diagrams__create"]) expect(on).toContain(word);
+  for (const word of ["that is a page with a link, so use pages__publish instead", "prefer diagrams__create"]) expect(on).toContain(word);
   const off = await heard(["pages.*", "diagrams.*"], ["create artifact"]);
   expect(off).toContain("Create a versioned room file");
   expect(off).not.toMatch(/pages__|diagrams__|Excalidraw/);
