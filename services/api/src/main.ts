@@ -345,6 +345,501 @@ function apiRouteTemplate(method: string, pathname: string): string {
   return "<unmatched>";
 }
 
+async function answerOpenRoutes(
+  deps: Deps,
+  req: IncomingMessage,
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  url: URL,
+): Promise<boolean> {
+  if (req.method === "GET" && url.pathname === "/v1/models") {
+    const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
+    if (!rtCfg) {
+      send(res, 503, {
+        detail: "Couldn't read which models are enabled. Try again in a moment.",
+      });
+      return true;
+    }
+    send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/modes") {
+    send(
+      res,
+      200,
+      Object.entries(MODES).map(([id, m]) => ({ id, ...m })),
+    );
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/widgets/refresh") {
+    const b = await json(req).catch(() => undefined);
+    if (typeof b?.viewer !== "string" || !b.viewer) {
+      send(res, 400, { detail: "viewer is required" });
+      return true;
+    }
+    if (!deps.bridge) {
+      send(res, 503, { detail: "no data source is connected" });
+      return true;
+    }
+    const { viewer, widget_ids, force, preview } = b;
+    send(
+      res,
+      200,
+      await refreshWidgets({ core: deps.core, bridge: deps.bridge }, { viewer, widget_ids, force, preview }),
+    );
+    return true;
+  }
+  return false;
+}
+
+async function readTaskStart(
+  req: IncomingMessage,
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+) {
+  let b: any;
+  try {
+    b = await json(req);
+  } catch {
+    send(res, 400, { detail: "invalid JSON body" });
+    return undefined;
+  }
+  if (!b.space_id || !b.requested_by) {
+    send(res, 400, {
+      detail: "space_id and requested_by are required",
+    });
+    return undefined;
+  }
+  const asked = b.role ?? "lead";
+  const { role, mode } = chatRun(String(asked));
+  try {
+    agent(role);
+  } catch {
+    send(res, 400, { detail: `unknown agent role ${asked}` });
+    return undefined;
+  }
+  let modelId: string | undefined;
+  if (b.model_id !== undefined && b.model_id !== null && String(b.model_id).trim() !== "") {
+    if (typeof b.model_id !== "string") {
+      send(res, 400, { detail: "model_id must be a string" });
+      return undefined;
+    }
+    modelId = b.model_id.trim();
+  }
+  let thinkingLevel: ThinkingLevel | undefined;
+  if (b.thinking_level !== undefined && b.thinking_level !== null && String(b.thinking_level).trim() !== "") {
+    const rawThinking = String(b.thinking_level).trim();
+    if (!isValidThinkingLevel(rawThinking)) {
+      send(res, 400, {
+        detail: `invalid thinking_level "${rawThinking}"`,
+      });
+      return undefined;
+    }
+    thinkingLevel = rawThinking;
+  }
+  return { b, role, mode, modelId, thinkingLevel };
+}
+
+async function startNewTask({
+  deps,
+  res,
+  b,
+  role,
+  mode,
+  modelId,
+  thinkingLevel,
+}: {
+  deps: Deps;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  b: any;
+  role: string;
+  mode: "sandbox" | "research" | "audit" | undefined;
+  modelId: string | undefined;
+  thinkingLevel: ThinkingLevel | undefined;
+}) {
+  if (modelId) {
+    const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
+    if (!rtCfg) {
+      return send(res, 503, {
+        detail: "Couldn't check which models are enabled. Try again in a moment.",
+      });
+    }
+    if (!isEnabledModel(modelId, rtCfg)) {
+      return send(res, 400, {
+        detail: `The model "${modelId}" isn't enabled here. Pick one of the models in the list, or use the default.`,
+      });
+    }
+  }
+  let sourceTaintLabelIds: number[] | undefined;
+  if (b.source_taint_label_ids !== undefined && b.source_taint_label_ids !== null) {
+    if (
+      !Array.isArray(b.source_taint_label_ids) ||
+      !b.source_taint_label_ids.every(
+        (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0,
+      )
+    ) {
+      return send(res, 400, {
+        detail: "source_taint_label_ids must be an array of non-negative integers",
+      });
+    }
+    sourceTaintLabelIds = b.source_taint_label_ids;
+  }
+  const promptText = String(b.prompt ?? "");
+  const task = await deps.core.createTask(
+    b.space_id,
+    b.requested_by,
+    role,
+    b.thread_root_id,
+    Array.isArray(b.allowed_tools) ? b.allowed_tools : undefined,
+    Array.isArray(b.source_artifact_ids)
+      ? b.source_artifact_ids.filter((x: unknown): x is string => typeof x === "string")
+      : undefined,
+    b.check_answer === true,
+    sourceTaintLabelIds,
+    b.can_ask === true,
+    promptText || undefined,
+  );
+  let workflowId: string;
+  try {
+    workflowId = await startTask(deps.temporal, task.task_id, promptText, {
+      modelId,
+      thinkingLevel,
+      mode,
+    });
+  } catch (err) {
+    await deps.core.setStatus(task.task_id, "failed").catch(() => undefined);
+    throw err;
+  }
+  const rawTitlePrompt =
+    typeof b.title_prompt === "string" && b.title_prompt.trim() ? b.title_prompt.trim() : promptText.trim();
+  if (task.auto_title && rawTitlePrompt) {
+    void startSessionTitle(deps.temporal, {
+      rootTaskId: task.task_id,
+      prompt: rawTitlePrompt.slice(0, MAX_TITLE_PROMPT_CHARS),
+      ...(modelId ? { modelId } : {}),
+    }).catch((err) => {
+      apiLog.warn(`session title workflow failed to start for ${task.task_id}`, {
+        event: "api.session_title_start_failed",
+        fields: { task_id: task.task_id },
+        error: err,
+      });
+    });
+  }
+  if (!String(b.requested_by).startsWith("svc:") && promptText.trim().length >= 12) {
+    void startMemoryExtract(
+      deps.temporal,
+      {
+        rootTaskId: task.task_id,
+        userText: "",
+        extractKey: `prompt:${task.task_id}`,
+        ...(modelId ? { modelId } : {}),
+      },
+      "prompt",
+    ).catch(() => undefined);
+  }
+  return send(res, 201, {
+    task_id: task.task_id,
+    workflow_id: workflowId,
+    epoch: task.epoch,
+    ...(modelId ? { model_id: modelId } : {}),
+    ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+  });
+}
+
+async function answerRunRoutes({
+  deps,
+  req,
+  res,
+  url,
+  parts,
+}: {
+  deps: Deps;
+  req: IncomingMessage;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  url: URL;
+  parts: string[];
+}): Promise<boolean> {
+  if (req.method === "POST" && parts[1] === "runs" && parts[2] === "activity" && parts.length === 3) {
+    const { task_ids: ids } = await json(req);
+    if (!Array.isArray(ids) || ids.length > 500 || !ids.every((id) => typeof id === "string")) {
+      send(res, 400, { detail: "task_ids must be a list of at most 500 ids" });
+      return true;
+    }
+    send(res, 200, { runs: deps.steps && ids.length ? await deps.steps.activity(ids) : {} });
+    return true;
+  }
+  if (req.method === "GET" && parts[1] === "runs" && parts.length === 3) {
+    const taskId = parts[2]!;
+    const includeWf = url.searchParams.get("workflow") !== "0";
+    const [wf, steps, steers] = await Promise.all([
+      includeWf ? state(deps.temporal, taskId).catch(() => null) : Promise.resolve(null),
+      deps.steps ? deps.steps.listSteps(taskId) : Promise.resolve([]),
+      deps.steers ? deps.steers.listSteers(taskId) : Promise.resolve([]),
+    ]);
+    send(res, 200, { ...(wf ?? {}), steps, steers });
+    return true;
+  }
+  if (req.method === "POST" && parts[1] === "runs" && parts[3] === "cancel") {
+    const taskId = parts[2]!;
+    await deps.core.setStatus(taskId, "cancelled");
+    const told = await cancel(deps.temporal, taskId).then(
+      () => true,
+      (err) => err instanceof WorkflowNotFoundError,
+    );
+    send(res, 202, { cancelling: true, told });
+    return true;
+  }
+  return false;
+}
+
+async function steerTask(
+  deps: Deps,
+  req: IncomingMessage,
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  parts: string[],
+) {
+  const taskId = parts[2]!;
+  let b: any;
+  try {
+    b = await json(req);
+  } catch {
+    return send(res, 400, { detail: "invalid JSON body" });
+  }
+  const text = String(b.text ?? "").trim();
+  const author = String(b.author ?? "").trim();
+  if (!text || !author) return send(res, 400, { detail: "author and text are required" });
+  const rawMode = String(b.mode ?? "steer").trim();
+  if (rawMode !== "steer" && rawMode !== "follow_up") {
+    return send(res, 400, { detail: "mode must be 'steer' or 'follow_up'" });
+  }
+  const mode: "steer" | "follow_up" = rawMode;
+  const currentTask = await deps.core.getTask(taskId).catch(() => undefined);
+  if (currentTask && currentTask.status !== "running") {
+    return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
+  }
+  if (currentTask && !isTaskSteerable(currentTask)) {
+    return send(res, 409, { detail: "this background run does not accept steer messages" });
+  }
+  const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const { closed, taken } =
+    currentTask?.can_ask === undefined
+      ? { closed: false, taken: false }
+      : await answerWithMessage(deps.core, taskId, author, text).catch(() => ({
+          closed: false,
+          taken: false,
+        }));
+  let screened: { allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean } = {
+    allowed: true,
+  };
+  if (!taken) {
+    try {
+      screened = await deps.core.screenSteer(taskId, author, text, mode, steerId);
+    } catch (err) {
+      if (err instanceof CoreHttpError && err.status >= 400 && err.status < 500) {
+        return send(res, err.status, { detail: err.detail });
+      }
+      return send(res, 503, { detail: "could not verify message permissions right now" });
+    }
+    if (!screened.untrusted) {
+      void startMemoryExtract(
+        deps.temporal,
+        {
+          rootTaskId: taskId,
+          userText: text,
+          steerId,
+          extractKey: `steer:${steerId}`,
+          ...(screened.message_id ? { sourceMessageId: screened.message_id } : {}),
+        },
+        steerId,
+      ).catch(() => undefined);
+    }
+  }
+  const record = deps.steers
+    ? await deps.steers.addSteer({
+        steerId,
+        rootTaskId: taskId,
+        author,
+        text,
+        mode,
+        applied: taken,
+      })
+    : { steerId, rootTaskId: taskId, author, text, mode, applied: taken };
+  void deps.core
+    .pushStream(taskId, {
+      kind: "steer",
+      steer_id: record.steerId,
+      author: record.author,
+      text: record.text,
+      mode,
+      applied: taken,
+    })
+    .catch(() => undefined);
+  if (!taken) await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(() => undefined);
+  if (closed) await wakeAnswered(deps.core, deps.temporal, deps.parks).catch(() => undefined);
+  return send(res, 202, {
+    steered: true,
+    steer: record,
+    ...(closed ? { answered_question: true } : {}),
+  });
+}
+
+async function answerWorkflowRoutes({
+  deps,
+  req,
+  res,
+  url,
+  parts,
+}: {
+  deps: Deps;
+  req: IncomingMessage;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  url: URL;
+  parts: string[];
+}): Promise<boolean> {
+  if (req.method === "POST" && parts[1] === "approvals" && parts[3] === "decided") {
+    const approvalId = parts[2]!;
+    const told = await routeDecision(deps.core, deps.temporal, deps.parks, approvalId);
+    if (told === "pending") {
+      send(res, 409, { detail: "not decided yet" });
+      return true;
+    }
+    if (!told.length) {
+      send(res, 404, {
+        detail: "nothing is waiting on this approval",
+      });
+      return true;
+    }
+    send(res, 202, { routed: true, workflow_id: told[0] });
+    return true;
+  }
+  if (req.method === "POST" && parts[1] === "questions" && parts[3] === "answered" && parts.length === 4) {
+    await wakeAnswered(deps.core, deps.temporal, deps.parks);
+    send(res, 202, { routed: true });
+    return true;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/schedules") {
+    const idsParam = url.searchParams.get("ids");
+    const filterIds = idsParam
+      ? new Set(
+          idsParam
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        )
+      : undefined;
+    const schedules = await listPlaybookSchedules(deps.temporal, filterIds);
+    send(res, 200, schedules);
+    return true;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/schedules/sync") {
+    let b: any;
+    try {
+      b = await json(req);
+    } catch {
+      send(res, 400, { detail: "invalid JSON body" });
+      return true;
+    }
+    if (b && b.playbook_id && b.slug) {
+      const synced = await syncPlaybookSchedule(deps.temporal, b);
+      send(res, 200, { synced });
+      return true;
+    }
+    const all = await reconcilePlaybookSchedules(deps.temporal, deps.core);
+    send(res, 200, { schedules: all });
+    return true;
+  }
+  if (req.method === "POST" && parts[1] === "schedules" && parts[3] === "trigger" && parts.length === 4) {
+    const scheduleId = decodeURIComponent(parts[2]!);
+    await triggerPlaybookSchedule(deps.temporal, scheduleId);
+    send(res, 202, { triggered: true, schedule_id: scheduleId });
+    return true;
+  }
+  if (req.method === "POST" && parts[1] === "playbooks" && parts[3] === "run" && parts.length === 4) {
+    const playbookId = parts[2]!;
+    let b: any;
+    try {
+      b = await json(req);
+    } catch {
+      send(res, 400, { detail: "invalid JSON body" });
+      return true;
+    }
+    const tr = await deps.core.triggerPlaybook(playbookId, {
+      triggerKind: "manual",
+      triggeredBy: b.requested_by,
+      spaceId: b.space_id,
+      input: String(b.input ?? ""),
+    });
+    if (tr.skipped) {
+      send(res, 409, { detail: tr.reason });
+      return true;
+    }
+    let workflowId: string;
+    try {
+      workflowId = await startTask(deps.temporal, tr.task_id, tr.prompt);
+    } catch (err) {
+      await deps.core.setStatus(tr.task_id, "failed").catch(() => undefined);
+      throw err;
+    }
+    send(res, 201, {
+      run_id: tr.run_id,
+      task_id: tr.task_id,
+      workflow_id: workflowId,
+      epoch: tr.epoch,
+    });
+    return true;
+  }
+  send(res, 404, { detail: "not found" });
+  return false;
+}
+
+function respondInSpan({
+  req,
+  res,
+  method,
+  t0,
+  caller,
+  route,
+  handle,
+}: {
+  req: IncomingMessage;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  method: string;
+  t0: number;
+  caller: string | undefined;
+  route: string;
+  handle: () => Promise<void>;
+}) {
+  void startSpan(
+    `${method} ${route}`,
+    {
+      kind: SpanKind.SERVER,
+      parentCarrier: req.headers,
+      attributes: {
+        "http.request.method": method,
+        ...(route !== "<unmatched>" ? { "http.route": route, "url.path": route } : {}),
+        ...(caller ? { "conclave.caller_service": caller } : {}),
+      },
+      domain: caller ? { caller_service: caller } : {},
+      tracerName: "conclave-agents.api",
+    },
+    async (span) => {
+      const tp = traceparentForSpan(span);
+      if (tp) res.setHeader("traceparent", tp);
+      const tid = currentTraceId();
+      if (tid) res.setHeader("x-trace-id", tid);
+      await handle();
+      const status = res.statusCode || 200;
+      span.setAttribute("http.response.status_code", status);
+      if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${status}` });
+      const durMs = Math.round((performance.now() - t0) * 100) / 100;
+      const logFn =
+        status >= 500 ? httpLog.error : status >= 400 || durMs >= 2000 ? httpLog.warn : httpLog.info;
+      logFn(`${method} ${route} -> ${status} (${durMs}ms)`, {
+        event: "http.request",
+        http: { method, path: route, status, duration_ms: durMs },
+      });
+    },
+  );
+}
+
 export function createApi(deps: Deps) {
   initTelemetry("conclave-agents-api");
   return createServer((req, res) => {
@@ -369,366 +864,18 @@ export function createApi(deps: Deps) {
           return send(res, 401, { detail: "unauthenticated" });
         const parts = url.pathname.split("/").filter(Boolean);
 
-        if (req.method === "GET" && url.pathname === "/v1/models") {
-          const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
-          if (!rtCfg)
-            return send(res, 503, {
-              detail: "Couldn't read which models are enabled. Try again in a moment.",
-            });
-          return send(res, 200, resolveEffectiveModelsCatalog(rtCfg));
-        }
-        if (req.method === "GET" && url.pathname === "/v1/modes") {
-          return send(
-            res,
-            200,
-            Object.entries(MODES).map(([id, m]) => ({ id, ...m })),
-          );
-        }
-        if (req.method === "POST" && url.pathname === "/v1/widgets/refresh") {
-          const b = await json(req).catch(() => undefined);
-          if (typeof b?.viewer !== "string" || !b.viewer)
-            return send(res, 400, { detail: "viewer is required" });
-          if (!deps.bridge) return send(res, 503, { detail: "no data source is connected" });
-          const { viewer, widget_ids, force, preview } = b;
-          return send(
-            res,
-            200,
-            await refreshWidgets(
-              { core: deps.core, bridge: deps.bridge },
-              { viewer, widget_ids, force, preview },
-            ),
-          );
-        }
+        if (await answerOpenRoutes(deps, req, res, url)) return;
         if (req.method === "POST" && url.pathname === "/v1/runs") {
-          let b: any;
-          try {
-            b = await json(req);
-          } catch {
-            return send(res, 400, { detail: "invalid JSON body" });
-          }
-          if (!b.space_id || !b.requested_by)
-            return send(res, 400, {
-              detail: "space_id and requested_by are required",
-            });
-          const asked = b.role ?? "lead";
-          const { role, mode } = chatRun(String(asked));
-          try {
-            agent(role);
-          } catch {
-            return send(res, 400, { detail: `unknown agent role ${asked}` });
-          }
-          let modelId: string | undefined;
-          if (b.model_id !== undefined && b.model_id !== null && String(b.model_id).trim() !== "") {
-            if (typeof b.model_id !== "string") {
-              return send(res, 400, { detail: "model_id must be a string" });
-            }
-            modelId = b.model_id.trim();
-          }
-          let thinkingLevel: ThinkingLevel | undefined;
-          if (
-            b.thinking_level !== undefined &&
-            b.thinking_level !== null &&
-            String(b.thinking_level).trim() !== ""
-          ) {
-            const rawThinking = String(b.thinking_level).trim();
-            if (!isValidThinkingLevel(rawThinking)) {
-              return send(res, 400, {
-                detail: `invalid thinking_level "${rawThinking}"`,
-              });
-            }
-            thinkingLevel = rawThinking;
-          }
-          if (modelId) {
-            const rtCfg = await deps.core.runtimeConfig(30_000, 0).catch(() => undefined);
-            if (!rtCfg) {
-              return send(res, 503, {
-                detail: "Couldn't check which models are enabled. Try again in a moment.",
-              });
-            }
-            if (!isEnabledModel(modelId, rtCfg)) {
-              return send(res, 400, {
-                detail: `The model "${modelId}" isn't enabled here. Pick one of the models in the list, or use the default.`,
-              });
-            }
-          }
-          let sourceTaintLabelIds: number[] | undefined;
-          if (b.source_taint_label_ids !== undefined && b.source_taint_label_ids !== null) {
-            if (
-              !Array.isArray(b.source_taint_label_ids) ||
-              !b.source_taint_label_ids.every(
-                (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0,
-              )
-            ) {
-              return send(res, 400, {
-                detail: "source_taint_label_ids must be an array of non-negative integers",
-              });
-            }
-            sourceTaintLabelIds = b.source_taint_label_ids;
-          }
-          const promptText = String(b.prompt ?? "");
-          const task = await deps.core.createTask(
-            b.space_id,
-            b.requested_by,
-            role,
-            b.thread_root_id,
-            Array.isArray(b.allowed_tools) ? b.allowed_tools : undefined,
-            Array.isArray(b.source_artifact_ids)
-              ? b.source_artifact_ids.filter((x: unknown): x is string => typeof x === "string")
-              : undefined,
-            b.check_answer === true,
-            sourceTaintLabelIds,
-            b.can_ask === true,
-            promptText || undefined,
-          );
-          let workflowId: string;
-          try {
-            workflowId = await startTask(deps.temporal, task.task_id, promptText, {
-              modelId,
-              thinkingLevel,
-              mode,
-            });
-          } catch (err) {
-            await deps.core.setStatus(task.task_id, "failed").catch(() => undefined);
-            throw err;
-          }
-          const rawTitlePrompt =
-            typeof b.title_prompt === "string" && b.title_prompt.trim()
-              ? b.title_prompt.trim()
-              : promptText.trim();
-          if (task.auto_title && rawTitlePrompt) {
-            void startSessionTitle(deps.temporal, {
-              rootTaskId: task.task_id,
-              prompt: rawTitlePrompt.slice(0, MAX_TITLE_PROMPT_CHARS),
-              ...(modelId ? { modelId } : {}),
-            }).catch((err) => {
-              apiLog.warn(`session title workflow failed to start for ${task.task_id}`, {
-                event: "api.session_title_start_failed",
-                fields: { task_id: task.task_id },
-                error: err,
-              });
-            });
-          }
-          if (!String(b.requested_by).startsWith("svc:") && promptText.trim().length >= 12) {
-            void startMemoryExtract(
-              deps.temporal,
-              {
-                rootTaskId: task.task_id,
-                userText: "",
-                extractKey: `prompt:${task.task_id}`,
-                ...(modelId ? { modelId } : {}),
-              },
-              "prompt",
-            ).catch(() => undefined);
-          }
-          return send(res, 201, {
-            task_id: task.task_id,
-            workflow_id: workflowId,
-            epoch: task.epoch,
-            ...(modelId ? { model_id: modelId } : {}),
-            ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
-          });
+          const taskStart = await readTaskStart(req, res);
+          if (!taskStart) return;
+          const { b, role, mode, modelId, thinkingLevel } = taskStart;
+          return await startNewTask({ deps, res, b, role, mode, modelId, thinkingLevel });
         }
-        if (req.method === "POST" && parts[1] === "runs" && parts[2] === "activity" && parts.length === 3) {
-          const { task_ids: ids } = await json(req);
-          if (!Array.isArray(ids) || ids.length > 500 || !ids.every((id) => typeof id === "string")) {
-            return send(res, 400, { detail: "task_ids must be a list of at most 500 ids" });
-          }
-          return send(res, 200, { runs: deps.steps && ids.length ? await deps.steps.activity(ids) : {} });
-        }
-        if (req.method === "GET" && parts[1] === "runs" && parts.length === 3) {
-          const taskId = parts[2]!;
-          const includeWf = url.searchParams.get("workflow") !== "0";
-          const [wf, steps, steers] = await Promise.all([
-            includeWf ? state(deps.temporal, taskId).catch(() => null) : Promise.resolve(null),
-            deps.steps ? deps.steps.listSteps(taskId) : Promise.resolve([]),
-            deps.steers ? deps.steers.listSteers(taskId) : Promise.resolve([]),
-          ]);
-          return send(res, 200, { ...(wf ?? {}), steps, steers });
-        }
-        if (req.method === "POST" && parts[1] === "runs" && parts[3] === "cancel") {
-          const taskId = parts[2]!;
-          await deps.core.setStatus(taskId, "cancelled");
-          const told = await cancel(deps.temporal, taskId).then(
-            () => true,
-            (err) => err instanceof WorkflowNotFoundError,
-          );
-          return send(res, 202, { cancelling: true, told });
-        }
+        if (await answerRunRoutes({ deps, req, res, url, parts })) return;
         if (req.method === "POST" && parts[1] === "runs" && parts[3] === "steer") {
-          const taskId = parts[2]!;
-          let b: any;
-          try {
-            b = await json(req);
-          } catch {
-            return send(res, 400, { detail: "invalid JSON body" });
-          }
-          const text = String(b.text ?? "").trim();
-          const author = String(b.author ?? "").trim();
-          if (!text || !author) return send(res, 400, { detail: "author and text are required" });
-          const rawMode = String(b.mode ?? "steer").trim();
-          if (rawMode !== "steer" && rawMode !== "follow_up") {
-            return send(res, 400, { detail: "mode must be 'steer' or 'follow_up'" });
-          }
-          const mode: "steer" | "follow_up" = rawMode;
-          const currentTask = await deps.core.getTask(taskId).catch(() => undefined);
-          if (currentTask && currentTask.status !== "running") {
-            return send(res, 409, { detail: `cannot steer task in status ${currentTask.status}` });
-          }
-          if (currentTask && !isTaskSteerable(currentTask)) {
-            return send(res, 409, { detail: "this background run does not accept steer messages" });
-          }
-          const steerId = `st_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-          const { closed, taken } =
-            currentTask?.can_ask === undefined
-              ? { closed: false, taken: false }
-              : await answerWithMessage(deps.core, taskId, author, text).catch(() => ({
-                  closed: false,
-                  taken: false,
-                }));
-          let screened: { allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean } =
-            {
-              allowed: true,
-            };
-          if (!taken) {
-            try {
-              screened = await deps.core.screenSteer(taskId, author, text, mode, steerId);
-            } catch (err) {
-              if (err instanceof CoreHttpError && err.status >= 400 && err.status < 500) {
-                return send(res, err.status, { detail: err.detail });
-              }
-              return send(res, 503, { detail: "could not verify message permissions right now" });
-            }
-            if (!screened.untrusted) {
-              void startMemoryExtract(
-                deps.temporal,
-                {
-                  rootTaskId: taskId,
-                  userText: text,
-                  steerId,
-                  extractKey: `steer:${steerId}`,
-                  ...(screened.message_id ? { sourceMessageId: screened.message_id } : {}),
-                },
-                steerId,
-              ).catch(() => undefined);
-            }
-          }
-          const record = deps.steers
-            ? await deps.steers.addSteer({
-                steerId,
-                rootTaskId: taskId,
-                author,
-                text,
-                mode,
-                applied: taken,
-              })
-            : { steerId, rootTaskId: taskId, author, text, mode, applied: taken };
-          void deps.core
-            .pushStream(taskId, {
-              kind: "steer",
-              steer_id: record.steerId,
-              author: record.author,
-              text: record.text,
-              mode,
-              applied: taken,
-            })
-            .catch(() => undefined);
-          if (!taken)
-            await steer(deps.temporal, taskId, { steerId, author, text, mode }).catch(() => undefined);
-          if (closed) await wakeAnswered(deps.core, deps.temporal, deps.parks).catch(() => undefined);
-          return send(res, 202, {
-            steered: true,
-            steer: record,
-            ...(closed ? { answered_question: true } : {}),
-          });
+          return await steerTask(deps, req, res, parts);
         }
-        if (req.method === "POST" && parts[1] === "approvals" && parts[3] === "decided") {
-          const approvalId = parts[2]!;
-          const told = await routeDecision(deps.core, deps.temporal, deps.parks, approvalId);
-          if (told === "pending") return send(res, 409, { detail: "not decided yet" });
-          if (!told.length)
-            return send(res, 404, {
-              detail: "nothing is waiting on this approval",
-            });
-          return send(res, 202, { routed: true, workflow_id: told[0] });
-        }
-        if (
-          req.method === "POST" &&
-          parts[1] === "questions" &&
-          parts[3] === "answered" &&
-          parts.length === 4
-        ) {
-          await wakeAnswered(deps.core, deps.temporal, deps.parks);
-          return send(res, 202, { routed: true });
-        }
-        if (req.method === "GET" && url.pathname === "/v1/schedules") {
-          const idsParam = url.searchParams.get("ids");
-          const filterIds = idsParam
-            ? new Set(
-                idsParam
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-              )
-            : undefined;
-          const schedules = await listPlaybookSchedules(deps.temporal, filterIds);
-          return send(res, 200, schedules);
-        }
-        if (req.method === "POST" && url.pathname === "/v1/schedules/sync") {
-          let b: any;
-          try {
-            b = await json(req);
-          } catch {
-            return send(res, 400, { detail: "invalid JSON body" });
-          }
-          if (b && b.playbook_id && b.slug) {
-            const synced = await syncPlaybookSchedule(deps.temporal, b);
-            return send(res, 200, { synced });
-          }
-          const all = await reconcilePlaybookSchedules(deps.temporal, deps.core);
-          return send(res, 200, { schedules: all });
-        }
-        if (
-          req.method === "POST" &&
-          parts[1] === "schedules" &&
-          parts[3] === "trigger" &&
-          parts.length === 4
-        ) {
-          const scheduleId = decodeURIComponent(parts[2]!);
-          await triggerPlaybookSchedule(deps.temporal, scheduleId);
-          return send(res, 202, { triggered: true, schedule_id: scheduleId });
-        }
-        if (req.method === "POST" && parts[1] === "playbooks" && parts[3] === "run" && parts.length === 4) {
-          const playbookId = parts[2]!;
-          let b: any;
-          try {
-            b = await json(req);
-          } catch {
-            return send(res, 400, { detail: "invalid JSON body" });
-          }
-          const tr = await deps.core.triggerPlaybook(playbookId, {
-            triggerKind: "manual",
-            triggeredBy: b.requested_by,
-            spaceId: b.space_id,
-            input: String(b.input ?? ""),
-          });
-          if (tr.skipped) {
-            return send(res, 409, { detail: tr.reason });
-          }
-          let workflowId: string;
-          try {
-            workflowId = await startTask(deps.temporal, tr.task_id, tr.prompt);
-          } catch (err) {
-            await deps.core.setStatus(tr.task_id, "failed").catch(() => undefined);
-            throw err;
-          }
-          return send(res, 201, {
-            run_id: tr.run_id,
-            task_id: tr.task_id,
-            workflow_id: workflowId,
-            epoch: tr.epoch,
-          });
-        }
-        send(res, 404, { detail: "not found" });
+        if (await answerWorkflowRoutes({ deps, req, res, url, parts })) return;
       } catch (err) {
         if (err instanceof CoreHttpError && [400, 403, 404, 409, 422, 429].includes(err.status)) {
           return send(res, err.status, { detail: err.detail });
@@ -748,37 +895,7 @@ export function createApi(deps: Deps) {
       return;
     }
 
-    void startSpan(
-      `${method} ${route}`,
-      {
-        kind: SpanKind.SERVER,
-        parentCarrier: req.headers,
-        attributes: {
-          "http.request.method": method,
-          ...(route !== "<unmatched>" ? { "http.route": route, "url.path": route } : {}),
-          ...(caller ? { "conclave.caller_service": caller } : {}),
-        },
-        domain: caller ? { caller_service: caller } : {},
-        tracerName: "conclave-agents.api",
-      },
-      async (span) => {
-        const tp = traceparentForSpan(span);
-        if (tp) res.setHeader("traceparent", tp);
-        const tid = currentTraceId();
-        if (tid) res.setHeader("x-trace-id", tid);
-        await handle();
-        const status = res.statusCode || 200;
-        span.setAttribute("http.response.status_code", status);
-        if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${status}` });
-        const durMs = Math.round((performance.now() - t0) * 100) / 100;
-        const logFn =
-          status >= 500 ? httpLog.error : status >= 400 || durMs >= 2000 ? httpLog.warn : httpLog.info;
-        logFn(`${method} ${route} -> ${status} (${durMs}ms)`, {
-          event: "http.request",
-          http: { method, path: route, status, duration_ms: durMs },
-        });
-      },
-    );
+    respondInSpan({ req, res, method, t0, caller, route, handle });
   });
 }
 

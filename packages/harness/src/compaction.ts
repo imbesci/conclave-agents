@@ -123,51 +123,26 @@ type SummarizeOpts = {
   maxConcurrency?: number;
 };
 
-async function runSummarizeWithModel(
-  transcript: string,
-  model: Model<Api>,
-  reduceModel: Model<Api>,
-  opts: SummarizeOpts,
-): Promise<string | undefined> {
-  const chunkLimit = partSize(model.contextWindow);
-  const parts = splitTranscript(transcript, chunkLimit);
-  const focus = opts.focus ? `\n\nAdditional compaction focus: ${opts.focus}` : "";
-
-  const completeOne = async (
+async function summarizeInParts({
+  model,
+  reduceModel,
+  opts,
+  parts,
+  focus,
+  completeOne,
+}: {
+  model: Model<Api>;
+  reduceModel: Model<Api>;
+  opts: SummarizeOpts;
+  parts: string[];
+  focus: string;
+  completeOne: (
     targetModel: Model<Api>,
     text: string,
     attrs: Record<string, string | number>,
-    callSignal: AbortSignal | undefined = opts.signal,
-  ): Promise<string | undefined> => {
-    const maxTokens = Math.min(
-      MAX_SUMMARY_TOKENS,
-      targetModel.maxTokens > 0 ? targetModel.maxTokens : MAX_SUMMARY_TOKENS,
-    );
-    const call = (telSpan?: import("@earendil-works/pi-telemetry").TelemetrySpan) =>
-      opts.models.completeSimple(
-        targetModel,
-        {
-          messages: [
-            { role: "system", content: SYSTEM_PROMPT, timestamp: opts.now },
-            { role: "user", content: [{ type: "text", text }], timestamp: opts.now },
-          ],
-        },
-        {
-          maxTokens,
-          ...(callSignal ? { signal: callSignal } : {}),
-          ...(telSpan ? { telemetry: telSpan } : {}),
-        },
-      );
-    const message = opts.telemetry
-      ? await opts.telemetry.startSpan(
-          { name: "conclave.compaction.summarize", attributes: attrs },
-          (telSpan) => call(telSpan),
-        )
-      : await call();
-    await opts.onUsage?.(`${message.provider}/${message.model}`, message.usage);
-    return answerOf(message);
-  };
-
+    callSignal?: AbortSignal | undefined,
+  ) => Promise<string | undefined>;
+}): Promise<string | undefined> {
   const foldParts = async (
     targetModel: Model<Api>,
     chunks: readonly string[],
@@ -257,6 +232,54 @@ async function runSummarizeWithModel(
     });
   }
   return foldParts(reduceModel, splitTranscript(combined, reduceLimit), "partial_checkpoints");
+}
+
+async function runSummarizeWithModel(
+  transcript: string,
+  model: Model<Api>,
+  reduceModel: Model<Api>,
+  opts: SummarizeOpts,
+): Promise<string | undefined> {
+  const chunkLimit = partSize(model.contextWindow);
+  const parts = splitTranscript(transcript, chunkLimit);
+  const focus = opts.focus ? `\n\nAdditional compaction focus: ${opts.focus}` : "";
+
+  const completeOne = async (
+    targetModel: Model<Api>,
+    text: string,
+    attrs: Record<string, string | number>,
+    callSignal: AbortSignal | undefined = opts.signal,
+  ): Promise<string | undefined> => {
+    const maxTokens = Math.min(
+      MAX_SUMMARY_TOKENS,
+      targetModel.maxTokens > 0 ? targetModel.maxTokens : MAX_SUMMARY_TOKENS,
+    );
+    const call = (telSpan?: import("@earendil-works/pi-telemetry").TelemetrySpan) =>
+      opts.models.completeSimple(
+        targetModel,
+        {
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT, timestamp: opts.now },
+            { role: "user", content: [{ type: "text", text }], timestamp: opts.now },
+          ],
+        },
+        {
+          maxTokens,
+          ...(callSignal ? { signal: callSignal } : {}),
+          ...(telSpan ? { telemetry: telSpan } : {}),
+        },
+      );
+    const message = opts.telemetry
+      ? await opts.telemetry.startSpan(
+          { name: "conclave.compaction.summarize", attributes: attrs },
+          (telSpan) => call(telSpan),
+        )
+      : await call();
+    await opts.onUsage?.(`${message.provider}/${message.model}`, message.usage);
+    return answerOf(message);
+  };
+
+  return summarizeInParts({ model, reduceModel, opts, parts, focus, completeOne });
 }
 
 function applyStandingCorrections(

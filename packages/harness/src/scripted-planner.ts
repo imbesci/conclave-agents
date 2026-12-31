@@ -1,3 +1,4 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
   fauxText,
@@ -163,44 +164,19 @@ function demoChartSpec(prompt: string): { title: string; [key: string]: unknown 
   };
 }
 
-export const planner: FauxResponseFactory = (context) => {
-  const messages = context.messages as unknown as Msg[];
-  const tools = new Set<string>();
-  let resultSchema: unknown;
-  for (const m of messages) {
-    if (m.role !== "system") continue;
-    for (const t of m.toolsAdded ?? []) {
-      tools.add(t.name);
-      if (t.name === "submit_result") resultSchema = (t as { parameters?: unknown }).parameters;
-    }
-    for (const t of m.toolsRemoved ?? []) tools.delete(t.name);
-  }
-  let lastUser = -1;
-  messages.forEach((m, i) => {
-    if (m.role === "user") lastUser = i;
-  });
-  const rawPrompt = lastUser >= 0 ? textOf(messages[lastUser]!.content) : "";
-  const attachedMatch = /\n\n\[Attached room files:[\s\S]*$/.exec(rawPrompt);
-  const prompt = attachedMatch ? rawPrompt.slice(0, attachedMatch.index).trim() : rawPrompt;
-  const attachedArtId = /artifact_id=(art_[a-z0-9_-]+)/i.exec(attachedMatch?.[0] ?? "")?.[1];
-  const results = messages.slice(lastUser + 1).filter((m) => m.role === "toolResult");
-  const nonSearchResults = results.filter((r) => r.toolName !== "tool_search");
-  const used = new Set(results.map((r) => r.toolName));
-  const words = keywords(prompt);
-
-  if (resultSchema) {
-    const file = /art_[a-z0-9_-]+/i.exec(prompt)?.[0];
-    if (results.length === 0 && file && tools.has("room_files__read")) {
-      return fauxAssistantMessage([fauxToolCall("room_files__read", { artifact_id: file })], {
-        stopReason: "toolUse",
-      });
-    }
-    return fauxAssistantMessage([fauxToolCall("submit_result", sampleFor(resultSchema))], {
-      stopReason: "toolUse",
-    });
-  }
-
-  const reviseMatch = /\b(?:revise|update|fix|edit)\s+(?:artifact\s+)?(art_[a-z0-9_-]+)\b/i.exec(prompt);
+function readOpeningTurn({
+  tools,
+  attachedMatch,
+  prompt,
+  results,
+  reviseMatch,
+}: {
+  tools: Set<string>;
+  attachedMatch: RegExpExecArray | null;
+  prompt: string;
+  results: Msg[];
+  reviseMatch: RegExpExecArray | null;
+}) {
   const skillMatch =
     /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(
       prompt,
@@ -240,141 +216,162 @@ export const planner: FauxResponseFactory = (context) => {
         queries.push("actions email send");
     }
     if (queries.length > 0) {
-      return fauxAssistantMessage(
-        queries.map((query) => fauxToolCall("tool_search", { query, limit: 8 })),
-        { stopReason: "toolUse" },
-      );
+      return {
+        outcome: fauxAssistantMessage(
+          queries.map((query) => fauxToolCall("tool_search", { query, limit: 8 })),
+          { stopReason: "toolUse" },
+        ) satisfies AssistantMessage,
+      };
     }
   }
+  return { skillSlug, isGreeting, officeRe, diagramRe, visualRe };
+}
 
-  if (nonSearchResults.length === 0) {
-    const calls = [];
-    if (skillSlug && tools.has("skills__load")) calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
-    if (isGreeting) {
-      return fauxAssistantMessage([
-        fauxText(
-          "Hi! I'm Conclave's offline demo assistant. Ask me about firm exposures, research docs, uploaded files, or charts — or activate OpenRouter / Amazon Bedrock in Admin → Platform for live LLM conversations.",
-        ),
-      ]);
+function planToolCalls({
+  tools,
+  attachedMatch,
+  prompt,
+  attachedArtId,
+  words,
+  officeRe,
+  diagramRe,
+  visualRe,
+  calls,
+}: {
+  tools: Set<string>;
+  attachedMatch: RegExpExecArray | null;
+  prompt: string;
+  attachedArtId: string | undefined;
+  words: string[];
+  officeRe: RegExp;
+  diagramRe: RegExp;
+  visualRe: RegExp;
+  calls: any[];
+}) {
+  if (tools.has("docs__search")) calls.push(fauxToolCall("docs__search", { query: prompt, k: 4 }));
+  if (tools.has("crm__search")) calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
+  if (
+    tools.has("room_files__search") &&
+    (attachedMatch || /\b(upload|uploaded|attached|file|sheet|spreadsheet|cim|deck|csv|xlsx)\b/i.test(prompt))
+  ) {
+    calls.push(
+      fauxToolCall("room_files__search", {
+        query: words.join(" "),
+        ...(attachedArtId ? { artifact_id: attachedArtId } : {}),
+        k: 6,
+      }),
+    );
+  }
+  if (officeRe.test(prompt)) {
+    const fmt = /\b(docx|word\s+(?:doc|document|memo|report|deliverable))\b/i.test(prompt)
+      ? "docx"
+      : /\b(pptx|deck|slides)\b/i.test(prompt)
+        ? "pptx"
+        : /\b(pdf|ic memo)\b/i.test(prompt)
+          ? "pdf"
+          : "xlsx";
+    if (tools.has("sandbox__render_deliverable")) {
+      calls.push(
+        fauxToolCall("sandbox__render_deliverable", {
+          format: fmt,
+          template: fmt === "xlsx" ? "financial_model" : "ic_memo",
+          title: DEMO_LABEL,
+          subtitle: "Example file made by the offline demo",
+          sections: [
+            {
+              heading: "About this file",
+              bullets: [
+                "No AI model is connected, so the offline demo made this example file.",
+                "Every figure in it is invented. None of them comes from the firm's data.",
+              ],
+            },
+          ],
+          tables: [
+            {
+              name: "Demo data",
+              columns: ["Facility", "Current ($M)", "Stress +200bp ($M)", "Variance ($M)"],
+              rows: [
+                ["Example facility A", 10.0, 11.5, "=C7-B7"],
+                ["Example facility B", 5.0, 6.5, "=C8-B8"],
+              ],
+              total_row: true,
+            },
+          ],
+        }),
+      );
     }
-    if (reviseMatch && tools.has("artifacts__read")) {
-      calls.push(fauxToolCall("artifacts__read", { artifact_id: reviseMatch[1]! }));
-      return fauxAssistantMessage(calls, { stopReason: "toolUse" });
-    }
-    if (tools.has("store1__search"))
-      calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
-    if (tools.has("docs__search")) calls.push(fauxToolCall("docs__search", { query: prompt, k: 4 }));
-    if (tools.has("crm__search"))
-      calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
-    if (
-      tools.has("room_files__search") &&
-      (attachedMatch ||
-        /\b(upload|uploaded|attached|file|sheet|spreadsheet|cim|deck|csv|xlsx)\b/i.test(prompt))
+  } else if (tools.has("diagrams__create") && diagramRe.test(prompt)) {
+    calls.push(
+      fauxToolCall("diagrams__create", {
+        title: "DEMO: collaborative architecture diagram",
+        description: "Example interactive diagram made by the offline demo",
+        layout: "lr",
+        nodes: [
+          { id: "room", type: "rectangle", label: "Conclave Room\n(Humans + Agent)", color: "blue" },
+          { id: "policy", type: "diamond", label: "Epoch &\nIFC Policy", color: "amber" },
+          { id: "canvas", type: "rectangle", label: "Live Excalidraw\nCanvas", color: "green" },
+        ],
+        edges: [
+          { from: "room", to: "policy", label: "Check access" },
+          { from: "policy", to: "canvas", label: "Sync live" },
+        ],
+        note: "Example diagram made by the offline demo",
+      }),
+    );
+  } else if (tools.has("artifacts__create") && visualRe.test(prompt)) {
+    if (/\b(mermaid|flowchart|diagram|sequence)\b/i.test(prompt)) {
+      calls.push(
+        fauxToolCall("artifacts__create", {
+          render_mode: "mermaid",
+          title: "DEMO: example diagram",
+          content:
+            "flowchart LR\n  A[Room Query] --> B[Epoch & Barrier Check]\n  B --> C[Analyst Sandbox]\n  C --> D[DLP & Taint Gate]\n  D --> E[Split-Pane Artifact Drawer]",
+          summary: "Example diagram made by the offline demo",
+        }),
+      );
+    } else if (
+      /\b(html\s+brief|dashboard)\b/i.test(prompt) &&
+      !/\b(chart|waterfall|bar|line|donut)\b/i.test(prompt)
     ) {
       calls.push(
-        fauxToolCall("room_files__search", {
-          query: words.join(" "),
-          ...(attachedArtId ? { artifact_id: attachedArtId } : {}),
-          k: 6,
+        fauxToolCall("artifacts__create", {
+          render_mode: "html",
+          title: DEMO_LABEL,
+          content: `<!doctype html><html><body style='font-family:system-ui;padding:20px;color:#18181b'><h2>${DEMO_LABEL}</h2><p>No AI model is connected. The offline demo made this example page.</p><p>Example ratio: <strong>4.4x</strong> &middot; Example amount: <strong>$185M</strong></p></body></html>`,
+          summary: "Example page made by the offline demo",
         }),
       );
-    }
-    if (officeRe.test(prompt)) {
-      const fmt = /\b(docx|word\s+(?:doc|document|memo|report|deliverable))\b/i.test(prompt)
-        ? "docx"
-        : /\b(pptx|deck|slides)\b/i.test(prompt)
-          ? "pptx"
-          : /\b(pdf|ic memo)\b/i.test(prompt)
-            ? "pdf"
-            : "xlsx";
-      if (tools.has("sandbox__render_deliverable")) {
-        calls.push(
-          fauxToolCall("sandbox__render_deliverable", {
-            format: fmt,
-            template: fmt === "xlsx" ? "financial_model" : "ic_memo",
-            title: DEMO_LABEL,
-            subtitle: "Example file made by the offline demo",
-            sections: [
-              {
-                heading: "About this file",
-                bullets: [
-                  "No AI model is connected, so the offline demo made this example file.",
-                  "Every figure in it is invented. None of them comes from the firm's data.",
-                ],
-              },
-            ],
-            tables: [
-              {
-                name: "Demo data",
-                columns: ["Facility", "Current ($M)", "Stress +200bp ($M)", "Variance ($M)"],
-                rows: [
-                  ["Example facility A", 10.0, 11.5, "=C7-B7"],
-                  ["Example facility B", 5.0, 6.5, "=C8-B8"],
-                ],
-                total_row: true,
-              },
-            ],
-          }),
-        );
-      }
-    } else if (tools.has("diagrams__create") && diagramRe.test(prompt)) {
+    } else {
+      const spec = demoChartSpec(prompt);
       calls.push(
-        fauxToolCall("diagrams__create", {
-          title: "DEMO: collaborative architecture diagram",
-          description: "Example interactive diagram made by the offline demo",
-          layout: "lr",
-          nodes: [
-            { id: "room", type: "rectangle", label: "Conclave Room\n(Humans + Agent)", color: "blue" },
-            { id: "policy", type: "diamond", label: "Epoch &\nIFC Policy", color: "amber" },
-            { id: "canvas", type: "rectangle", label: "Live Excalidraw\nCanvas", color: "green" },
-          ],
-          edges: [
-            { from: "room", to: "policy", label: "Check access" },
-            { from: "policy", to: "canvas", label: "Sync live" },
-          ],
-          note: "Example diagram made by the offline demo",
+        fauxToolCall("artifacts__create", {
+          render_mode: "chart",
+          title: spec.title,
+          content: JSON.stringify(spec),
+          summary: "Example chart made by the offline demo",
         }),
       );
-    } else if (tools.has("artifacts__create") && visualRe.test(prompt)) {
-      if (/\b(mermaid|flowchart|diagram|sequence)\b/i.test(prompt)) {
-        calls.push(
-          fauxToolCall("artifacts__create", {
-            render_mode: "mermaid",
-            title: "DEMO: example diagram",
-            content:
-              "flowchart LR\n  A[Room Query] --> B[Epoch & Barrier Check]\n  B --> C[Analyst Sandbox]\n  C --> D[DLP & Taint Gate]\n  D --> E[Split-Pane Artifact Drawer]",
-            summary: "Example diagram made by the offline demo",
-          }),
-        );
-      } else if (
-        /\b(html\s+brief|dashboard)\b/i.test(prompt) &&
-        !/\b(chart|waterfall|bar|line|donut)\b/i.test(prompt)
-      ) {
-        calls.push(
-          fauxToolCall("artifacts__create", {
-            render_mode: "html",
-            title: DEMO_LABEL,
-            content: `<!doctype html><html><body style='font-family:system-ui;padding:20px;color:#18181b'><h2>${DEMO_LABEL}</h2><p>No AI model is connected. The offline demo made this example page.</p><p>Example ratio: <strong>4.4x</strong> &middot; Example amount: <strong>$185M</strong></p></body></html>`,
-            summary: "Example page made by the offline demo",
-          }),
-        );
-      } else {
-        const spec = demoChartSpec(prompt);
-        calls.push(
-          fauxToolCall("artifacts__create", {
-            render_mode: "chart",
-            title: spec.title,
-            content: JSON.stringify(spec),
-            summary: "Example chart made by the offline demo",
-          }),
-        );
-      }
-    } else if (/\b(sum|total|calculate|compute)\b/i.test(prompt) && tools.has("sandbox__python")) {
-      calls.push(fauxToolCall("sandbox__python", { code: "print('ready')" }));
     }
-    if (calls.length) return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+  } else if (/\b(sum|total|calculate|compute)\b/i.test(prompt) && tools.has("sandbox__python")) {
+    calls.push(fauxToolCall("sandbox__python", { code: "print('ready')" }));
   }
+}
 
+function writeFinalAnswer({
+  tools,
+  prompt,
+  results,
+  nonSearchResults,
+  used,
+  reviseMatch,
+}: {
+  tools: Set<string>;
+  prompt: string;
+  results: Msg[];
+  nonSearchResults: Msg[];
+  used: Set<string | undefined>;
+  reviseMatch: RegExpExecArray | null;
+}) {
   if (
     reviseMatch &&
     used.has("artifacts__read") &&
@@ -434,4 +431,79 @@ export const planner: FauxResponseFactory = (context) => {
     );
   }
   return fauxAssistantMessage([fauxText(`${DEMO_NOTICE}\n\n${summarise(nonSearchResults)}`)]);
+}
+
+export const planner: FauxResponseFactory = (context) => {
+  const messages = context.messages as unknown as Msg[];
+  const tools = new Set<string>();
+  let resultSchema: unknown;
+  for (const m of messages) {
+    if (m.role !== "system") continue;
+    for (const t of m.toolsAdded ?? []) {
+      tools.add(t.name);
+      if (t.name === "submit_result") resultSchema = (t as { parameters?: unknown }).parameters;
+    }
+    for (const t of m.toolsRemoved ?? []) tools.delete(t.name);
+  }
+  let lastUser = -1;
+  messages.forEach((m, i) => {
+    if (m.role === "user") lastUser = i;
+  });
+  const rawPrompt = lastUser >= 0 ? textOf(messages[lastUser]!.content) : "";
+  const attachedMatch = /\n\n\[Attached room files:[\s\S]*$/.exec(rawPrompt);
+  const prompt = attachedMatch ? rawPrompt.slice(0, attachedMatch.index).trim() : rawPrompt;
+  const attachedArtId = /artifact_id=(art_[a-z0-9_-]+)/i.exec(attachedMatch?.[0] ?? "")?.[1];
+  const results = messages.slice(lastUser + 1).filter((m) => m.role === "toolResult");
+  const nonSearchResults = results.filter((r) => r.toolName !== "tool_search");
+  const used = new Set(results.map((r) => r.toolName));
+  const words = keywords(prompt);
+
+  if (resultSchema) {
+    const file = /art_[a-z0-9_-]+/i.exec(prompt)?.[0];
+    if (results.length === 0 && file && tools.has("room_files__read")) {
+      return fauxAssistantMessage([fauxToolCall("room_files__read", { artifact_id: file })], {
+        stopReason: "toolUse",
+      });
+    }
+    return fauxAssistantMessage([fauxToolCall("submit_result", sampleFor(resultSchema))], {
+      stopReason: "toolUse",
+    });
+  }
+
+  const reviseMatch = /\b(?:revise|update|fix|edit)\s+(?:artifact\s+)?(art_[a-z0-9_-]+)\b/i.exec(prompt);
+  const openingTurn = readOpeningTurn({ tools, attachedMatch, prompt, results, reviseMatch });
+  if (openingTurn.outcome) return openingTurn.outcome;
+  const { skillSlug, isGreeting, officeRe, diagramRe, visualRe } = openingTurn;
+
+  if (nonSearchResults.length === 0) {
+    const calls = [];
+    if (skillSlug && tools.has("skills__load")) calls.push(fauxToolCall("skills__load", { slug: skillSlug }));
+    if (isGreeting) {
+      return fauxAssistantMessage([
+        fauxText(
+          "Hi! I'm Conclave's offline demo assistant. Ask me about firm exposures, research docs, uploaded files, or charts — or activate OpenRouter / Amazon Bedrock in Admin → Platform for live LLM conversations.",
+        ),
+      ]);
+    }
+    if (reviseMatch && tools.has("artifacts__read")) {
+      calls.push(fauxToolCall("artifacts__read", { artifact_id: reviseMatch[1]! }));
+      return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+    }
+    if (tools.has("store1__search"))
+      calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
+    planToolCalls({
+      tools,
+      attachedMatch,
+      prompt,
+      attachedArtId,
+      words,
+      officeRe,
+      diagramRe,
+      visualRe,
+      calls,
+    });
+    if (calls.length) return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+  }
+
+  return writeFinalAnswer({ tools, prompt, results, nonSearchResults, used, reviseMatch });
 };

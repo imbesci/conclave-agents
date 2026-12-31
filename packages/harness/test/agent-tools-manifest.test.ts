@@ -109,7 +109,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     );
     if (existsSync(coreModels)) {
       const src = readFileSync(coreModels, "utf8");
-      const m = src.match(/CHILD_DENIED_TOOLS\s*=\s*frozenset\(\{([\s\S]*?)\}\)/);
+      const m = src.match(/CHILD_DENIED_TOOLS\s*=\s*frozenset\(\s*\{([\s\S]*?)\}\s*\)/);
       assert.ok(m, "CHILD_DENIED_TOOLS not found in conclave-contracts/models.py");
       const coreDenied = [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => {
         const [srv, leaf] = x[1]!.split(".");
