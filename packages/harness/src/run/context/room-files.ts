@@ -1,20 +1,7 @@
+import type { RoomFileRecord } from "../../core/records/rooms.ts";
 import { oneLine } from "./one-line.ts";
 
-export function describeRoomFiles(
-  roomFiles:
-    | {
-        artifact_id: string;
-        name: string;
-        kind: string;
-        size_bytes: number | null;
-        page_count: number | null;
-        uploaded_by: string | null;
-        meta?: Record<string, unknown>;
-        text_state?: string;
-        notice?: string;
-      }[]
-    | never[],
-) {
+export function describeRoomFiles(roomFiles: RoomFileRecord[] | never[]) {
   const roomFilesSummary = roomFiles.length
     ? [
         "<uploaded_room_files>",

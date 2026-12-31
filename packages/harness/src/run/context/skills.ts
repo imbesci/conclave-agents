@@ -1,19 +1,7 @@
+import type { TaskSkillRecord } from "../../core/records/rooms.ts";
 import { oneLine } from "./one-line.ts";
 
-export function describeSkills(
-  taskSkills:
-    | never[]
-    | {
-        skill_id: string;
-        slug: string;
-        scope: string;
-        kind: string;
-        name: string;
-        description: string;
-        preferred_role: string;
-        tags: string[];
-      }[],
-) {
+export function describeSkills(taskSkills: never[] | TaskSkillRecord[]) {
   const skillsSummary = taskSkills.length
     ? [
         "<available_skills>",

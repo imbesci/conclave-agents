@@ -1,3 +1,4 @@
+import type { ApprovalStage } from "./approvals.ts";
 export type CalculatorPromotionRecord = {
   request_id: string;
   request_kind: "publish" | "update" | "enable_discovery";
@@ -8,15 +9,7 @@ export type CalculatorPromotionRecord = {
   title: string;
   desired_agent_discoverable: boolean;
   requested_by: string;
-  stages: Array<{
-    stage: number;
-    kind: string;
-    id?: string;
-    label?: string;
-    status: string;
-    decided_by?: string | null;
-    decided_at?: string | null;
-  }>;
+  stages: Array<ApprovalStage>;
   current_stage: number;
   reminder_hours?: number;
   ttl_hours?: number;

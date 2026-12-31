@@ -1,3 +1,4 @@
+import type { ApprovalStage } from "./approvals.ts";
 export type MemoryChangeRequestRecord = {
   request_id: string;
   request_kind: "remove_active" | "upgrade_room_directive" | "publish_space" | "publish_division";
@@ -14,15 +15,7 @@ export type MemoryChangeRequestRecord = {
   rationale?: string;
   requested_by?: string;
   untrusted_source?: boolean;
-  stages: Array<{
-    stage: number;
-    kind: string;
-    id?: string;
-    label?: string;
-    status: string;
-    decided_by?: string | null;
-    decided_at?: string | null;
-  }>;
+  stages: Array<ApprovalStage>;
   current_stage: number;
   reminder_hours?: number;
   ttl_hours?: number;
@@ -78,4 +71,13 @@ export type ExtractedMemoryItem = {
   source_message_id?: string;
   source_steer_id?: string;
   explicit_permanent?: boolean;
+};
+
+export type TaskMemoryRecord = {
+  memory_id: string;
+  title: string;
+  body: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at?: string;
 };

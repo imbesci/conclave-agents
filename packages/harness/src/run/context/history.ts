@@ -1,3 +1,4 @@
+import type { TaskHistoryTurn } from "../../core/records/rooms.ts";
 import { oneLine } from "./one-line.ts";
 
 const sanitizeHistoryText = (raw: string): string =>
@@ -27,17 +28,7 @@ export const serializeHistoryTurn = (t: {
 export function describeConversationHistory(
   historyRes:
     | {
-        turns: {
-          message_id: string;
-          role: "user" | "assistant";
-          author: string;
-          author_name: string;
-          text: string;
-          created_at: string;
-          trusted_requester?: boolean;
-          is_steer?: boolean;
-          to_people?: boolean;
-        }[];
+        turns: TaskHistoryTurn[];
         truncated: boolean;
         earlier_messages_hidden?: boolean;
       }

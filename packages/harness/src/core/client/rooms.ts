@@ -1,3 +1,7 @@
+import type { RoomFileRecord } from "../records/rooms.ts";
+import type { TaskSkillRecord } from "../records/rooms.ts";
+import type { RoomArtifactVersion } from "../records/rooms.ts";
+import type { TaskHistoryTurn } from "../records/rooms.ts";
 import type {
   TaskCalculatorCatalogItem,
   TaskSlidePackCatalogItem,
@@ -23,19 +27,7 @@ export class CoreRoomCalls extends CoreMemoryCalls {
     return res.missing ?? [];
   }
 
-  listRoomFiles(taskId: string): Promise<
-    {
-      artifact_id: string;
-      name: string;
-      kind: string;
-      size_bytes: number | null;
-      page_count: number | null;
-      uploaded_by: string | null;
-      meta?: Record<string, unknown>;
-      text_state?: string;
-      notice?: string;
-    }[]
-  > {
+  listRoomFiles(taskId: string): Promise<RoomFileRecord[]> {
     return this.ok("GET", `/v1/tasks/${taskId}/room-files`);
   }
 
@@ -59,18 +51,7 @@ export class CoreRoomCalls extends CoreMemoryCalls {
     return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
   }
 
-  listTaskSkills(taskId: string): Promise<
-    {
-      skill_id: string;
-      slug: string;
-      scope: string;
-      kind: string;
-      name: string;
-      description: string;
-      preferred_role: string;
-      tags: string[];
-    }[]
-  > {
+  listTaskSkills(taskId: string): Promise<TaskSkillRecord[]> {
     return this.ok("GET", `/v1/tasks/${taskId}/skills`);
   }
 
@@ -131,20 +112,7 @@ export class CoreRoomCalls extends CoreMemoryCalls {
       parent_artifact_id?: string;
       summary?: string;
     },
-  ): Promise<{
-    artifact_id: string;
-    series_id: string;
-    version: number;
-    parent_artifact_id: string | null;
-    name: string;
-    title: string;
-    kind: string;
-    render_mode: string;
-    mime_type: string;
-    size_bytes: number;
-    label_ids: number[];
-    content_sha256: string;
-  }> {
+  ): Promise<RoomArtifactVersion> {
     return this.ok("POST", `/v1/tasks/${taskId}/artifacts`, body);
   }
 
@@ -157,20 +125,7 @@ export class CoreRoomCalls extends CoreMemoryCalls {
       title?: string;
       summary?: string;
     },
-  ): Promise<{
-    artifact_id: string;
-    series_id: string;
-    version: number;
-    parent_artifact_id: string | null;
-    name: string;
-    title: string;
-    kind: string;
-    render_mode: string;
-    mime_type: string;
-    size_bytes: number;
-    label_ids: number[];
-    content_sha256: string;
-  }> {
+  ): Promise<RoomArtifactVersion> {
     return this.ok("POST", `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}/revise`, body);
   }
 
@@ -178,17 +133,7 @@ export class CoreRoomCalls extends CoreMemoryCalls {
     taskId: string,
     limit = 24,
   ): Promise<{
-    turns: {
-      message_id: string;
-      role: "user" | "assistant";
-      author: string;
-      author_name: string;
-      text: string;
-      created_at: string;
-      trusted_requester?: boolean;
-      is_steer?: boolean;
-      to_people?: boolean;
-    }[];
+    turns: TaskHistoryTurn[];
     truncated: boolean;
     earlier_messages_hidden?: boolean;
   }> {

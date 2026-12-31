@@ -1,3 +1,4 @@
+import type { TaskMemoryRecord } from "../../core/records/memory.ts";
 import type { RuntimeMemoryEntry, TaskMemoryContextPack } from "../../core/records/memory.ts";
 import type { StandingCorrectionItem } from "../../memory/standing-corrections.ts";
 import { oneLine } from "./one-line.ts";
@@ -25,14 +26,7 @@ export const formatDirectiveLine = (
   return { line: `- (${m.memory_id}, scope=${m.scope}, authority=${m.authority}) ${snippet}`, clipped };
 };
 export function describePinnedMemories(pinnedMemRes: {
-  memories: {
-    memory_id: string;
-    title: string;
-    body: string;
-    created_by: string;
-    created_by_name?: string;
-    created_at?: string;
-  }[];
+  memories: TaskMemoryRecord[];
   total_count: number;
   truncated: boolean;
 }) {

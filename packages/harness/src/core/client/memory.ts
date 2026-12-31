@@ -1,3 +1,4 @@
+import type { TaskMemoryRecord } from "../records/memory.ts";
 import type { TaskMemoryContextPack, ExtractedMemoryItem } from "../records/memory.ts";
 import { CoreLaunchCalls } from "./launches.ts";
 
@@ -119,38 +120,17 @@ export class CoreMemoryCalls extends CoreLaunchCalls {
     taskId: string,
     limit = 10,
   ): Promise<{
-    memories: {
-      memory_id: string;
-      title: string;
-      body: string;
-      created_by: string;
-      created_by_name?: string;
-      created_at?: string;
-    }[];
+    memories: TaskMemoryRecord[];
     total_count: number;
     truncated: boolean;
   }> {
     const raw = await this.ok<
       | {
-          memories: {
-            memory_id: string;
-            title: string;
-            body: string;
-            created_by: string;
-            created_by_name?: string;
-            created_at?: string;
-          }[];
+          memories: TaskMemoryRecord[];
           total_count: number;
           truncated: boolean;
         }
-      | {
-          memory_id: string;
-          title: string;
-          body: string;
-          created_by: string;
-          created_by_name?: string;
-          created_at?: string;
-        }[]
+      | TaskMemoryRecord[]
     >("GET", `/v1/tasks/${taskId}/memories?limit=${encodeURIComponent(String(limit))}`);
     if (Array.isArray(raw)) {
       return { memories: raw, total_count: raw.length, truncated: false };
@@ -162,17 +142,7 @@ export class CoreMemoryCalls extends CoreLaunchCalls {
     };
   }
 
-  readTaskMemory(
-    taskId: string,
-    memoryId: string,
-  ): Promise<{
-    memory_id: string;
-    title: string;
-    body: string;
-    created_by: string;
-    created_by_name?: string;
-    created_at?: string;
-  }> {
+  readTaskMemory(taskId: string, memoryId: string): Promise<TaskMemoryRecord> {
     return this.ok("GET", `/v1/tasks/${taskId}/memories/${encodeURIComponent(memoryId)}`);
   }
 }

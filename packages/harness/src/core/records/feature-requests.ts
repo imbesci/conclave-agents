@@ -1,3 +1,4 @@
+import type { ApprovalStage } from "./approvals.ts";
 export type FeatureRequestRecord = {
   request_id: string;
   feature_key: string;
@@ -6,15 +7,7 @@ export type FeatureRequestRecord = {
   desired_state: Record<string, unknown>;
   reason: string;
   requested_by: string;
-  stages: Array<{
-    stage: number;
-    kind: string;
-    id?: string;
-    label?: string;
-    status: string;
-    decided_by?: string | null;
-    decided_at?: string | null;
-  }>;
+  stages: Array<ApprovalStage>;
   current_stage: number;
   status: "pending" | "approved" | "scheduled" | "applied" | "declined" | "expired" | "cancelled";
   created_at?: string | null;
