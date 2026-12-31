@@ -1,7 +1,3 @@
-/**
- * Brings Temporal's playbook schedules in line with core every few minutes, so a change made while Temporal or this
- * service was away takes effect without a restart. One replica at a time looks; one that finds nothing changed only reads.
- */
 import type { Client } from "@temporalio/client";
 import { type CoreClient, createLogger, type PgState } from "@conclave/harness";
 import { reconcilePlaybookSchedules } from "@conclave/worker";
@@ -10,7 +6,11 @@ const log = createLogger("conclave.agents.schedule_sync");
 
 const EVERY_MS = 5 * 60_000;
 
-export function runScheduleSync(core: CoreClient, temporal: Client, state: Pick<PgState, "withAdvisoryLock">): () => void {
+export function runScheduleSync(
+  core: CoreClient,
+  temporal: Client,
+  state: Pick<PgState, "withAdvisoryLock">,
+): () => void {
   let stopped = false;
   void (async () => {
     while (!stopped) {

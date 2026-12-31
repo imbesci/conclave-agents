@@ -1,9 +1,3 @@
-/**
- * Starts the runs core has queued for features (review grids, monitors, checks) and for questions asked in Slack or
- * Teams, and wakes runs whose approval was decided there or whose question was answered. Core creates each task and
- * enforces the limits; this only turns claimed launches into workflows. Every API replica may run it: claims are locked in
- * core, and Temporal refuses a second workflow for the same task.
- */
 import { isGrpcServiceError, WorkflowExecutionAlreadyStartedError, type Client } from "@temporalio/client";
 import {
   type CoreClient,
@@ -31,7 +25,7 @@ const BATCH = (() => {
   const raw = Number(process.env.CONCLAVE_LAUNCHER_BATCH ?? 16);
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 16;
 })();
-const INVALID_ARGUMENT = 3; // gRPC
+const INVALID_ARGUMENT = 3;
 
 export async function launchOnce(
   core: CoreClient,
@@ -41,11 +35,8 @@ export async function launchOnce(
 ): Promise<number> {
   const claimed = await suppressTracing(() => core.claimLaunches(BATCH, queued));
   if (claimed.some((run) => run.model_id)) {
-    // An admin may have turned a model off, or changed provider, after a workflow was saved with it. Its runs go on with
-    // the default model: nobody is there to pick another.
     const rtCfg = await core.runtimeConfig().catch(() => undefined);
     for (const run of claimed) {
-      // When the list can't be read, the run keeps its model.
       if (!rtCfg || !run.model_id || isEnabledModel(run.model_id, rtCfg)) continue;
       log.warn(`${run.model_id} isn't enabled; ${run.launch_id} runs on default model`, {
         event: "launcher.model_fallback",
@@ -58,19 +49,20 @@ export async function launchOnce(
   return claimed.length;
 }
 
-/** Whether Temporal turned down this very run (its input is too large, say), rather than not being there to take it. */
 function refused(err: unknown): boolean {
   const cause = err instanceof Error && err.cause ? err.cause : err;
   return isGrpcServiceError(cause) && cause.code === INVALID_ARGUMENT;
 }
 
-/** Runs are left in core's queue while Temporal is away: claiming one creates its task. */
 async function reachable(temporal: Client): Promise<boolean> {
   try {
     await temporal.withDeadline(Date.now() + 5_000, () => temporal.workflowService.getSystemInfo({}));
     return true;
   } catch (err) {
-    log.warn("Temporal can't be reached; queued runs wait", { event: "launcher.temporal_unreachable", error: err });
+    log.warn("Temporal can't be reached; queued runs wait", {
+      event: "launcher.temporal_unreachable",
+      error: err,
+    });
     return false;
   }
 }
@@ -105,13 +97,11 @@ async function start(
           return;
         }
       }
-      // If this is lost, core hands the launch out again and Temporal recognises the workflow.
       await core.launchStarted(run.launch_id).catch(() => undefined);
     },
   );
 }
 
-/** For a run at work now. The Temporal signal wakes one that sleeps, and still arrives in the end if this fails. */
 async function leaveWake(parks: ParkStore, workflowId: string, wake: CallWake): Promise<void> {
   await parks.addWake(workflowId, wake).catch((err) =>
     log.warn("could not leave a wake for a run at work", {
@@ -122,7 +112,6 @@ async function leaveWake(parks: ParkStore, workflowId: string, wake: CallWake): 
   );
 }
 
-/** Tell every call waiting on this approval how core says it was decided. Returns the workflows told. */
 export async function routeDecision(
   core: CoreClient,
   temporal: Client,
@@ -143,7 +132,12 @@ export async function routeDecision(
       const parked = await parks.lookupAll(approvalId);
       await Promise.all(
         parked.map(async ({ workflowId, piTaskId }) => {
-          await leaveWake(parks, workflowId, { kind: "approval", key: approvalId, piTaskId, status: approval.status });
+          await leaveWake(parks, workflowId, {
+            kind: "approval",
+            key: approvalId,
+            piTaskId,
+            status: approval.status,
+          });
           await decide(temporal, workflowId, { approvalId, piTaskId, status: approval.status });
         }),
       );
@@ -152,7 +146,6 @@ export async function routeDecision(
   );
 }
 
-/** A wake that finds nobody waiting yet stays with core, which hands it out again for a few minutes. */
 export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkStore): Promise<number> {
   const ids = await suppressTracing(() => core.claimApprovalWakes());
   if (!ids.length) return 0;
@@ -176,10 +169,6 @@ export async function wakeOnce(core: CoreClient, temporal: Client, parks: ParkSt
   return counts.reduce<number>((sum, n) => sum + n, 0);
 }
 
-/**
- * Tell each run whose question core has settled. Core keeps handing a question out until this confirms it, or the run is
- * over, so an answer given while this service or Temporal was away still arrives. Hearing it twice does no harm.
- */
 export async function wakeAnswered(core: CoreClient, temporal: Client, parks: ParkStore): Promise<number> {
   const wakes = await suppressTracing(() => core.claimQuestionWakes());
   if (!wakes.length) return 0;
@@ -196,7 +185,12 @@ export async function wakeAnswered(core: CoreClient, temporal: Client, parks: Pa
           },
           async () => {
             const piTaskId = piTaskOf(w.call_id);
-            await leaveWake(parks, w.workflow_id, { kind: "question", key: w.question_id, piTaskId, status: "settled" });
+            await leaveWake(parks, w.workflow_id, {
+              kind: "question",
+              key: w.question_id,
+              piTaskId,
+              status: "settled",
+            });
             await answered(temporal, w.workflow_id, { questionId: w.question_id, piTaskId });
             await core.questionWakeDone(w.question_id);
           },
@@ -215,12 +209,10 @@ export async function wakeAnswered(core: CoreClient, temporal: Client, parks: Pa
   return counts.reduce<number>((sum, n) => sum + n, 0);
 }
 
-/** Keep claiming until stopped. Errors (core restarting, Temporal away) wait and try again. */
 export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore): () => void {
   let stopped = false;
   let sleepTimer: NodeJS.Timeout | undefined;
   let wakeSleep: (() => void) | undefined;
-  /** The core before this one has no questions; there is no need to say so every other second. */
   let noQuestions = false;
   let healthyUntil = 0;
   let idleDelayMs = MIN_IDLE_MS;
@@ -251,7 +243,10 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
           try {
             return await wakeOnce(core, temporal, parks);
           } catch (err) {
-            log.warn("could not claim decided approvals", { event: "launcher.approval_claim_failed", error: err });
+            log.warn("could not claim decided approvals", {
+              event: "launcher.approval_claim_failed",
+              error: err,
+            });
             return 0;
           }
         })(),
@@ -263,7 +258,10 @@ export function runLauncher(core: CoreClient, temporal: Client, parks: ParkStore
           } catch (err) {
             const missing = err instanceof CoreHttpError && err.status === 404;
             if (!missing || !noQuestions) {
-              log.warn("could not claim answered questions", { event: "launcher.question_claim_failed", error: err });
+              log.warn("could not claim answered questions", {
+                event: "launcher.question_claim_failed",
+                error: err,
+              });
             }
             noQuestions = missing;
             return 0;

@@ -1,4 +1,3 @@
-/** Queued runs wait in core while Temporal is away, and a run that Temporal refuses isn't tried for a day. */
 import type { Client } from "@temporalio/client";
 import { expect, it, vi } from "vitest";
 
@@ -18,7 +17,9 @@ it("claims queued runs only while Temporal answers", async () => {
   } as unknown as CoreClient;
   const temporal = {
     withDeadline: (_at: number, fn: () => Promise<unknown>) => fn(),
-    workflowService: { getSystemInfo: async () => (up ? {} : Promise.reject(new Error("connection refused"))) },
+    workflowService: {
+      getSystemInfo: async () => (up ? {} : Promise.reject(new Error("connection refused"))),
+    },
   } as unknown as Client;
   const stop = runLauncher(core, temporal, {} as ParkStore);
   await vi.waitFor(() => expect(claimed).toEqual([false]));

@@ -1,38 +1,10 @@
-/**
- * Temporal PayloadCodec: encrypts workflow inputs, signals, queries, failures and activity results before they
- * leave the worker or client, so Temporal's database and UI only ever hold ciphertext (AES-256-GCM).
- *
- * Security invariants (M4):
- * - `decode()` strictly REFUSES unencrypted plaintext payloads (no plaintext signal injection via Temporal UI/API).
- * - On AWS (`CONCLAVE_TEMPORAL_KMS_KEY_ID`): envelope encryption with KMS GenerateDataKey / Decrypt bound to
- *   EncryptionContext (`service=conclave-agents` + workflow/space context when available) and a bounded LRU DEK cache
- *   (preventing unbounded memory growth on `agents-api` polling).
- * - In k8s mode (`CONCLAVE_SERVICE_AUTH=k8s`), fails closed if `CONCLAVE_TEMPORAL_KMS_KEY_ID` is unset.
- * - Locally, stores its 0600 dev key in `CONCLAVE_TEMPORAL_CODEC_KEY_FILE` (default `/tmp/conclave-temporal-codec.key`,
- *   writable even under `readOnlyRootFilesystem: true`).
- */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  DecryptCommand,
-  GenerateDataKeyCommand,
-  KMSClient,
-} from "@aws-sdk/client-kms";
-import type {
-  DataConverter,
-  Payload,
-  PayloadCodec,
-  SerializationContext,
-} from "@temporalio/common";
+import { DecryptCommand, GenerateDataKeyCommand, KMSClient } from "@aws-sdk/client-kms";
+import type { DataConverter, Payload, PayloadCodec, SerializationContext } from "@temporalio/common";
 
 const ENC_META = Buffer.from("binary/conclave-encrypted-v1");
 const ENC_STR = "binary/conclave-encrypted-v1";
@@ -52,21 +24,16 @@ const ENCODE_DEK_TTL_MS = (() => {
   const raw = Number(process.env.CONCLAVE_TEMPORAL_ENCODE_DEK_TTL_MS ?? 10 * 60_000);
   return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 10 * 60_000;
 })();
-/** Rotate cached encode DEKs well below NIST SP 800-38D's 2^32 random 96-bit IV limit. */
 const ENCODE_DEK_MAX_USES = 10_000;
 
 function loadLocalKey(): Buffer {
   const inline = process.env.CONCLAVE_TEMPORAL_CODEC_KEY?.trim();
   if (inline) {
-    const buf = /^[0-9a-f]{64}$/i.test(inline)
-      ? Buffer.from(inline, "hex")
-      : Buffer.from(inline, "base64");
-    if (buf.length !== 32)
-      throw new Error("CONCLAVE_TEMPORAL_CODEC_KEY must decode to 32 bytes");
+    const buf = /^[0-9a-f]{64}$/i.test(inline) ? Buffer.from(inline, "hex") : Buffer.from(inline, "base64");
+    if (buf.length !== 32) throw new Error("CONCLAVE_TEMPORAL_CODEC_KEY must decode to 32 bytes");
     return buf;
   }
-  const primary =
-    process.env.CONCLAVE_TEMPORAL_CODEC_KEY_FILE ?? ".conclave/temporal-codec.key";
+  const primary = process.env.CONCLAVE_TEMPORAL_CODEC_KEY_FILE ?? ".conclave/temporal-codec.key";
   for (const candidate of [primary, "/tmp/conclave-temporal-codec.key"]) {
     if (existsSync(candidate)) {
       const buf = Buffer.from(readFileSync(candidate, "utf8").trim(), "hex");
@@ -79,15 +46,12 @@ function loadLocalKey(): Buffer {
     writeFileSync(primary, key.toString("hex") + "\n", { mode: 0o600 });
     chmodSync(primary, 0o600);
   } catch {
-    // Fallback to writable /tmp under readOnlyRootFilesystem (N10).
     writeFileSync("/tmp/conclave-temporal-codec.key", key.toString("hex") + "\n", {
       mode: 0o600,
     });
     try {
       chmodSync("/tmp/conclave-temporal-codec.key", 0o600);
-    } catch {
-      // ignore on platforms without chmod
-    }
+    } catch {}
   }
   return key;
 }
@@ -147,12 +111,7 @@ function aesDecrypt(key: Buffer, blob: Buffer, aad?: Buffer): Buffer {
 
 function kmsContextFrom(ctx?: SerializationContext): Record<string, string> {
   const out: Record<string, string> = { service: "conclave-agents" };
-  if (
-    ctx &&
-    "workflowId" in ctx &&
-    typeof ctx.workflowId === "string" &&
-    ctx.workflowId
-  ) {
+  if (ctx && "workflowId" in ctx && typeof ctx.workflowId === "string" && ctx.workflowId) {
     out.workflow_id = ctx.workflowId;
   }
   return out;
@@ -174,17 +133,11 @@ export class LocalAesPayloadCodec implements PayloadCodec {
 
   async decode(payloads: Payload[]): Promise<Payload[]> {
     return payloads.map((p) => {
-      const enc = p.metadata?.encoding
-        ? Buffer.from(p.metadata.encoding).toString("utf8")
-        : "";
+      const enc = p.metadata?.encoding ? Buffer.from(p.metadata.encoding).toString("utf8") : "";
       if (enc !== ENC_STR) {
-        throw new Error(
-          `refusing unencrypted Temporal payload (encoding=${enc || "none"})`,
-        );
+        throw new Error(`refusing unencrypted Temporal payload (encoding=${enc || "none"})`);
       }
-      return deserializePayload(
-        aesDecrypt(this.key, Buffer.from(p.data ?? [])),
-      );
+      return deserializePayload(aesDecrypt(this.key, Buffer.from(p.data ?? [])));
     });
   }
 }
@@ -223,10 +176,7 @@ export class KmsPayloadCodec implements PayloadCodec {
   private readonly encodeDekTtlMs: number;
   private readonly encodeDekMaxUses: number;
   private readonly now: () => number;
-  private readonly dekCache = new Map<
-    string,
-    { plain: Buffer; expiresAt: number }
-  >();
+  private readonly dekCache = new Map<string, { plain: Buffer; expiresAt: number }>();
   private readonly encodeDekCache = new Map<string, EncodeDekEntry>();
   private readonly encodeDekInflight = new Map<string, Promise<EncodeDekEntry>>();
   private destroyed = false;
@@ -274,7 +224,6 @@ export class KmsPayloadCodec implements PayloadCodec {
       this.dekCache.delete(cacheKey);
       return undefined;
     }
-    // Refresh LRU order.
     this.dekCache.delete(cacheKey);
     this.dekCache.set(cacheKey, hit);
     return Buffer.from(hit.plain);
@@ -303,10 +252,7 @@ export class KmsPayloadCodec implements PayloadCodec {
     });
   }
 
-  private getCachedEncodeDek(
-    ctxJson: string,
-    neededUses: number,
-  ): EncodeDekEntry | undefined {
+  private getCachedEncodeDek(ctxJson: string, neededUses: number): EncodeDekEntry | undefined {
     if (this.destroyed || this.encodeDekTtlMs <= 0) return undefined;
     const hit = this.encodeDekCache.get(ctxJson);
     if (!hit) return undefined;
@@ -315,7 +261,6 @@ export class KmsPayloadCodec implements PayloadCodec {
       this.encodeDekCache.delete(ctxJson);
       return undefined;
     }
-    // Refresh LRU order.
     this.encodeDekCache.delete(ctxJson);
     this.encodeDekCache.set(ctxJson, hit);
     return hit;
@@ -350,7 +295,6 @@ export class KmsPayloadCodec implements PayloadCodec {
     const cached = this.getCachedEncodeDek(ctxJson, payloadCount);
     if (cached) {
       cached.uses += payloadCount;
-      // Ensure local decode cache also stays warm for this DEK.
       const decodeKey = `${cached.edk.toString("base64")}:${ctxJson}`;
       if (!this.hasCachedDek(decodeKey)) {
         this.setCachedDek(decodeKey, cached.plain);
@@ -385,7 +329,6 @@ export class KmsPayloadCodec implements PayloadCodec {
         expiresAt: this.now() + this.encodeDekTtlMs,
         uses: 0,
       };
-      // Seed decode cache immediately so local decode avoids a second KMS Decrypt round-trip.
       this.setCachedDek(`${edk.toString("base64")}:${ctxJson}`, plain);
       if (this.encodeDekTtlMs > 0) {
         this.setCachedEncodeDek(ctxJson, entry);
@@ -434,7 +377,6 @@ export class KmsPayloadCodec implements PayloadCodec {
     return this.encodeDekCache.size;
   }
 
-  /** Zero and clear all cached plaintext DEKs (called on worker/API shutdown). */
   destroy(): void {
     this.destroyed = true;
     for (const entry of this.dekCache.values()) entry.plain.fill(0);
@@ -444,19 +386,12 @@ export class KmsPayloadCodec implements PayloadCodec {
     this.encodeDekInflight.clear();
   }
 
-  async encode(
-    payloads: Payload[],
-    context?: SerializationContext,
-  ): Promise<Payload[]> {
+  async encode(payloads: Payload[], context?: SerializationContext): Promise<Payload[]> {
     this.assertAlive();
     if (payloads.length === 0) return [];
     const encCtx = kmsContextFrom(context);
     const ctxJson = canonicalContextJson(encCtx);
-    const { plain, edk, ctxBytes } = await this.resolveEncodeDek(
-      encCtx,
-      ctxJson,
-      payloads.length,
-    );
+    const { plain, edk, ctxBytes } = await this.resolveEncodeDek(encCtx, ctxJson, payloads.length);
     try {
       this.assertAlive();
       return payloads.map((p) => ({
@@ -466,7 +401,6 @@ export class KmsPayloadCodec implements PayloadCodec {
           "conclave-edk": edk,
           "conclave-ctx": ctxBytes,
         },
-        // aesEncrypt ALWAYS generates a fresh cryptographically random 96-bit IV (randomBytes(12)) per payload.
         data: aesEncrypt(plain, serializePayload(p), ctxBytes),
       }));
     } finally {
@@ -474,65 +408,36 @@ export class KmsPayloadCodec implements PayloadCodec {
     }
   }
 
-  async decode(
-    payloads: Payload[],
-    context?: SerializationContext,
-  ): Promise<Payload[]> {
+  async decode(payloads: Payload[], context?: SerializationContext): Promise<Payload[]> {
     this.assertAlive();
     const expectedWf =
-      context &&
-      "workflowId" in context &&
-      typeof context.workflowId === "string" &&
-      context.workflowId
+      context && "workflowId" in context && typeof context.workflowId === "string" && context.workflowId
         ? context.workflowId
         : undefined;
     return Promise.all(
       payloads.map(async (p) => {
         this.assertAlive();
-        const enc = p.metadata?.encoding
-          ? Buffer.from(p.metadata.encoding).toString("utf8")
-          : "";
+        const enc = p.metadata?.encoding ? Buffer.from(p.metadata.encoding).toString("utf8") : "";
         if (enc !== ENC_STR) {
-          throw new Error(
-            `refusing unencrypted Temporal payload (encoding=${enc || "none"})`,
-          );
+          throw new Error(`refusing unencrypted Temporal payload (encoding=${enc || "none"})`);
         }
         const edkRaw = p.metadata?.["conclave-edk"];
-        if (!edkRaw)
-          throw new Error("missing KMS data key on encrypted Temporal payload");
+        if (!edkRaw) throw new Error("missing KMS data key on encrypted Temporal payload");
         const edkBuf = Buffer.from(edkRaw);
-        const ctxRaw = p.metadata?.["conclave-ctx"]
-          ? Buffer.from(p.metadata["conclave-ctx"])
-          : undefined;
-        // N3: Pre-upgrade KMS payloads had no `conclave-ctx` and were encrypted without EncryptionContext.
+        const ctxRaw = p.metadata?.["conclave-ctx"] ? Buffer.from(p.metadata["conclave-ctx"]) : undefined;
         let encCtx: Record<string, string> | undefined;
         if (ctxRaw) {
           try {
-            encCtx = JSON.parse(ctxRaw.toString("utf8")) as Record<
-              string,
-              string
-            >;
+            encCtx = JSON.parse(ctxRaw.toString("utf8")) as Record<string, string>;
           } catch {
-            throw new Error(
-              "corrupt KMS encryption context on Temporal payload",
-            );
+            throw new Error("corrupt KMS encryption context on Temporal payload");
           }
-          // M4 + C1: Verify workflow binding when both payload and serialization context carry a workflowId.
-          // Temporal Schedules encode action.args with the template workflowId (`conclave-playbook:... -workflow`)
-          // and append `-<RFC3339>` when spawning each scheduled execution; permit that exact prefix match
-          // while still binding KMS Decrypt and AES-GCM AAD to the original encCtx.
-          if (
-            expectedWf &&
-            encCtx.workflow_id &&
-            encCtx.workflow_id !== expectedWf
-          ) {
+          if (expectedWf && encCtx.workflow_id && encCtx.workflow_id !== expectedWf) {
             const isScheduleFired =
               /^conclave-playbook[:\-].*-workflow$/.test(encCtx.workflow_id) &&
               expectedWf.startsWith(`${encCtx.workflow_id}-`);
             if (!isScheduleFired) {
-              throw new Error(
-                "Temporal payload workflow encryption context mismatch",
-              );
+              throw new Error("Temporal payload workflow encryption context mismatch");
             }
           }
         }
@@ -542,22 +447,17 @@ export class KmsPayloadCodec implements PayloadCodec {
           this.assertAlive();
           const dec = await this.kms.send(
             new DecryptCommand(
-              encCtx
-                ? { CiphertextBlob: edkBuf, EncryptionContext: encCtx }
-                : { CiphertextBlob: edkBuf },
+              encCtx ? { CiphertextBlob: edkBuf, EncryptionContext: encCtx } : { CiphertextBlob: edkBuf },
             ),
           );
           this.assertAlive();
-          if (!dec.Plaintext)
-            throw new Error("KMS Decrypt returned empty plaintext");
+          if (!dec.Plaintext) throw new Error("KMS Decrypt returned empty plaintext");
           plain = Buffer.from(dec.Plaintext);
           this.setCachedDek(cacheKey, plain);
         }
         try {
           this.assertAlive();
-          return deserializePayload(
-            aesDecrypt(plain, Buffer.from(p.data ?? []), ctxRaw),
-          );
+          return deserializePayload(aesDecrypt(plain, Buffer.from(p.data ?? []), ctxRaw));
         } finally {
           plain.fill(0);
         }
@@ -583,17 +483,13 @@ export function createPayloadCodec(): PayloadCodec {
       "CONCLAVE_TEMPORAL_KMS_KEY_ID is required in k8s mode so Temporal history is encrypted with KMS",
     );
   }
-  cachedCodec = kmsKey
-    ? new KmsPayloadCodec(kmsKey)
-    : new LocalAesPayloadCodec();
+  cachedCodec = kmsKey ? new KmsPayloadCodec(kmsKey) : new LocalAesPayloadCodec();
   return cachedCodec;
 }
 
 export function createDataConverter(): DataConverter {
   return {
     payloadCodecs: [createPayloadCodec()],
-    failureConverterPath: fileURLToPath(
-      new URL("./failure-converter.ts", import.meta.url),
-    ),
+    failureConverterPath: fileURLToPath(new URL("./failure-converter.ts", import.meta.url)),
   };
 }

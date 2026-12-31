@@ -3,16 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import {
-  fauxAssistantMessage,
-  fauxText,
-  fauxToolCall,
-} from "@earendil-works/pi-ai/providers/faux";
-import {
-  createRegistry,
-  Harness,
-  type UsageState,
-} from "@earendil-works/pi-durable";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, Harness, type UsageState } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -86,9 +78,7 @@ afterAll(() => {
   for (const s of [core, store1, actions, sandbox]) s?.stop();
 });
 
-function deps(
-  models = createConclaveModels("faux"),
-): RunDeps & { state: MemoryState } {
+function deps(models = createConclaveModels("faux")): RunDeps & { state: MemoryState } {
   const state = new MemoryState();
   return {
     core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
@@ -113,10 +103,7 @@ describe("division token budget enforcement", () => {
     let secondTurnCalled = false;
     d.models.faux!.setResponses([
       fauxAssistantMessage(
-        [
-          fauxText("X".repeat(2000)),
-          fauxToolCall("store1__search", { query: "Northwind" }),
-        ],
+        [fauxText("X".repeat(2000)), fauxToolCall("store1__search", { query: "Northwind" })],
         { stopReason: "toolUse" },
       ),
       () => {
@@ -146,8 +133,6 @@ describe("division token budget enforcement", () => {
     const d = deps();
     let subagentSecondTurn = false;
     let rootSecondTurn = false;
-    // Root turn 1 uses a small prompt (~400-600 tokens) and delegates to a subagent.
-    // The subagent's turn 1 produces a large output (~2,000 tokens) pushing total past the 1,500 budget.
     d.models.faux!.setResponses([
       fauxAssistantMessage(
         [
@@ -159,10 +144,7 @@ describe("division token budget enforcement", () => {
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage(
-        [
-          fauxText("S".repeat(8000)),
-          fauxToolCall("store1__search", { query: "Northwind" }),
-        ],
+        [fauxText("S".repeat(8000)), fauxToolCall("store1__search", { query: "Northwind" })],
         { stopReason: "toolUse" },
       ),
       () => {
@@ -195,19 +177,10 @@ describe("division token budget enforcement", () => {
 
   it("does not count cacheRead toward the budget (even when totalTokens exceeds it)", async () => {
     const d = deps();
-    // Large initial prompt (~2,000 tokens) is written to cache on turn 1 (~2,000 cacheWrite),
-    // then read from cache on turns 2 and 3 (~2,000 cacheRead each -> totalTokens > 6,000),
-    // while counted tokens (input + output + cacheWrite) stay below 3,700.
     const bigPrompt = "C".repeat(8000);
     d.models.faux!.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("store1__search", { query: "q1" })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage(
-        [fauxToolCall("store1__search", { query: "q2" })],
-        { stopReason: "toolUse" },
-      ),
+      fauxAssistantMessage([fauxToolCall("store1__search", { query: "q1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("store1__search", { query: "q2" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxText("Done within non-cacheRead budget.")]),
     ]);
     const task = core.root("researcher");
@@ -227,12 +200,9 @@ describe("division token budget enforcement", () => {
       artifacts: [],
     });
 
-    // Read durable usage from storage to verify totalTokens > budget while counted tokens < budget.
-    const storage = await openNodeJsonlStorage(
-      join(d.harnessDir, task.task_id),
-      BACKGROUND_CONTEXT,
-      { readOnly: true },
-    );
+    const storage = await openNodeJsonlStorage(join(d.harnessDir, task.task_id), BACKGROUND_CONTEXT, {
+      readOnly: true,
+    });
     const reader = await Harness.open(
       storage,
       { models: d.models.models, registry: createRegistry(), readOnly: true },
@@ -248,9 +218,7 @@ describe("division token budget enforcement", () => {
     expect(first).toBeDefined();
     expect(first!.cacheRead).toBeGreaterThan(2_000);
     expect(first!.totalTokens).toBeGreaterThan(task.token_budget);
-    expect(
-      first!.input + first!.output + first!.cacheWrite,
-    ).toBeLessThan(task.token_budget);
+    expect(first!.input + first!.output + first!.cacheWrite).toBeLessThan(task.token_budget);
   });
 
   it("treats null and absent token_budget as unlimited", async () => {
@@ -258,10 +226,7 @@ describe("division token budget enforcement", () => {
       const d = deps();
       d.models.faux!.setResponses([
         fauxAssistantMessage(
-          [
-            fauxText("U".repeat(4000)),
-            fauxToolCall("store1__search", { query: "unlimited" }),
-          ],
+          [fauxText("U".repeat(4000)), fauxToolCall("store1__search", { query: "unlimited" })],
           { stopReason: "toolUse" },
         ),
         fauxAssistantMessage([fauxText("Completed without limit.")]),
@@ -288,9 +253,7 @@ describe("division token budget enforcement", () => {
   it("delivers a completed final answer even if that last response crossed the budget", async () => {
     const d = deps();
     d.models.faux!.setResponses([
-      fauxAssistantMessage([
-        fauxText(`Final completed answer ${"F".repeat(4000)}`),
-      ]),
+      fauxAssistantMessage([fauxText(`Final completed answer ${"F".repeat(4000)}`)]),
     ]);
     const task = core.root("researcher");
     task.token_budget = 100;
@@ -324,7 +287,6 @@ describe("division token budget enforcement", () => {
       ),
     ]);
     const task = core.root("lead");
-    // Generous budget during activation 1 so it parks cleanly on approval.
     task.token_budget = 50_000;
     const input = {
       rootTaskId: task.task_id,
@@ -337,7 +299,6 @@ describe("division token budget enforcement", () => {
     const park = await d1.state.lookup("apr_tb_1");
     expect(park).toBeDefined();
 
-    // Division admin lowers the budget below what activation 1 already spent (~800+ tokens).
     task.token_budget = 500;
     emailApproved = true;
 
@@ -356,9 +317,7 @@ describe("division token budget enforcement", () => {
         return fauxAssistantMessage([fauxText("Should never be called")]);
       },
     ]);
-    const emailCallsBefore = actions.calls.filter(
-      (c) => c.task === task.task_id,
-    ).length;
+    const emailCallsBefore = actions.calls.filter((c) => c.task === task.task_id).length;
 
     const second = await runHarness(
       {
@@ -378,18 +337,15 @@ describe("division token budget enforcement", () => {
       reason: "it reached this division's limit of 500 tokens per task",
     });
     expect(resumedModelCalled).toBe(false);
-    expect(
-      actions.calls.filter((c) => c.task === task.task_id).length,
-    ).toBe(emailCallsBefore);
+    expect(actions.calls.filter((c) => c.task === task.task_id).length).toBe(emailCallsBefore);
   });
 
   it("does not crash or reject unhandled when harness.usage() fails", async () => {
     const d = deps();
     d.models.faux!.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall("store1__search", { query: "resilience" })],
-        { stopReason: "toolUse" },
-      ),
+      fauxAssistantMessage([fauxToolCall("store1__search", { query: "resilience" })], {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage([fauxText("Still finished cleanly.")]),
     ]);
     const task = core.root("researcher");
@@ -398,9 +354,7 @@ describe("division token budget enforcement", () => {
     const origOpen = Harness.open.bind(Harness);
     const spy = vi.spyOn(Harness, "open").mockImplementation(async (...args) => {
       const h = await origOpen(...args);
-      vi.spyOn(h, "usage").mockRejectedValue(
-        new Error("transient usage read error"),
-      );
+      vi.spyOn(h, "usage").mockRejectedValue(new Error("transient usage read error"));
       return h;
     });
     try {

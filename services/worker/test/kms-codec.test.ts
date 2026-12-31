@@ -67,21 +67,17 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
       encodedPayloads.push(enc!);
     }
 
-    // 20 encode calls for the same workflowId used exactly ONE KMS GenerateDataKey call!
     expect(mock.stats().generateCalls).toBe(1);
     expect(codec.encodeCacheSize).toBe(1);
     expect(codec.cacheSize).toBe(1);
 
-    // Every single encrypted payload MUST have a unique 12-byte (96-bit) AES-GCM IV!
     const ivs = new Set(encodedPayloads.map((p) => Buffer.from(p.data!).subarray(0, 12).toString("hex")));
     expect(ivs.size).toBe(plaintexts.length);
 
-    // Decoding all 20 locally makes ZERO KMS Decrypt calls because encode() seeded dekCache!
     const decoded = await codec.decode(encodedPayloads, wfCtx);
     expect(mock.stats().decryptCalls).toBe(0);
     expect(decoded.map((p) => Buffer.from(p.data!).toString("utf8"))).toEqual(plaintexts);
 
-    // A separate workflowId gets its own distinct DEK bound to its EncryptionContext.
     const wfCtx2 = { type: "workflow" as const, namespace: "default", workflowId: "conclave-task-t_2" };
     const [enc2] = await codec.encode(
       [{ metadata: { encoding: Buffer.from("json/plain") }, data: Buffer.from('{"msg":"wf2"}') }],
@@ -91,16 +87,13 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     expect(codec.encodeCacheSize).toBe(2);
     await expect(codec.decode([enc2!], wfCtx)).rejects.toThrow(/workflow encryption context mismatch/);
 
-    // A fresh codec instance (simulating another worker pod) decrypts via KMS Decrypt and caches it.
     const remoteCodec = new KmsPayloadCodec("arn:aws:kms:us-east-1:123:key/test", "us-east-1", mock.client);
     const remoteDecoded = await remoteCodec.decode(encodedPayloads, wfCtx);
     expect(remoteDecoded.map((p) => Buffer.from(p.data!).toString("utf8"))).toEqual(plaintexts);
-    // Wait: Promise.all in decode may issue concurrent Decrypts on cold cache, then subsequent decodes hit cache.
     const decryptsAfterCold = mock.stats().decryptCalls;
     await remoteCodec.decode(encodedPayloads, wfCtx);
     expect(mock.stats().decryptCalls).toBe(decryptsAfterCold);
 
-    // TTL expiration rotates the encode DEK.
     nowMs += 10 * 60_000 + 1;
     await codec.encode(
       [{ metadata: { encoding: Buffer.from("json/plain") }, data: Buffer.from('{"msg":"after-ttl"}') }],
@@ -108,7 +101,6 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     );
     expect(mock.stats().generateCalls).toBe(3);
 
-    // destroy() clears both caches cleanly.
     codec.destroy();
     expect(codec.cacheSize).toBe(0);
     expect(codec.encodeCacheSize).toBe(0);
@@ -126,7 +118,7 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     await codec.encode(mk("a"), wfCtx);
     await codec.encode(mk("b"), wfCtx);
     expect(mock.stats().generateCalls).toBe(1);
-    await codec.encode(mk("c"), wfCtx); // exceeds maxUses=2 -> fresh DEK
+    await codec.encode(mk("c"), wfCtx);
     expect(mock.stats().generateCalls).toBe(2);
 
     const noCache = new KmsPayloadCodec("arn:aws:kms:us-east-1:123:key/test", "us-east-1", mock.client, {
@@ -142,18 +134,18 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     const wfCtx = { type: "workflow" as const, namespace: "default", workflowId: "conclave-task-t_destroy" };
     const mk = (s: string) => [{ metadata: { encoding: Buffer.from("json/plain") }, data: Buffer.from(s) }];
 
-    // 1. Direct use-after-destroy rejects for both encode and decode.
     const mock = makeMockKms();
     const codec = new KmsPayloadCodec("arn:aws:kms:us-east-1:123:key/test", "us-east-1", mock.client);
     const [enc] = await codec.encode(mk("secret-payload"), wfCtx);
     codec.destroy();
-    await expect(codec.encode(mk("after-destroy"), wfCtx)).rejects.toThrow("KmsPayloadCodec has been destroyed");
+    await expect(codec.encode(mk("after-destroy"), wfCtx)).rejects.toThrow(
+      "KmsPayloadCodec has been destroyed",
+    );
     await expect(codec.encode([], wfCtx)).rejects.toThrow("KmsPayloadCodec has been destroyed");
     await expect(codec.decode([enc!], wfCtx)).rejects.toThrow("KmsPayloadCodec has been destroyed");
     expect(codec.cacheSize).toBe(0);
     expect(codec.encodeCacheSize).toBe(0);
 
-    // 2. destroy() while GenerateDataKey is in-flight rejects encode() and never repopulates caches.
     let releaseGenerate!: () => void;
     let markGenerateStarted!: () => void;
     const generateStarted = new Promise<void>((r) => {
@@ -180,7 +172,6 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     expect(genCodec.cacheSize).toBe(0);
     expect(genCodec.encodeCacheSize).toBe(0);
 
-    // 3. destroy() while Decrypt is in-flight rejects decode() and never repopulates dekCache.
     let releaseDecrypt!: () => void;
     let markDecryptStarted!: () => void;
     const decryptStarted = new Promise<void>((r) => {
@@ -205,7 +196,6 @@ describe("KmsPayloadCodec DEK caching and AES-GCM IV uniqueness", () => {
     await expect(pendingDecode).rejects.toThrow("KmsPayloadCodec has been destroyed");
     expect(decCodec.cacheSize).toBe(0);
 
-    // 4. Encoded ciphertext produced before destroy() remains decryptable by another codec (never encrypted with zero key).
     const verifier = new KmsPayloadCodec("arn:aws:kms:us-east-1:123:key/test", "us-east-1", mock.client);
     const [verified] = await verifier.decode([enc!], wfCtx);
     expect(Buffer.from(verified!.data!).toString("utf8")).toBe("secret-payload");

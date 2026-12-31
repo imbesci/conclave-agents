@@ -77,9 +77,7 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     if (outcome.kind === "done") {
       expect(outcome.text).toContain("DEF Limited");
     }
-    // Workflow runs stay quiet (no token streaming to chat feed)
     expect(core.streamed).toEqual([]);
-    // Persistent workflow state, digest item, and downstream bus event all landed in core!
     expect(core.workflowState.get("cursor")).toEqual({ last_id: "art_99" });
     expect(core.digestItems).toHaveLength(1);
     expect(core.digestItems[0]?.title).toBe("DEF Limited announces new CEO");
@@ -93,7 +91,6 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     const dir = mkdtempSync(join(tmpdir(), "conclave-oauth-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
-    // Real HTTP MCP server checking Authorization: Bearer <user_token>
     const seenAuthHeaders: string[] = [];
     const srv = createServer(async (req, res) => {
       const auth = String(req.headers.authorization ?? "");
@@ -112,7 +109,10 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
         { description: "List upcoming calendar meetings", inputSchema: { days: z.number().optional() } },
         async () => ({ content: [{ type: "text" as const, text: "Meeting with ABC Limited 9 weeks ago" }] }),
       );
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
       await mcp.connect(transport);
       await transport.handleRequest(req, res, parsedBody);
     });
@@ -136,22 +136,23 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     core.userConnectorSecrets.set("outlook_cal:ana", "alice_personal_oauth_tok");
 
     const bridge = new McpBridge({});
-    // First, another user (Bob, invalid token) fails to list -> must NOT poison Alice's cache!
     await expect(
-      bridge.list(
-        "outlook_cal",
-        async () => "broker-jwt",
-        { url: mcpUrl, authType: "user_oauth", bearerToken: "bob_bad_token", catalogVersion: 1 },
-      ),
+      bridge.list("outlook_cal", async () => "broker-jwt", {
+        url: mcpUrl,
+        authType: "user_oauth",
+        bearerToken: "bob_bad_token",
+        catalogVersion: 1,
+      }),
     ).rejects.toThrow();
 
-    // Alice's task succeeds immediately with her own OAuth bearer token (never broker JWT!)
     const task = core.root("lead", "personal_ana");
     task.requested_by = "ana";
     task.scope = [...task.scope, "outlook_cal.*"];
     const models = createConclaveModels("faux");
     models.faux!.setResponses([
-      fauxAssistantMessage([fauxToolCall("outlook_cal__list_events", { days: 90 })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("outlook_cal__list_events", { days: 90 })], {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage([fauxText("Last met ABC Limited 9 weeks ago.")]),
     ]);
 
@@ -172,24 +173,24 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     expect(outcome.kind).toBe("done");
     expect(seenAuthHeaders).toContain("Bearer alice_personal_oauth_tok");
     expect(seenAuthHeaders.some((h) => h.includes("broker-jwt"))).toBe(false);
-    // External read was recorded to taint the task (F4)
     expect(core.externalReads.some((r) => r.server === "outlook_cal")).toBe(true);
 
-    // L13: invalidating a server clears per-user `:user:*` cache entries too
     const callsBeforeInvalidate = seenAuthHeaders.length;
-    await bridge.list(
-      "outlook_cal",
-      async () => "broker-jwt",
-      { url: mcpUrl, authType: "user_oauth", bearerToken: "alice_personal_oauth_tok", catalogVersion: 1 },
-    );
-    expect(seenAuthHeaders.length).toBe(callsBeforeInvalidate); // served from cache
+    await bridge.list("outlook_cal", async () => "broker-jwt", {
+      url: mcpUrl,
+      authType: "user_oauth",
+      bearerToken: "alice_personal_oauth_tok",
+      catalogVersion: 1,
+    });
+    expect(seenAuthHeaders.length).toBe(callsBeforeInvalidate);
     bridge.invalidate("outlook_cal");
-    await bridge.list(
-      "outlook_cal",
-      async () => "broker-jwt",
-      { url: mcpUrl, authType: "user_oauth", bearerToken: "alice_personal_oauth_tok", catalogVersion: 1 },
-    );
-    expect(seenAuthHeaders.length).toBeGreaterThan(callsBeforeInvalidate); // re-fetched after invalidate
+    await bridge.list("outlook_cal", async () => "broker-jwt", {
+      url: mcpUrl,
+      authType: "user_oauth",
+      bearerToken: "alice_personal_oauth_tok",
+      catalogVersion: 1,
+    });
+    expect(seenAuthHeaders.length).toBeGreaterThan(callsBeforeInvalidate);
   });
 
   it("forwards the exact approval_id from checkToolApproval into core.mint (M1)", async () => {
@@ -208,7 +209,10 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
         { description: "Send email", inputSchema: { to: z.string() } },
         async () => ({ content: [{ type: "text" as const, text: "Sent." }] }),
       );
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
       await mcp.connect(transport);
       await transport.handleRequest(req, res, parsedBody);
     });
@@ -221,7 +225,9 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     task.scope = [...task.scope, "actions.*"];
     const models = createConclaveModels("faux");
     models.faux!.setResponses([
-      fauxAssistantMessage([fauxToolCall("actions__email_send", { to: "alice@example.com" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("actions__email_send", { to: "alice@example.com" })], {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage([fauxText("Email sent.")]),
     ]);
 
@@ -240,6 +246,8 @@ describe("autonomous workflow runtime and user_oauth connectors", () => {
     );
 
     expect(outcome.kind).toBe("done");
-    expect(core.mints.some((m) => m.tool === "actions.email_send" && m.approval_id === "apr_exact_m1")).toBe(true);
+    expect(core.mints.some((m) => m.tool === "actions.email_send" && m.approval_id === "apr_exact_m1")).toBe(
+      true,
+    );
   });
 });

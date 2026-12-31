@@ -1,4 +1,3 @@
-/** What the agents API does with questions: who may start a run that asks, and messages written to one that waits. */
 import type { AddressInfo } from "node:net";
 
 import type { Client } from "@temporalio/client";
@@ -16,7 +15,9 @@ const state = new MemoryState();
 const temporal = {
   workflow: {
     start: async () => undefined,
-    getHandle: () => ({ signal: async (s: { name: string }, arg: unknown) => void signals.push({ name: s.name, arg }) }),
+    getHandle: () => ({
+      signal: async (s: { name: string }, arg: unknown) => void signals.push({ name: s.name, arg }),
+    }),
   },
 } as unknown as Client;
 
@@ -45,19 +46,28 @@ beforeEach(() => {
 });
 
 const post = async (path: string, body: object = {}) => {
-  const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
   return { status: r.status, data: (await r.json()) as any };
 };
 async function waiting() {
   const task = core.root("lead");
   task.can_ask = true;
-  const asked = await new CoreClient({ sessionUrl: core.url }).askQuestion(task.task_id, "7:abc", "wf_7", { question: "Which?", why: "So." });
+  const asked = await new CoreClient({ sessionUrl: core.url }).askQuestion(task.task_id, "7:abc", "wf_7", {
+    question: "Which?",
+    why: "So.",
+  });
   return { task, asked };
 }
 
 it("only lets a run ask when its caller says that somebody is there", async () => {
   const start = async (more: object) =>
-    core.tasks.get((await post("/v1/runs", { space_id: "room", requested_by: "ana", prompt: "Hi", ...more })).data.task_id)!.can_ask;
+    core.tasks.get(
+      (await post("/v1/runs", { space_id: "room", requested_by: "ana", prompt: "Hi", ...more })).data.task_id,
+    )!.can_ask;
   expect(await start({})).toBe(false);
   expect(await start({ can_ask: "yes" })).toBe(false);
   expect(await start({ can_ask: true })).toBe(true);
@@ -67,8 +77,13 @@ it("takes a message to a waiting run as its answer, and wakes it", async () => {
   const { task, asked } = await waiting();
   const r = await post(`/v1/runs/${task.task_id}/steer`, { author: "ben", text: "EUR", mode: "follow_up" });
   expect(r).toMatchObject({ status: 202, data: { answered_question: true, steer: { applied: true } } });
-  expect(core.questions[0]).toMatchObject({ status: "answered", settled: { answer: "EUR", answered_by: "ben" } });
-  expect(signals).toEqual([{ name: "questionAnswered", arg: { questionId: asked.question_id, piTaskId: "7" } }]);
+  expect(core.questions[0]).toMatchObject({
+    status: "answered",
+    settled: { answer: "EUR", answered_by: "ben" },
+  });
+  expect(signals).toEqual([
+    { name: "questionAnswered", arg: { questionId: asked.question_id, piTaskId: "7" } },
+  ]);
   expect(await state.pendingSteers(task.task_id)).toEqual([]);
 });
 
@@ -98,7 +113,10 @@ it("blocks restricted steer text before persisting, streaming, or signaling Temp
   const task = core.root("lead");
   core.steerScreenReject = (_tid, _author, txt) => txt.includes("PROJECT_TITAN");
   try {
-    const r = await post(`/v1/runs/${task.task_id}/steer`, { author: "ben", text: "Check PROJECT_TITAN terms" });
+    const r = await post(`/v1/runs/${task.task_id}/steer`, {
+      author: "ben",
+      text: "Check PROJECT_TITAN terms",
+    });
     expect(r.status).toBe(403);
     expect(signals).toEqual([]);
     expect(await state.pendingSteers(task.task_id)).toEqual([]);
@@ -124,7 +142,10 @@ it("rejects steers to non-steerable background runs with 409 while allowing work
 
   const wfTask = core.root("lead");
   wfTask.purpose = "workflow";
-  const r3 = await post(`/v1/runs/${wfTask.task_id}/steer`, { author: "ben", text: "Include sensitivity table" });
+  const r3 = await post(`/v1/runs/${wfTask.task_id}/steer`, {
+    author: "ben",
+    text: "Include sensitivity table",
+  });
   expect(r3.status).toBe(202);
   expect(signals.map((s) => s.name)).toEqual(["steerTask"]);
 });

@@ -1,5 +1,3 @@
-/** Approvals decided in Slack or Teams, and answered questions: core queues a wake, and the run that was waiting hears
- * about it once. */
 import type { Client } from "@temporalio/client";
 import { describe, expect, it } from "vitest";
 import { type CoreClient, MemoryState } from "@conclave/harness";
@@ -50,10 +48,10 @@ describe("wakes", () => {
     w.setAway(false);
     expect(await wakeOnce(w.core, w.temporal, parks)).toBe(1);
     expect(w.signals).toEqual([["wf_1", { approvalId: "apr_1", piTaskId: "pi_1", status: "approved" }]]);
-    // Also where a run that is at work finds it, once however often it was tried.
-    expect(await parks.wakes("wf_1")).toEqual([{ kind: "approval", key: "apr_1", piTaskId: "pi_1", status: "approved" }]);
+    expect(await parks.wakes("wf_1")).toEqual([
+      { kind: "approval", key: "apr_1", piTaskId: "pi_1", status: "approved" },
+    ]);
     expect(await parks.wakes("wf_3")).toEqual([]);
-    // Nobody is waiting on apr_2 yet and apr_3 isn't decided: both stay queued.
     expect(w.done).toEqual(["apr_1"]);
     await parks.record("apr_2", "wf_2", "pi_2");
     expect(await wakeOnce(w.core, w.temporal, parks)).toBe(1);
@@ -69,7 +67,9 @@ describe("wakes", () => {
     w.setAway(false);
     expect(await wakeAnswered(w.core, w.temporal, parks)).toBe(1);
     expect(w.signals).toEqual([["wf_9", { questionId: "qst_1", piTaskId: "17" }]]);
-    expect(await parks.wakes("wf_9")).toEqual([{ kind: "question", key: "qst_1", piTaskId: "17", status: "settled" }]);
+    expect(await parks.wakes("wf_9")).toEqual([
+      { kind: "question", key: "qst_1", piTaskId: "17", status: "settled" },
+    ]);
     expect(w.done).toEqual(["qst_1"]);
   });
 });

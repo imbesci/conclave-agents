@@ -1,4 +1,3 @@
-/** Starting and steering task workflows & Temporal playbook schedules, for the agents API (and tests). */
 import {
   Client,
   Connection,
@@ -51,20 +50,12 @@ export const sessionTitleWorkflowIdFor = (rootTaskId: string) => `conclave-title
 export const memoryExtractWorkflowIdFor = (rootTaskId: string, suffix = "turn") =>
   `conclave-mem-extract-${rootTaskId}-${suffix}`;
 export const featureWorkflowIdFor = (requestId: string) => `conclave-feature-req-${requestId}`;
-export const calculatorPromotionWorkflowIdFor = (requestId: string) =>
-  `conclave-calc-promo-${requestId}`;
-export const memoryChangeWorkflowIdFor = (requestId: string) =>
-  `conclave-mem-change-${requestId}`;
+export const calculatorPromotionWorkflowIdFor = (requestId: string) => `conclave-calc-promo-${requestId}`;
+export const memoryChangeWorkflowIdFor = (requestId: string) => `conclave-mem-change-${requestId}`;
 export const jobWorkflowIdFor = (kind: string, id: string) => `conclave-job-${kind}-${id}`;
 
-/** Unambiguous schedule ID using `:` delimiter so division_id/slug hyphens or `"global"` can never collide (M3). */
-export const scheduleIdFor = (
-  divisionId: string | null | undefined,
-  slug: string,
-) =>
-  divisionId
-    ? `conclave-playbook:div:${divisionId}:${slug}`
-    : `conclave-playbook:global:${slug}`;
+export const scheduleIdFor = (divisionId: string | null | undefined, slug: string) =>
+  divisionId ? `conclave-playbook:div:${divisionId}:${slug}` : `conclave-playbook:global:${slug}`;
 
 export type ScheduleStatus = {
   schedule_id: string;
@@ -118,10 +109,7 @@ export async function startTask(
   return workflowId;
 }
 
-export async function startSessionTitle(
-  client: Client,
-  input: SessionTitleWorkflowInput,
-): Promise<string> {
+export async function startSessionTitle(client: Client, input: SessionTitleWorkflowInput): Promise<string> {
   const workflowId = sessionTitleWorkflowIdFor(input.rootTaskId);
   await client.workflow.start(sessionTitle, {
     taskQueue: TASK_QUEUE,
@@ -149,71 +137,53 @@ export async function startMemoryExtract(
   return workflowId;
 }
 
-export async function decide(
-  client: Client,
-  workflowId: string,
-  decision: Decision,
-): Promise<void> {
+export async function decide(client: Client, workflowId: string, decision: Decision): Promise<void> {
   await client.workflow.getHandle(workflowId).signal(approvalDecided, decision);
 }
 
-export async function answered(
-  client: Client,
-  workflowId: string,
-  answer: Answered,
-): Promise<void> {
+export async function answered(client: Client, workflowId: string, answer: Answered): Promise<void> {
   await client.workflow.getHandle(workflowId).signal(questionAnswered, answer);
 }
 
-export async function steer(
-  client: Client,
-  rootTaskId: string,
-  s: Steer,
-): Promise<void> {
-  await client.workflow
-    .getHandle(workflowIdFor(rootTaskId))
-    .signal(steerTask, s);
+export async function steer(client: Client, rootTaskId: string, s: Steer): Promise<void> {
+  await client.workflow.getHandle(workflowIdFor(rootTaskId)).signal(steerTask, s);
 }
 
-export async function cancel(
-  client: Client,
-  rootTaskId: string,
-): Promise<void> {
+export async function cancel(client: Client, rootTaskId: string): Promise<void> {
   await client.workflow.getHandle(workflowIdFor(rootTaskId)).signal(cancelTask);
 }
 
-/** The runs that have an open workflow, by root task id. */
 export async function openRuns(client: Client): Promise<string[]> {
   const prefix = workflowIdFor("");
   const ids: string[] = [];
-  for await (const wf of client.workflow.list({ query: `WorkflowType = "agentTask" AND ExecutionStatus = "Running"` })) {
+  for await (const wf of client.workflow.list({
+    query: `WorkflowType = "agentTask" AND ExecutionStatus = "Running"`,
+  })) {
     if (wf.workflowId.startsWith(prefix)) ids.push(wf.workflowId.slice(prefix.length));
   }
   return ids;
 }
 
-/** Whether a run's workflow still goes on. Throws WorkflowNotFoundError when Temporal doesn't know it (any more). */
 export async function runIsOpen(client: Client, rootTaskId: string): Promise<boolean> {
   return (await client.workflow.getHandle(workflowIdFor(rootTaskId)).describe()).status.name === "RUNNING";
 }
 
-/** Ends the workflow of a run that was stopped and hasn't ended by itself: its worker is gone, or stuck. */
 export async function terminate(client: Client, rootTaskId: string): Promise<void> {
   await client.workflow
     .getHandle(workflowIdFor(rootTaskId))
     .terminate("the run was stopped and did not end by itself");
 }
 
-export async function state(
-  client: Client,
-  rootTaskId: string,
-): Promise<TaskState> {
+export async function state(client: Client, rootTaskId: string): Promise<TaskState> {
   return client.workflow.getHandle(workflowIdFor(rootTaskId)).query(taskState);
 }
 
-/** How each kind of work that core has open is looked after. Approvals also listen for a decision. */
 const APPROVALS = {
-  feature: { workflow: featureChangeApproval, workflowId: featureWorkflowIdFor, decided: featureDecisionSignal },
+  feature: {
+    workflow: featureChangeApproval,
+    workflowId: featureWorkflowIdFor,
+    decided: featureDecisionSignal,
+  },
   calculator: {
     workflow: calculatorPromotionApproval,
     workflowId: calculatorPromotionWorkflowIdFor,
@@ -227,35 +197,43 @@ const APPROVALS = {
 };
 const isApproval = (kind: string): kind is keyof typeof APPROVALS => Object.hasOwn(APPROVALS, kind);
 
-/**
- * See to it that this work has a running workflow. Its id follows from the work, so asking twice starts one. A workflow
- * that ended while core still has the work open is started again, and picks up from what core has.
- */
-export async function ensureSupervised(client: Client, work: SupervisedWork, opts: { moved: boolean }): Promise<void> {
+export async function ensureSupervised(
+  client: Client,
+  work: SupervisedWork,
+  opts: { moved: boolean },
+): Promise<void> {
   const common = { taskQueue: TASK_QUEUE, workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE };
   try {
     if (!isApproval(work.kind)) {
       const { kind, id } = work;
-      await client.workflow.start(superviseJob, { ...common, workflowId: jobWorkflowIdFor(kind, id), args: [{ kind, id }] });
+      await client.workflow.start(superviseJob, {
+        ...common,
+        workflowId: jobWorkflowIdFor(kind, id),
+        args: [{ kind, id }],
+      });
       return;
     }
     const { workflow, workflowId, decided } = APPROVALS[work.kind];
-    const start = { ...common, workflowId: workflowId(work.id), args: [{ requestId: work.id }] as [{ requestId: string }] };
-    if (opts.moved) await client.workflow.signalWithStart(workflow, { ...start, signal: decided, signalArgs: [{}] });
+    const start = {
+      ...common,
+      workflowId: workflowId(work.id),
+      args: [{ requestId: work.id }] as [{ requestId: string }],
+    };
+    if (opts.moved)
+      await client.workflow.signalWithStart(workflow, { ...start, signal: decided, signalArgs: [{}] });
     else await client.workflow.start(workflow, start);
   } catch (err) {
     if (!(err instanceof WorkflowExecutionAlreadyStartedError)) throw err;
   }
 }
 
-/** Core has closed this work: let its approval workflow see that now rather than at its next reminder. */
 export async function workClosed(client: Client, work: Pick<SupervisedWork, "kind" | "id">): Promise<void> {
   if (!isApproval(work.kind)) return;
   const { workflowId, decided } = APPROVALS[work.kind];
   try {
     await client.workflow.getHandle(workflowId(work.id)).signal(decided, {});
   } catch (err) {
-    if (!(err instanceof WorkflowNotFoundError)) throw err; // it is over already
+    if (!(err instanceof WorkflowNotFoundError)) throw err;
   }
 }
 
@@ -277,17 +255,13 @@ function parseNoteMeta(note?: string): {
 
 function formatScheduleStatus(
   scheduleId: string,
-  desc: Awaited<
-    ReturnType<ReturnType<Client["schedule"]["getHandle"]>["describe"]>
-  >,
+  desc: Awaited<ReturnType<ReturnType<Client["schedule"]["getHandle"]>["describe"]>>,
   extra?: Partial<ScheduleStatus>,
 ): ScheduleStatus {
   const next = desc.info.nextActionTimes[0];
   const recent = desc.info.recentActions.at(-1);
   const lastAt = recent?.takenAt ?? recent?.scheduledAt;
-  const actionArgs = (
-    desc.action as { args?: [{ playbookId?: string }] } | undefined
-  )?.args?.[0];
+  const actionArgs = (desc.action as { args?: [{ playbookId?: string }] } | undefined)?.args?.[0];
   return {
     schedule_id: scheduleId,
     playbook_id: extra?.playbook_id ?? actionArgs?.playbookId ?? parseNoteMeta(desc.state.note).playbookId,
@@ -303,7 +277,6 @@ function formatScheduleStatus(
   };
 }
 
-/** Create, update, pause, or delete the Temporal Schedule matching a playbook row. */
 export async function syncPlaybookSchedule(
   client: Client,
   pb: PlaybookRecord,
@@ -328,12 +301,9 @@ export async function syncPlaybookSchedule(
     type: "startWorkflow" as const,
     workflowType: scheduledPlaybookTask,
     taskQueue: TASK_QUEUE,
-    args: [
-      { playbookId: pb.playbook_id, triggerKind: "scheduled" },
-    ] as [ScheduledPlaybookInput],
+    args: [{ playbookId: pb.playbook_id, triggerKind: "scheduled" }] as [ScheduledPlaybookInput],
   };
-  const catchupWindow = (process.env.CONCLAVE_SCHEDULE_CATCHUP_WINDOW ??
-    "15 minutes") as Duration;
+  const catchupWindow = (process.env.CONCLAVE_SCHEDULE_CATCHUP_WINDOW ?? "15 minutes") as Duration;
   const policies = {
     overlap: ScheduleOverlapPolicy.SKIP,
     catchupWindow,
@@ -356,13 +326,10 @@ export async function syncPlaybookSchedule(
   } catch (err) {
     if (!(err instanceof ScheduleAlreadyRunning)) throw err;
     await handle.update((prev) => {
-      // During startup reconciliation, never clobber a newer live schedule update (H6).
       if (opts.isReconcile) {
         const meta = parseNoteMeta(prev.state.note);
         if (meta.version !== undefined && meta.version > pb.version) {
-          return prev as unknown as Parameters<typeof handle.update>[0] extends (
-            p: any,
-          ) => infer R
+          return prev as unknown as Parameters<typeof handle.update>[0] extends (p: any) => infer R
             ? R
             : never;
         }
@@ -372,9 +339,7 @@ export async function syncPlaybookSchedule(
           pb.updated_at &&
           meta.updatedAt > pb.updated_at
         ) {
-          return prev as unknown as Parameters<typeof handle.update>[0] extends (
-            p: any,
-          ) => infer R
+          return prev as unknown as Parameters<typeof handle.update>[0] extends (p: any) => infer R
             ? R
             : never;
         }
@@ -400,9 +365,12 @@ export async function syncPlaybookSchedule(
 }
 
 const scheduledIds = (playbooks: PlaybookRecord[]) =>
-  new Set(playbooks.filter((pb) => (pb.schedule_cron ?? "").trim()).map((pb) => scheduleIdFor(pb.division_id, pb.slug)));
+  new Set(
+    playbooks
+      .filter((pb) => (pb.schedule_cron ?? "").trim())
+      .map((pb) => scheduleIdFor(pb.division_id, pb.slug)),
+  );
 
-/** Whether a schedule was made from exactly this state of the playbook. */
 function isCurrent(live: { note?: string; paused?: boolean } | undefined, pb: PlaybookRecord): boolean {
   const meta = parseNoteMeta(live?.note);
   return (
@@ -414,10 +382,6 @@ function isCurrent(live: { note?: string; paused?: boolean } | undefined, pb: Pl
   );
 }
 
-/**
- * Reconcile every playbook from conclave-core into Temporal Schedules, pruning orphans and isolating per-item errors (H5).
- * With `onlyChanged`, schedules that are up to date already aren't written again. Returns the ones that were written.
- */
 export async function reconcilePlaybookSchedules(
   client: Client,
   core: CoreClient,
@@ -442,18 +406,13 @@ export async function reconcilePlaybookSchedules(
       });
     }
   }
-  // Prune any orphaned Conclave schedules (both current `:` prefix and legacy `-` prefix) absent from active playbooks.
   try {
     let latestIds: Set<string> | undefined;
     for await (const summary of client.schedule.list()) {
       const sid = summary.scheduleId;
-      if (
-        !sid.startsWith(SCHEDULE_PREFIX) &&
-        !sid.startsWith("conclave-playbook-")
-      ) {
+      if (!sid.startsWith(SCHEDULE_PREFIX) && !sid.startsWith("conclave-playbook-")) {
         continue;
       }
-      // A playbook may have been given its schedule since the first look.
       if (!activeIds.has(sid) && !(latestIds ??= scheduledIds(await core.listPlaybooks())).has(sid)) {
         await client.schedule
           .getHandle(sid)
@@ -470,7 +429,6 @@ export async function reconcilePlaybookSchedules(
   return results;
 }
 
-/** List live Conclave playbook schedules from Temporal without invoking KMS decrypt on every schedule (M6). */
 export async function listPlaybookSchedules(
   client: Client,
   filterIds?: ReadonlySet<string>,
@@ -500,26 +458,9 @@ export async function listPlaybookSchedules(
   return out;
 }
 
-/** Immediately fire a Temporal Schedule (respecting SKIP overlap policy). */
-export async function triggerPlaybookSchedule(
-  client: Client,
-  scheduleId: string,
-): Promise<void> {
-  await client.schedule
-    .getHandle(scheduleId)
-    .trigger(ScheduleOverlapPolicy.SKIP);
+export async function triggerPlaybookSchedule(client: Client, scheduleId: string): Promise<void> {
+  await client.schedule.getHandle(scheduleId).trigger(ScheduleOverlapPolicy.SKIP);
 }
 
-export {
-  createDataConverter,
-  createPayloadCodec,
-  KmsPayloadCodec,
-  LocalAesPayloadCodec,
-} from "./codec.ts";
-export type {
-  Decision,
-  MemoryExtractWorkflowInput,
-  SessionTitleWorkflowInput,
-  Steer,
-  TaskState,
-};
+export { createDataConverter, createPayloadCodec, KmsPayloadCodec, LocalAesPayloadCodec } from "./codec.ts";
+export type { Decision, MemoryExtractWorkflowInput, SessionTitleWorkflowInput, Steer, TaskState };

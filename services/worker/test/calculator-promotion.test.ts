@@ -1,9 +1,3 @@
-/**
- * End-to-end Temporal workflow test for calculatorPromotionApproval:
- * - Multi-stage approval advances on signal, notifies each stage, and applies on final approval.
- * - Unapproved promotions send SLA reminders and expire after TTL.
- * - Requester cancellation ends the workflow cleanly.
- */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -25,23 +19,33 @@ import {
 
 import * as activities from "../src/activities.ts";
 import { configureActivities } from "../src/activities.ts";
+import { calculatorPromotionWorkflowIdFor, createDataConverter, temporalClient } from "../src/index.ts";
 import {
-  calculatorPromotionWorkflowIdFor,
-  createDataConverter,
-  temporalClient,
-} from "../src/index.ts";
-import { calculatorPromotionApproval, calculatorPromotionDecisionSignal, cancelCalculatorPromotionSignal } from "../src/workflows.ts";
+  calculatorPromotionApproval,
+  calculatorPromotionDecisionSignal,
+  cancelCalculatorPromotionSignal,
+} from "../src/workflows.ts";
 
-/** Starts it with short times. In the product, `ensureSupervised` starts it with those that core has. */
-async function startCalculatorPromotion(client: Client, input: Parameters<typeof calculatorPromotionApproval>[0]): Promise<string> {
+async function startCalculatorPromotion(
+  client: Client,
+  input: Parameters<typeof calculatorPromotionApproval>[0],
+): Promise<string> {
   const workflowId = calculatorPromotionWorkflowIdFor(input.requestId);
-  await client.workflow.start(calculatorPromotionApproval, { taskQueue: "conclave-agents", workflowId, args: [input] });
+  await client.workflow.start(calculatorPromotionApproval, {
+    taskQueue: "conclave-agents",
+    workflowId,
+    args: [input],
+  });
   return workflowId;
 }
 const signalCalculatorPromotionDecision = (client: Client, requestId: string, decidedBy?: string) =>
-  client.workflow.getHandle(calculatorPromotionWorkflowIdFor(requestId)).signal(calculatorPromotionDecisionSignal, { decidedBy });
+  client.workflow
+    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
+    .signal(calculatorPromotionDecisionSignal, { decidedBy });
 const cancelCalculatorPromotion = (client: Client, requestId: string) =>
-  client.workflow.getHandle(calculatorPromotionWorkflowIdFor(requestId)).signal(cancelCalculatorPromotionSignal);
+  client.workflow
+    .getHandle(calculatorPromotionWorkflowIdFor(requestId))
+    .signal(cancelCalculatorPromotionSignal);
 
 const hasTemporal = (() => {
   try {
@@ -98,7 +102,9 @@ describe.runIf(hasTemporal)("calculatorPromotionApproval Temporal workflow", () 
       }
       if (req.method === "POST" && op === "notify") {
         events.push(`notify:${rid}:${body.reminder ? "reminder" : "initial"}:s${rec.current_stage}`);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ notified: ["approver"] }));
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ notified: ["approver"] }));
         return;
       }
       if (req.method === "POST" && op === "apply") {
@@ -268,13 +274,11 @@ describe.runIf(hasTemporal)("calculatorPromotionApproval Temporal workflow", () 
     });
     const handle = client.workflow.getHandle(wfId);
     await new Promise((r) => setTimeout(r, 250));
-    // Spurious cancel signal while core is still pending must NOT terminate the workflow!
     await cancelCalculatorPromotion(client, rid);
     await new Promise((r) => setTimeout(r, 250));
     const desc = await handle.describe();
     expect(desc.status.name).toBe("RUNNING");
 
-    // Once core actually marks the request cancelled, the cancel signal terminates cleanly.
     rec.status = "cancelled";
     await cancelCalculatorPromotion(client, rid);
     const finalState = await handle.result();

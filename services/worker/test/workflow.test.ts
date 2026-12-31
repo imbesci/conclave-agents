@@ -1,7 +1,3 @@
-/**
- * The workflow against a real Temporal dev server (the `temporal` CLI): a task asks for approval, the workflow sleeps
- * holding no worker, the decision is routed through the agents API, and the result is delivered once.
- */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
@@ -9,21 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  fauxAssistantMessage,
-  fauxText,
-  fauxToolCall,
-} from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { Client } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import {
-  CoreClient,
-  createConclaveModels,
-  McpBridge,
-  MemoryState,
-} from "@conclave/harness";
+import { CoreClient, createConclaveModels, McpBridge, MemoryState } from "@conclave/harness";
 
 import { FakeCore, FakeMcp } from "../../../packages/harness/test/fakes.ts";
 import { launchOnce } from "../../api/src/launcher.ts";
@@ -143,9 +130,7 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     worker = await Worker.create({
       connection: await NativeConnection.connect({ address }),
       taskQueue: process.env.CONCLAVE_TASK_QUEUE ?? "conclave-agents",
-      workflowsPath: fileURLToPath(
-        new URL("../src/workflows.ts", import.meta.url),
-      ),
+      workflowsPath: fileURLToPath(new URL("../src/workflows.ts", import.meta.url)),
       activities,
       dataConverter: createDataConverter(),
     });
@@ -168,7 +153,7 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     task.purpose = "monitor";
     task.result_schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };
     const launch = { launch_id: "lnc_1", task_id: task.task_id, prompt: "Read the figure" };
-    core.launches.push(launch, launch); // core hands a launch out twice if a start was lost
+    core.launches.push(launch, launch);
     const delivered = core.delivered.length;
     const api = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
     expect(await launchOnce(api, client)).toBe(2);
@@ -193,11 +178,7 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       fauxAssistantMessage([fauxText("Sent the summary to Ben.")]),
     ]);
     const task = core.root("lead");
-    const workflowId = await startTask(
-      client,
-      task.task_id,
-      "Email ben the summary",
-    );
+    const workflowId = await startTask(client, task.task_id, "Email ben the summary");
 
     let s = await state(client, task.task_id);
     for (let i = 0; i < 100 && s.phase !== "asleep"; i++) {
@@ -244,7 +225,6 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       },
     ]);
 
-    // Verify steering and immediate cancellation on a sleeping task never delivers.
     approved = false;
     models.faux!.setResponses([
       fauxAssistantMessage(
@@ -279,37 +259,23 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     expect(r2.phase).toBe("cancelled");
     expect(core.delivered.filter((d) => d.task === task2.task_id)).toEqual([]);
 
-    // Verify real Temporal server history holds ONLY encrypted payloads (zero plaintext prompt/answer on the server!).
-    const rawHistory = await client.workflowService.getWorkflowExecutionHistory(
-      {
-        namespace: "default",
-        execution: { workflowId },
-      },
-    );
+    const rawHistory = await client.workflowService.getWorkflowExecutionHistory({
+      namespace: "default",
+      execution: { workflowId },
+    });
     const rawJson = JSON.stringify(rawHistory);
     expect(rawJson).not.toContain("Email ben the summary");
     expect(rawJson).not.toContain("Sent the summary to Ben.");
-    expect(rawJson).toContain(
-      Buffer.from("binary/conclave-encrypted-v1").toString("base64"),
-    );
+    expect(rawJson).toContain(Buffer.from("binary/conclave-encrypted-v1").toString("base64"));
 
-    // Verify encrypted Temporal payload codec hides plaintext AND refuses unencrypted payloads (M4).
     const codec = new LocalAesPayloadCodec(Buffer.alloc(32, 7));
     const secret = Buffer.from('{"prompt":"CANARY-FALCON-7731"}');
-    const encoded = await codec.encode([
-      { metadata: { encoding: Buffer.from("json/plain") }, data: secret },
-    ]);
-    expect(Buffer.from(encoded[0]!.data!).toString("utf8")).not.toContain(
-      "CANARY-FALCON-7731",
-    );
+    const encoded = await codec.encode([{ metadata: { encoding: Buffer.from("json/plain") }, data: secret }]);
+    expect(Buffer.from(encoded[0]!.data!).toString("utf8")).not.toContain("CANARY-FALCON-7731");
     const decoded = await codec.decode(encoded);
-    expect(Buffer.from(decoded[0]!.data!).toString("utf8")).toBe(
-      '{"prompt":"CANARY-FALCON-7731"}',
-    );
+    expect(Buffer.from(decoded[0]!.data!).toString("utf8")).toBe('{"prompt":"CANARY-FALCON-7731"}');
     await expect(
-      codec.decode([
-        { metadata: { encoding: Buffer.from("json/plain") }, data: secret },
-      ]),
+      codec.decode([{ metadata: { encoding: Buffer.from("json/plain") }, data: secret }]),
     ).rejects.toThrow(/refusing unencrypted/);
 
     api.close();
@@ -318,7 +284,11 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
   it("ends the workflow of a stopped run that doesn't react, and leaves one alone that wasn't stopped", async () => {
     const api = createApi({
       core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
-      temporal: client, parks: memory, steps: memory, steers: memory, checkCaller: async () => true,
+      temporal: client,
+      parks: memory,
+      steps: memory,
+      steers: memory,
+      checkCaller: async () => true,
     });
     await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
     const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
@@ -326,24 +296,33 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const hang = async () => {
       const id = core.root("lead").task_id;
       const handle = await client.workflow.start("agentTask", {
-        taskQueue: "nobody-works-here", workflowId: workflowIdFor(id), args: [{ rootTaskId: id, prompt: "Hang" }],
+        taskQueue: "nobody-works-here",
+        workflowId: workflowIdFor(id),
+        args: [{ rootTaskId: id, prompt: "Hang" }],
       });
       return { id, status: async () => (await handle.describe()).status.name, handle };
     };
     const [stuck, untold, going] = [await hang(), await hang(), await hang()];
     const cancelled = await fetch(`${base}/v1/runs/${stuck.id}/cancel`, { method: "POST" });
     expect(await cancelled.json()).toEqual({ cancelling: true, told: true });
-    // Stopped in core while this service was away.
     core.tasks.get(untold.id)!.status = "cancelled";
-    // Temporal lists a new workflow only after a moment.
-    for (let i = 0; i < 50 && (await openRuns(client)).filter((id) => [stuck.id, untold.id, going.id].includes(id)).length < 3; i++)
+    for (
+      let i = 0;
+      i < 50 &&
+      (await openRuns(client)).filter((id) => [stuck.id, untold.id, going.id].includes(id)).length < 3;
+      i++
+    )
       await new Promise((r) => setTimeout(r, 200));
 
     expect(await sweepStopped(coreClient, client), "they get a moment to end by themselves").toEqual([]);
     expect(await stuck.status()).toBe("RUNNING");
     core.stoppedAgo.set(stuck.id, 60).set(untold.id, 60);
     expect((await sweepStopped(coreClient, client)).sort()).toEqual([stuck.id, untold.id].sort());
-    expect([await stuck.status(), await untold.status(), await going.status()]).toEqual(["TERMINATED", "TERMINATED", "RUNNING"]);
+    expect([await stuck.status(), await untold.status(), await going.status()]).toEqual([
+      "TERMINATED",
+      "TERMINATED",
+      "RUNNING",
+    ]);
     await going.handle.terminate();
     const never = await fetch(`${base}/v1/runs/t_never_started/cancel`, { method: "POST" });
     expect(await never.json(), "nothing to tell").toMatchObject({ told: true });
@@ -353,15 +332,23 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
   it("has core end a run whose workflow is gone or over, and leaves the ones at work alone", async () => {
     const coreClient = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
     for (const t of core.tasks.values()) if (t.status === "running") t.status = "cancelled";
-    const [never, over, going] = [core.root("lead"), core.root("lead"), core.root("lead")].map((t) => t.task_id) as [string, string, string];
+    const [never, over, going] = [core.root("lead"), core.root("lead"), core.root("lead")].map(
+      (t) => t.task_id,
+    ) as [string, string, string];
     const begin = (id: string) =>
       client.workflow.start("agentTask", {
-        taskQueue: "nobody-works-here", workflowId: workflowIdFor(id), args: [{ rootTaskId: id, prompt: "Hang" }],
+        taskQueue: "nobody-works-here",
+        workflowId: workflowIdFor(id),
+        args: [{ rootTaskId: id, prompt: "Hang" }],
       });
     await (await begin(over)).terminate();
     const handle = await begin(going);
     expect((await sweepLost(coreClient, client)).sort()).toEqual([never, over].sort());
-    expect([never, over, going].map((id) => core.tasks.get(id)!.status)).toEqual(["failed", "failed", "running"]);
+    expect([never, over, going].map((id) => core.tasks.get(id)!.status)).toEqual([
+      "failed",
+      "failed",
+      "running",
+    ]);
     expect(await sweepLost(coreClient, client)).toEqual([]);
     await handle.terminate();
   }, 60_000);
@@ -369,19 +356,40 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
   it("brings schedules in line with core, writing only those that changed", async () => {
     const coreClient = new CoreClient({ sessionUrl: core.url, brokerUrl: core.url });
     const pb = (slug: string, patch: object = {}) => ({
-      playbook_id: `pbk_${slug}`, slug, name: slug, version: 1, division_id: null, space_id: "sp_1", role: "lead", prompt: "Go",
-      schedule_cron: "0 9 * * 1-5", schedule_timezone: "America/New_York", schedule_enabled: true,
-      updated_at: "2026-12-28T10:00:00+00:00", ...patch,
+      playbook_id: `pbk_${slug}`,
+      slug,
+      name: slug,
+      version: 1,
+      division_id: null,
+      space_id: "sp_1",
+      role: "lead",
+      prompt: "Go",
+      schedule_cron: "0 9 * * 1-5",
+      schedule_timezone: "America/New_York",
+      schedule_enabled: true,
+      updated_at: "2026-12-28T10:00:00+00:00",
+      ...patch,
     });
     const put = (p: ReturnType<typeof pb>) => core.playbooks.set(p.playbook_id, p as never);
-    const sync = async () => (await reconcilePlaybookSchedules(client, coreClient, { onlyChanged: true })).map((s) => s.schedule_id).sort();
+    const sync = async () =>
+      (await reconcilePlaybookSchedules(client, coreClient, { onlyChanged: true }))
+        .map((s) => s.schedule_id)
+        .sort();
     const listed = async (ids: string[]) => {
       for (let i = 0; i < 50; i++) {
-        const now = (await listPlaybookSchedules(client)).filter((s) => !s.paused).map((s) => s.schedule_id).sort();
+        const now = (await listPlaybookSchedules(client))
+          .filter((s) => !s.paused)
+          .map((s) => s.schedule_id)
+          .sort();
         if (JSON.stringify(now) === JSON.stringify(ids)) return;
         await new Promise((r) => setTimeout(r, 200));
       }
-      expect((await listPlaybookSchedules(client)).filter((s) => !s.paused).map((s) => s.schedule_id).sort()).toEqual(ids);
+      expect(
+        (await listPlaybookSchedules(client))
+          .filter((s) => !s.paused)
+          .map((s) => s.schedule_id)
+          .sort(),
+      ).toEqual(ids);
     };
     core.playbooks.clear();
     const [a, b] = [scheduleIdFor(null, "sync-a"), scheduleIdFor(null, "sync-b")];
@@ -390,7 +398,6 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     expect(await sync()).toEqual([a, b]);
     await listed([a, b]);
     expect(await sync()).toEqual([]);
-    // Switched off while Temporal was away.
     put(pb("sync-a", { schedule_enabled: false, updated_at: "2026-12-28T11:00:00+00:00" }));
     expect(await sync()).toEqual([a]);
     await listed([b]);
@@ -401,9 +408,12 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
 
   it("sleeps on a question holding no worker, and goes on once its answer is claimed or a message closes it", async () => {
     const question = (n: number) =>
-      fauxAssistantMessage([fauxToolCall("questions__ask", { kind: "yes_no", question: `Q${n}?`, why: "It matters." })], {
-        stopReason: "toolUse",
-      });
+      fauxAssistantMessage(
+        [fauxToolCall("questions__ask", { kind: "yes_no", question: `Q${n}?`, why: "It matters." })],
+        {
+          stopReason: "toolUse",
+        },
+      );
     models.faux!.setResponses([question(1), question(2), fauxAssistantMessage([fauxText("Went on twice.")])]);
     const api = createApi({
       core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
@@ -416,13 +426,26 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
     const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
     const post = (path: string, body: object = {}) =>
-      fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
 
-    const started = await post("/v1/runs", { space_id: "room", requested_by: "ana", prompt: "Write it", can_ask: true });
-    const { task_id: id, workflow_id: workflowId } = (await started.json()) as { task_id: string; workflow_id: string };
+    const started = await post("/v1/runs", {
+      space_id: "room",
+      requested_by: "ana",
+      prompt: "Write it",
+      can_ask: true,
+    });
+    const { task_id: id, workflow_id: workflowId } = (await started.json()) as {
+      task_id: string;
+      workflow_id: string;
+    };
     const open = async (n: number) => {
       for (let i = 0; i < 100; i++) {
-        if (core.questions.length === n && (await state(client, id)).pendingQuestions === 1) return core.questions[n - 1]!;
+        if (core.questions.length === n && (await state(client, id)).pendingQuestions === 1)
+          return core.questions[n - 1]!;
         await new Promise((r) => setTimeout(r, 200));
       }
       throw new Error(`question ${n} never waited`);
@@ -435,7 +458,10 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
 
     const written = await post(`/v1/runs/${id}/steer`, { author: "ana", text: "No, and add a chart" });
     expect(await written.json()).toMatchObject({ answered_question: true, steer: { applied: true } });
-    expect(await client.workflow.getHandle(workflowId).result()).toMatchObject({ phase: "done", activations: 3 });
+    expect(await client.workflow.getHandle(workflowId).result()).toMatchObject({
+      phase: "done",
+      activations: 3,
+    });
     expect(core.questionWakes).toEqual([]);
     expect(core.delivered.at(-1)).toMatchObject({ task: id, body: { text: "Went on twice." } });
     api.close();
@@ -443,9 +469,17 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
 
   it("waits for a place when the room of a scheduled playbook is full", async () => {
     core.playbooks.set("pbk_busy", {
-      playbook_id: "pbk_busy", division_id: "equities", space_id: "div-busy", slug: "busy", name: "Busy", version: 1,
-      prompt_template: "Prepare the brief", role: "researcher", schedule_cron: "0 7 * * 1-5",
-      schedule_timezone: "America/New_York", schedule_enabled: true,
+      playbook_id: "pbk_busy",
+      division_id: "equities",
+      space_id: "div-busy",
+      slug: "busy",
+      name: "Busy",
+      version: 1,
+      prompt_template: "Prepare the brief",
+      role: "researcher",
+      schedule_cron: "0 7 * * 1-5",
+      schedule_timezone: "America/New_York",
+      schedule_enabled: true,
     });
     core.roomBusyTimes = 2;
     models.faux!.setResponses([fauxAssistantMessage([fauxText("A little late.")])]);
@@ -466,8 +500,10 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const handle = client.workflow.getHandle(await startTask(client, task.task_id, "Go"));
     await handle.result();
     const { events } = await handle.fetchHistory();
-    const saved = events!.map((e) => e.activityTaskScheduledEventAttributes).find((a) => a?.activityType?.name === "finish")!;
-    expect(saved.retryPolicy!.maximumAttempts ?? 0).toBe(0); // no limit
+    const saved = events!
+      .map((e) => e.activityTaskScheduledEventAttributes)
+      .find((a) => a?.activityType?.name === "finish")!;
+    expect(saved.retryPolicy!.maximumAttempts ?? 0).toBe(0);
     expect(Number(saved.scheduleToCloseTimeout!.seconds)).toBe(24 * 3600);
   });
 
@@ -475,11 +511,10 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const work = { kind: "check", id: "chk_1", rev: "" };
     core.jobs.set("check:chk_1", 2);
     await ensureSupervised(client, work, { moved: true });
-    await ensureSupervised(client, work, { moved: true }); // asking twice is harmless
+    await ensureSupervised(client, work, { moved: true });
     const handle = client.workflow.getHandle(jobWorkflowIdFor("check", "chk_1"));
     await handle.result();
     expect(core.jobs.get("check:chk_1")).toBe(0);
-    // Core still lists it, so it's looked after again.
     core.jobs.set("check:chk_1", 1);
     await ensureSupervised(client, work, { moved: false });
     await handle.result();
@@ -511,9 +546,7 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const listed = await listPlaybookSchedules(client);
     expect(listed.some((s) => s.schedule_id === st!.schedule_id)).toBe(true);
 
-    models.faux!.setResponses([
-      fauxAssistantMessage([fauxText("Scheduled morning brief delivered.")]),
-    ]);
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("Scheduled morning brief delivered.")])]);
     const deliveredBefore = core.delivered.length;
     await triggerPlaybookSchedule(client, st!.schedule_id);
 
@@ -527,12 +560,9 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       artifacts: [],
     });
 
-    // H1: Scheduled brief runs via child workflow `conclave-task-${task_id}`, so state(client, taskId) succeeds!
     const childState = await state(client, delivered.task);
     expect(childState.phase).toBe("done");
 
-    // C1: KmsPayloadCodec decodes Temporal Schedule action args when execution workflowId has -<timestamp> appended,
-    // while still rejecting mismatched unrelated workflow IDs!
     const dek = Buffer.alloc(32, 9);
     const edk = Buffer.from("mock-encrypted-dek");
     const mockKms = {
@@ -546,7 +576,12 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
     const kmsCodec = new KmsPayloadCodec("arn:aws:kms:us-east-1:123:key/test", "us-east-1", mockKms);
     const schedTemplateWf = `${scheduleIdFor("equities", "morning-brief")}-workflow`;
     const enc = await kmsCodec.encode(
-      [{ metadata: { encoding: Buffer.from("json/plain") }, data: Buffer.from('{"playbookId":"pbk_morning_1"}') }],
+      [
+        {
+          metadata: { encoding: Buffer.from("json/plain") },
+          data: Buffer.from('{"playbookId":"pbk_morning_1"}'),
+        },
+      ],
       { type: "workflow", namespace: "default", workflowId: schedTemplateWf },
     );
     const dec = await kmsCodec.decode(enc, {
@@ -563,7 +598,6 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       }),
     ).rejects.toThrow(/workflow encryption context mismatch/);
 
-    // Pausing updates the live Temporal Schedule cleanly.
     const paused = await syncPlaybookSchedule(client, {
       ...pb,
       schedule_enabled: false,
@@ -572,23 +606,15 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
   }, 60_000);
 
   it("stamps actual agent role on delivery and handles native Temporal cancellation while asleep", async () => {
-    // 1. Specialist root role (`analyst`) stamps `agent:analyst` instead of hardcoded `agent:lead`, and sends usage.
-    models.faux!.setResponses([
-      fauxAssistantMessage([fauxText("Analyst delivered cleanly.")]),
-    ]);
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("Analyst delivered cleanly.")])]);
     const analystTask = core.root("analyst");
-    const wfAnalyst = await startTask(
-      client,
-      analystTask.task_id,
-      "Run quick analyst check",
-    );
+    const wfAnalyst = await startTask(client, analystTask.task_id, "Run quick analyst check");
     const resAnalyst = await client.workflow.getHandle(wfAnalyst).result();
     expect(resAnalyst.phase).toBe("done");
     const meta = core.deliveredMeta.find((d) => d.task === analystTask.task_id);
     expect(meta?.author).toBe("agent:analyst");
     expect(meta?.usage).toBeTruthy();
 
-    // 2. Native Temporal handle.cancel() while asleep on approval marks task cancelled in core (never stuck running).
     approved = false;
     models.faux!.setResponses([
       fauxAssistantMessage(
@@ -603,11 +629,7 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       ),
     ]);
     const sleepTask = core.root("lead");
-    const wfSleep = await startTask(
-      client,
-      sleepTask.task_id,
-      "Sleep then native cancel",
-    );
+    const wfSleep = await startTask(client, sleepTask.task_id, "Sleep then native cancel");
     let stSleep = await state(client, sleepTask.task_id);
     for (let i = 0; i < 100 && stSleep.phase !== "asleep"; i++) {
       await new Promise((r) => setTimeout(r, 200));
@@ -687,11 +709,8 @@ describe.runIf(hasTemporal)("agentTask workflow", () => {
       });
       expect(seenTitleUserPrompt).toContain("/covenant-check (company=Northwind)");
       expect(seenTitleUserPrompt).not.toContain("LONG BOILERPLATE SKILL TEMPLATE");
-      expect(core.autoTitleCalls).toEqual([
-        { task: run1.task_id, title: "Northwind Covenant Headroom" },
-      ]);
+      expect(core.autoTitleCalls).toEqual([{ task: run1.task_id, title: "Northwind Covenant Headroom" }]);
 
-      // Second prompt in the same session does not trigger another title call.
       core.autoTitleCalls = [];
       const r2 = await fetch(`http://127.0.0.1:${apiPort}/v1/runs`, {
         method: "POST",

@@ -1,4 +1,3 @@
-/** What a run does when something around it breaks: storage, a data server, the worker itself, a very long history. */
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -100,7 +99,10 @@ describe("a run whose surroundings break", () => {
       },
     ]);
     const out = await runHarness(input(task.task_id), d);
-    expect(out).toMatchObject({ kind: "done", text: "Answered with warehouse data; docs could not be reached." });
+    expect(out).toMatchObject({
+      kind: "done",
+      text: "Answered with warehouse data; docs could not be reached.",
+    });
     expect(seenSystem).toContain("docs");
     expect(seenSystem).toContain("could not be reached");
   });
@@ -127,7 +129,11 @@ describe("a run whose surroundings break", () => {
     d.models.faux!.setResponses([fauxAssistantMessage([fauxText("Answered without the warehouse.")])]);
     core.failNext.set("POST task-tokens", { status: 503, times: 1 });
     await expect(runHarness(input(task.task_id), d)).rejects.toThrow(/could not be reached/);
-    core.failNext.set("POST task-tokens", { status: 403, times: 99, detail: { reason: "store1 is disabled by platform policy" } });
+    core.failNext.set("POST task-tokens", {
+      status: 403,
+      times: 99,
+      detail: { reason: "store1 is disabled by platform policy" },
+    });
     expect(await runHarness(input(task.task_id), d)).toMatchObject({ kind: "done" });
     core.failNext.clear();
   });
@@ -147,7 +153,10 @@ describe("a run whose surroundings break", () => {
         async () => {
           calls++;
           reached();
-          if (byTool) return fauxAssistantMessage([fauxToolCall("store1__search", { query: "x" })], { stopReason: "toolUse" });
+          if (byTool)
+            return fauxAssistantMessage([fauxToolCall("store1__search", { query: "x" })], {
+              stopReason: "toolUse",
+            });
           await sleep(15_000);
           return fauxAssistantMessage([fauxText("too late")]);
         },
@@ -171,7 +180,6 @@ describe("a run whose surroundings break", () => {
       const next = () => runHarness(input(task.task_id), { ...d, models: again, interrupted: undefined });
       let out = await next();
       if (out.kind === "asleep") {
-        // Pi waits a moment before it repeats a model call that was cut off; the workflow does the same.
         await sleep(Math.max(0, out.wakeAt! - Date.now()));
         out = await next();
       }
@@ -188,7 +196,11 @@ describe("shortening a long history", () => {
   it("reads every part, however long the history or one tool result is", async () => {
     const figures = Array.from({ length: 60 }, (_, i) => `Figure ${i}: leverage ${i}.25x (store1:exp-${i})`);
     const filler = "Nothing to see in this line of the table.\n".repeat(150);
-    const messages = figures.map((f, i) => ({ role: "toolResult", toolName: "store1__query", content: [{ type: "text", text: `${filler}${i}\n${f}` }] }));
+    const messages = figures.map((f, i) => ({
+      role: "toolResult",
+      toolName: "store1__query",
+      content: [{ type: "text", text: `${filler}${i}\n${f}` }],
+    }));
     const seen: string[] = [];
     const used: string[] = [];
     const summary = await summarizeHistory(messages, {
@@ -198,7 +210,6 @@ describe("shortening a long history", () => {
         completeSimple: async (_m: unknown, ctx: any) => {
           const text = ctx.messages[1].content[0].text as string;
           seen.push(text);
-          // Stand-in for a careful model: carries over the checkpoint and adds the figures of this part.
           const found = [...new Set(text.match(/Figure \d+: leverage \S+ \(\S+\)/g) ?? [])];
           return { ...fauxAssistantMessage([fauxText(found.join("\n"))]), provider: "faux", model: "m" };
         },
@@ -223,7 +234,9 @@ describe("shortening a long history", () => {
       const say = (delta: unknown, finish: string) => {
         const base = { id: "c", object: "chat.completion.chunk", created: 1, model: "lab/m" };
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+        );
         res.write(
           `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }], usage: compacting ? { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010 } : { prompt_tokens: Math.ceil(body.length / 4), completion_tokens: 1, total_tokens: Math.ceil(body.length / 4) + 1 } })}\n\n`,
         );
@@ -235,7 +248,12 @@ describe("shortening a long history", () => {
         return say({ role: "assistant", content: `Checkpoint ${found.join(" ")}` }, "stop");
       }
       if (searches < 8) {
-        const call = { index: 0, id: `call_${++searches}`, type: "function", function: { name: "store1__search", arguments: `{"query":"${searches}"}` } };
+        const call = {
+          index: 0,
+          id: `call_${++searches}`,
+          type: "function",
+          function: { name: "store1__search", arguments: `{"query":"${searches}"}` },
+        };
         return say({ role: "assistant", tool_calls: [call] }, "tool_calls");
       }
       systems.push(body);
@@ -249,8 +267,9 @@ describe("shortening a long history", () => {
     const warehouse = await new FakeMcp("store1", {
       search: {
         schema: { query: z.string() },
-        // The figure is at the very end of a long result.
-        impl: ({ query }) => ({ text: `${"a row of the table that says little\n".repeat(1_300)}FIGURE-${query}` }),
+        impl: ({ query }) => ({
+          text: `${"a row of the table that says little\n".repeat(1_300)}FIGURE-${query}`,
+        }),
       },
     }).start();
     try {
@@ -268,7 +287,10 @@ describe("shortening a long history", () => {
       openrouter.close();
       warehouse.stop();
       core.runtimeConfigOverride = {};
-      for (const [k, v] of [["OPENROUTER_BASE_URL", before.base], ["OPENROUTER_API_KEY", before.key]] as const) {
+      for (const [k, v] of [
+        ["OPENROUTER_BASE_URL", before.base],
+        ["OPENROUTER_API_KEY", before.key],
+      ] as const) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
@@ -276,7 +298,11 @@ describe("shortening a long history", () => {
   }, 60_000);
 
   it("gives no summary rather than one that was cut off", async () => {
-    const cut = { ...fauxAssistantMessage([fauxText("half a check")], { stopReason: "length" }), provider: "faux", model: "m" };
+    const cut = {
+      ...fauxAssistantMessage([fauxText("half a check")], { stopReason: "length" }),
+      provider: "faux",
+      model: "m",
+    };
     const out = await summarizeHistory([{ role: "user", content: "hello" }], {
       model,
       now: 1,
@@ -286,7 +312,10 @@ describe("shortening a long history", () => {
   });
 
   it("splits without losing a character", () => {
-    const text = transcriptOf([{ role: "user", content: "a line of text\n".repeat(9_000) }, { role: "user", content: "x".repeat(70_000) }]);
+    const text = transcriptOf([
+      { role: "user", content: "a line of text\n".repeat(9_000) },
+      { role: "user", content: "x".repeat(70_000) },
+    ]);
     const parts = splitTranscript(text, partSize(1));
     expect(parts.join("")).toBe(text);
     expect(Math.max(...parts.map((p) => p.length))).toBeLessThanOrEqual(20_000);

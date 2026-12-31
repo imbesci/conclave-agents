@@ -1,23 +1,3 @@
-/**
- * Unified W3C OpenTelemetry tracing and structured JSON logging for Conclave TypeScript services
- * (`conclave-agents-api`, `conclave-agents-worker`, `@conclave/harness`, `@conclave/agent-defs`).
- *
- * Guarantees:
- * - Always registers a real `NodeTracerProvider` (even when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset) so
- *   W3C `traceparent` generation, extraction, propagation, HTTP response `X-Trace-Id`, and log-to-trace
- *   correlation work identically in local dev, unit tests, and EKS.
- * - Traceparent-only W3C propagator (no W3C baggage, no `tracestate` forwarding) so untrusted payloads
- *   cannot smuggle data across services or into external connectors.
- * - Uses an AWS X-Ray-compatible W3C Trace ID generator (`<8-hex epoch seconds><24-hex random>`) so
- *   every trace ID is valid W3C Trace Context AND accepted natively by AWS X-Ray `PutTraceSegments`.
- * - Adapts Temporal `@temporalio/interceptors-opentelemetry` v1 workflow spans (`instrumentationLibrary`,
- *   `parentSpanId`) into OTel SDK v2 `ReadableSpan` shape (`instrumentationScope`, `parentSpanContext`)
- *   and sanitizes all spans before OTLP export.
- * - Emits the exact same canonical JSON log schema as Conclave Python services (`ts`, `level`, `service`,
- *   `logger`, `event`, `msg`, `trace_id`, `span_id`, `trace_flags`, `xray_trace_id`, safe domain fields,
- *   `http`, `error`), with automatic secret and content scrubbing.
- */
-
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
@@ -119,22 +99,125 @@ const NUMERIC_SEG_RE = /^\d+$/;
 const OPAQUE_ID_SEG_RE = /^[A-Fa-f0-9]{16,}$|^[A-Za-z0-9_\-]{24,}$/;
 
 const COLLECTION_SEGMENTS = new Set([
-  "spaces", "tasks", "runs", "approvals", "questions", "artifacts", "messages", "principals",
-  "workflows", "playbooks", "schedules", "diagrams", "grids", "monitors", "reviews", "scenarios",
-  "files", "channels", "sources", "exports", "deliveries", "sessions", "sandboxes", "users",
-  "notes", "launches", "connectors", "divisions", "items", "members", "documents", "packs",
-  "checks", "entries", "groups", "ingest",
+  "spaces",
+  "tasks",
+  "runs",
+  "approvals",
+  "questions",
+  "artifacts",
+  "messages",
+  "principals",
+  "workflows",
+  "playbooks",
+  "schedules",
+  "diagrams",
+  "grids",
+  "monitors",
+  "reviews",
+  "scenarios",
+  "files",
+  "channels",
+  "sources",
+  "exports",
+  "deliveries",
+  "sessions",
+  "sandboxes",
+  "users",
+  "notes",
+  "launches",
+  "connectors",
+  "divisions",
+  "items",
+  "members",
+  "documents",
+  "packs",
+  "checks",
+  "entries",
+  "groups",
+  "ingest",
 ]);
 const STATIC_SUBACTIONS = new Set([
-  "search", "list", "create", "new", "activity", "claim", "sync", "export", "verify", "events",
-  "config", "status", "healthz", "readyz", "live", "live-stream", "stream", "outbox", "inbox",
-  "settings", "summary", "batch", "upload", "download", "preview", "all", "me", "mine", "default",
-  "active", "open", "closed", "pending", "stats", "metrics", "catalog", "manifest", "models",
-  "modes", "count", "templates", "template", "check-invite", "known", "page", "at-work",
-  "check-tool-approval", "lost", "stopped", "read", "run", "from-source", "zip", "archive",
-  "unarchive", "invite", "invites", "members", "permissions", "roles", "history", "drafts",
-  "publish", "cancel", "steer", "decide", "decided", "answer", "answered", "trigger", "applied",
-  "sections", "failed", "started", "done", "delivery", "evictions", "latest", "current", "schema", "my-connections",
+  "search",
+  "list",
+  "create",
+  "new",
+  "activity",
+  "claim",
+  "sync",
+  "export",
+  "verify",
+  "events",
+  "config",
+  "status",
+  "healthz",
+  "readyz",
+  "live",
+  "live-stream",
+  "stream",
+  "outbox",
+  "inbox",
+  "settings",
+  "summary",
+  "batch",
+  "upload",
+  "download",
+  "preview",
+  "all",
+  "me",
+  "mine",
+  "default",
+  "active",
+  "open",
+  "closed",
+  "pending",
+  "stats",
+  "metrics",
+  "catalog",
+  "manifest",
+  "models",
+  "modes",
+  "count",
+  "templates",
+  "template",
+  "check-invite",
+  "known",
+  "page",
+  "at-work",
+  "check-tool-approval",
+  "lost",
+  "stopped",
+  "read",
+  "run",
+  "from-source",
+  "zip",
+  "archive",
+  "unarchive",
+  "invite",
+  "invites",
+  "members",
+  "permissions",
+  "roles",
+  "history",
+  "drafts",
+  "publish",
+  "cancel",
+  "steer",
+  "decide",
+  "decided",
+  "answer",
+  "answered",
+  "trigger",
+  "applied",
+  "sections",
+  "failed",
+  "started",
+  "done",
+  "delivery",
+  "evictions",
+  "latest",
+  "current",
+  "schema",
+  "my-connections",
 ]);
 
 const URL_ATTR_KEYS = new Set(["http.url", "url.full"]);
@@ -167,10 +250,6 @@ export class XRayCompatibleIdGenerator implements IdGenerator {
   }
 }
 
-/**
- * Traceparent-only W3C Trace Context propagator (no W3C baggage, no `tracestate`).
- * Prevents untrusted payload smuggling while staying 100% W3C Trace Context compliant.
- */
 class W3CTraceparentOnlyPropagator implements TextMapPropagator {
   fields(): string[] {
     return ["traceparent"];
@@ -309,7 +388,8 @@ export function sanitizeReadableSpan(span: ReadableSpan): ReadableSpan {
   const cleanEvents = (span.events ?? []).map((ev) => {
     const evAttrs: Attributes = {};
     for (const [ek, evVal] of Object.entries((ev.attributes ?? {}) as Record<string, unknown>)) {
-      if (DROP_EVENT_ATTR_KEYS.has(ek) || (ek.startsWith("gen_ai.") && !ALLOWED_GEN_AI_KEYS.has(ek))) continue;
+      if (DROP_EVENT_ATTR_KEYS.has(ek) || (ek.startsWith("gen_ai.") && !ALLOWED_GEN_AI_KEYS.has(ek)))
+        continue;
       const clean = scrubValue(evVal, ek);
       if (typeof clean === "string") evAttrs[ek] = clean.slice(0, 500);
       else if (typeof clean === "number" || typeof clean === "boolean") evAttrs[ek] = clean;
@@ -345,20 +425,16 @@ export function sanitizeReadableSpan(span: ReadableSpan): ReadableSpan {
   };
 }
 
-/**
- * Convert a Temporal `@temporalio/interceptors-opentelemetry` v1 workflow span
- * (`instrumentationLibrary`, `parentSpanId`) into an OTel SDK v2 `ReadableSpan`
- * (`instrumentationScope`, `parentSpanContext`, v2 `Resource`) and sanitize it.
- */
 export function adaptV1WorkflowSpan(raw: unknown, resource: Resource): ReadableSpan {
   const s = (raw ?? {}) as Record<string, unknown>;
   const sc =
     typeof s.spanContext === "function"
       ? (s.spanContext as () => SpanContext)()
       : (s.spanContext as SpanContext);
-  const rawScope = (s.instrumentationScope ?? s.instrumentationLibrary ?? {
-    name: "@temporalio/interceptor-workflow",
-  }) as { name?: string; version?: string; schemaUrl?: string };
+  const rawScope = (s.instrumentationScope ??
+    s.instrumentationLibrary ?? {
+      name: "@temporalio/interceptor-workflow",
+    }) as { name?: string; version?: string; schemaUrl?: string };
   const parentSpanId =
     typeof s.parentSpanId === "string" && s.parentSpanId && !/^0+$/.test(s.parentSpanId)
       ? s.parentSpanId
@@ -437,8 +513,10 @@ export function createWorkflowSpanProcessor(
   };
 }
 
-/** Create an isolated OTLP HTTP BatchSpanProcessor + Resource (used for worker export verification tests). */
-export function createOtlpTestHandle(serviceName: string, url: string): Pick<TelemetryHandle, "spanProcessor" | "resource"> {
+export function createOtlpTestHandle(
+  serviceName: string,
+  url: string,
+): Pick<TelemetryHandle, "spanProcessor" | "resource"> {
   const resource = resourceFromAttributes({ "service.name": serviceName });
   const exporter = new OTLPTraceExporter({ url, timeoutMillis: 2000 });
   const spanProcessor = new SanitizingSpanProcessor(
@@ -467,7 +545,6 @@ export function isTracingSuppressed(): boolean {
   return suppressStorage.getStore() === true;
 }
 
-/** Run `fn` with automatic client/poll span creation suppressed (used for idle background poll ticks). */
 export function suppressTracing<T>(fn: () => T): T {
   return suppressStorage.run(true, fn);
 }
@@ -597,21 +674,25 @@ export async function startSpan<T>(
   const tracer = trace.getTracer(opts.tracerName ?? "conclave-agents");
   const parentCtx = opts.parentCarrier ? extractTraceContext(opts.parentCarrier) : otelContext.active();
   const attrs: Attributes = { "conclave.service": activeServiceName, ...(opts.attributes ?? {}) };
-  // Starting an explicit traced operation clears idle-poll suppression for its subtree.
   return suppressStorage.run(false, () =>
-    tracer.startActiveSpan(name, { kind: opts.kind ?? SpanKind.INTERNAL, attributes: attrs }, parentCtx, async (span) => {
-      const run = async () => {
-        try {
-          return await fn(span);
-        } catch (err) {
-          recordScrubbedException(span, err);
-          throw err;
-        } finally {
-          span.end();
-        }
-      };
-      return opts.domain ? withDomainContext(opts.domain, run) : run();
-    }),
+    tracer.startActiveSpan(
+      name,
+      { kind: opts.kind ?? SpanKind.INTERNAL, attributes: attrs },
+      parentCtx,
+      async (span) => {
+        const run = async () => {
+          try {
+            return await fn(span);
+          } catch (err) {
+            recordScrubbedException(span, err);
+            throw err;
+          } finally {
+            span.end();
+          }
+        };
+        return opts.domain ? withDomainContext(opts.domain, run) : run();
+      },
+    ),
   );
 }
 
@@ -635,7 +716,8 @@ function buildSampler(): Sampler {
   const ratio = Number.isFinite(rawRatio) ? Math.max(0, Math.min(1, rawRatio)) : 1;
   if (mode === "always_on") return new AlwaysOnSampler();
   if (mode === "traceidratio") return new TraceIdRatioBasedSampler(ratio);
-  if (mode === "parentbased_traceidratio") return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(ratio) });
+  if (mode === "parentbased_traceidratio")
+    return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(ratio) });
   return new ParentBasedSampler({ root: new AlwaysOnSampler() });
 }
 
@@ -698,17 +780,11 @@ export async function shutdownTelemetry(): Promise<void> {
   if (!p) return;
   try {
     await p.forceFlush();
-  } catch {
-    // ignore flush errors during shutdown
-  }
+  } catch {}
   try {
     await p.shutdown();
-  } catch {
-    // ignore shutdown errors
-  }
+  } catch {}
 }
-
-// ------------------------------------------------------------------ Structured JSON Logging
 
 type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
 const LEVEL_NUM: Record<LogLevel, number> = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40 };
@@ -797,10 +873,32 @@ function writeLog(
 }
 
 export type StructuredLogger = {
-  debug: (msg: string, extra?: { event?: string; fields?: Record<string, unknown>; http?: Record<string, unknown> }) => void;
-  info: (msg: string, extra?: { event?: string; fields?: Record<string, unknown>; http?: Record<string, unknown> }) => void;
-  warn: (msg: string, extra?: { event?: string; fields?: Record<string, unknown>; error?: unknown; http?: Record<string, unknown> }) => void;
-  error: (msg: string, extra?: { event?: string; fields?: Record<string, unknown>; error?: unknown; http?: Record<string, unknown> }) => void;
+  debug: (
+    msg: string,
+    extra?: { event?: string; fields?: Record<string, unknown>; http?: Record<string, unknown> },
+  ) => void;
+  info: (
+    msg: string,
+    extra?: { event?: string; fields?: Record<string, unknown>; http?: Record<string, unknown> },
+  ) => void;
+  warn: (
+    msg: string,
+    extra?: {
+      event?: string;
+      fields?: Record<string, unknown>;
+      error?: unknown;
+      http?: Record<string, unknown>;
+    },
+  ) => void;
+  error: (
+    msg: string,
+    extra?: {
+      event?: string;
+      fields?: Record<string, unknown>;
+      error?: unknown;
+      http?: Record<string, unknown>;
+    },
+  ) => void;
 };
 
 export function createLogger(loggerName: string): StructuredLogger {

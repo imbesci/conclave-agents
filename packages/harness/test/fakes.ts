@@ -1,10 +1,4 @@
-/** A fake core (tasks, broker) and real MCP servers over HTTP, for harness tests. */
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -44,7 +38,6 @@ export type FakeQuestion = {
   workflow_id: string;
   question: Record<string, unknown>;
   status: string;
-  /** What core says besides the status once it is settled. */
   settled: Record<string, unknown>;
   expires_at: string;
 };
@@ -66,10 +59,7 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-function intersect(
-  child: readonly string[],
-  parent: readonly string[],
-): string[] {
+function intersect(child: readonly string[], parent: readonly string[]): string[] {
   const out = new Set<string>();
   for (const c of child)
     for (const p of parent) {
@@ -83,7 +73,6 @@ export class FakeCore {
   tasks = new Map<string, Task>();
   mints: { task: string; tool: string; approval_id?: string }[] = [];
   delivered: { task: string; body: unknown }[] = [];
-  /** Answer the next calls to this path ending (e.g. "deliver") with an error status instead. */
   failNext = new Map<string, { status: number; times: number; detail?: unknown }>();
   submitted: { task: string; result?: unknown; error?: string; usage?: Record<string, unknown> }[] = [];
   launches: { launch_id: string; task_id: string; prompt: string }[] = [];
@@ -99,7 +88,6 @@ export class FakeCore {
   questions: FakeQuestion[] = [];
   questionWakes: FakeQuestion[] = [];
   questionsAsked = 0;
-  /** People who may not read the questions. */
   shutOut = new Set<string>();
   roomFiles: {
     artifact_id: string;
@@ -127,7 +115,6 @@ export class FakeCore {
   gateCalls: { tool: string; call_id?: string }[] = [];
   statuses: { task: string; status: string; usage?: Record<string, unknown> }[] = [];
   reopened: string[] = [];
-  /** Seconds since a run was stopped, where it matters. */
   stoppedAgo = new Map<string, number>();
   autoTitleSpaces = new Set<string>();
   autoTitleCalls: { task: string; title: string }[] = [];
@@ -148,16 +135,58 @@ export class FakeCore {
     created_by_name?: string;
   }[] = [];
   memoryContextPack: {
-    standing_corrections: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
-    active_directives: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
-    pinned_room_notes: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; created_by?: string; created_by_name?: string; truncated?: boolean }>;
-    directory: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; subject_key?: string }>;
-    recalled: Array<{ memory_id: string; scope: string; kind: string; authority: string; title: string; body: string; subject_key?: string }>;
+    standing_corrections: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: string;
+      title: string;
+      body: string;
+      subject_key?: string;
+    }>;
+    active_directives: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: string;
+      title: string;
+      body: string;
+      subject_key?: string;
+    }>;
+    pinned_room_notes: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: string;
+      title: string;
+      body: string;
+      created_by?: string;
+      created_by_name?: string;
+      truncated?: boolean;
+    }>;
+    directory: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: string;
+      title: string;
+      subject_key?: string;
+    }>;
+    recalled: Array<{
+      memory_id: string;
+      scope: string;
+      kind: string;
+      authority: string;
+      title: string;
+      body: string;
+      subject_key?: string;
+    }>;
     eligible_count: number;
     has_restricted_discoverable: boolean;
     autonomous_memory_enabled?: boolean;
   } | null = null;
-  liveCorrections: Array<{ memory_id: string; title: string; body: string; subject_key?: string }> | null = null;
+  liveCorrections: Array<{ memory_id: string; title: string; body: string; subject_key?: string }> | null =
+    null;
   memoryToolCalls: Array<{ task: string; op: string; memoryId?: string; body?: unknown }> = [];
   skills: {
     skill_id: string;
@@ -171,7 +200,6 @@ export class FakeCore {
     tags: string[];
   }[] = [];
   skillLoads: { task: string; slug?: string }[] = [];
-  /** Calls to core's monitor endpoints, and what to answer next (201 with a small monitor when empty). */
   monitorCalls: { method: string; path: string; body?: any }[] = [];
   monitorReplies: { status: number; data: unknown }[] = [];
   artifacts = new Map<
@@ -202,9 +230,7 @@ export class FakeCore {
     to_people?: boolean;
   }[] = [];
   historyEarlierHidden = false;
-  /** How often a playbook is told that its room has no place. */
   roomBusyTimes = 0;
-  /** Jobs of several runs, with how many more times each wants to be looked at. */
   jobs = new Map<string, number>();
   playbooks = new Map<
     string,
@@ -237,7 +263,6 @@ export class FakeCore {
     }
   >();
   scenarioErrorOnce: { status: number; detail: unknown } | null = null;
-  /** Answers whose required figures were checked, and what is missing while the calculator hasn't run. */
   figureChecks: string[] = [];
   missingFigures: Record<string, unknown>[] = [];
   taskCalculators: Array<{
@@ -305,7 +330,6 @@ export class FakeCore {
     return t;
   }
 
-  /** Settle a question as core would, and queue the wake of its run. */
   settle(q: FakeQuestion, status: string, settled: Record<string, unknown> = {}) {
     q.status = status;
     q.settled = { question: q.question.question, go_on: true, note: "Go on.", ...settled };
@@ -324,9 +348,18 @@ export class FakeCore {
       let q = this.questions.find((x) => x.task_id === parts[2] && x.call_id === b.call_id);
       if (!q) {
         const mine = this.questions.filter((x) => x.task_id === parts[2]);
-        if (mine.length >= 3) return reply(409, { detail: { error: "question_limit", reason: "You have asked 3 times in this run." } });
+        if (mine.length >= 3)
+          return reply(409, {
+            detail: { error: "question_limit", reason: "You have asked 3 times in this run." },
+          });
         if (!b.question.why) {
-          return reply(422, { detail: { error: "invalid_question", reason: "Correct it and ask again.", problems: ["why is missing"] } });
+          return reply(422, {
+            detail: {
+              error: "invalid_question",
+              reason: "Correct it and ask again.",
+              problems: ["why is missing"],
+            },
+          });
         }
         q = {
           question_id: `qst_${this.questions.length + 1}`,
@@ -373,8 +406,7 @@ export class FakeCore {
       const { task_id, tool, approval_id } = await body(req);
       const t = this.tasks.get(task_id);
       if (!t) return send(res, 404, { detail: "unknown task" });
-      if (t.status !== "running")
-        return send(res, 403, { detail: { reason: `task is ${t.status}` } });
+      if (t.status !== "running") return send(res, 403, { detail: { reason: `task is ${t.status}` } });
       if (!t.scope.some((p) => toolMatches(p, tool)))
         return send(res, 403, {
           detail: { reason: `${t.requested_by} may not use ${tool}` },
@@ -386,10 +418,7 @@ export class FakeCore {
         audience: tool.split(".")[0],
       });
     }
-    if (
-      req.method === "POST" &&
-      url.pathname === "/v1/tasks/check-tool-approval"
-    ) {
+    if (req.method === "POST" && url.pathname === "/v1/tasks/check-tool-approval") {
       const { tool, call_id } = await body(req);
       this.gateCalls.push({ tool, call_id });
       const gate = this.toolGates.get(tool);
@@ -436,34 +465,21 @@ export class FakeCore {
       const tok = this.connectorSecrets.get(parts[3]!);
       return send(res, 200, { configured: Boolean(tok), token: tok ?? "" });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "steer:screen" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "steer:screen" && parts.length === 4) {
       const b = await body(req);
       if (this.steerScreenReject && this.steerScreenReject(parts[2]!, b.author, b.text)) {
-        return send(res, 403, { detail: { error: "content_not_permitted", message: "This message cannot be posted in this room." } });
+        return send(res, 403, {
+          detail: { error: "content_not_permitted", message: "This message cannot be posted in this room." },
+        });
       }
       return send(res, 200, { allowed: true, label_ids: [] });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "reads" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "reads" && parts.length === 4) {
       const b = await body(req);
       this.externalReads.push({ task: parts[2]!, server: b.server, items: b.items ?? [] });
       return send(res, 200, { recorded: (b.items ?? []).length });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "history" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "history" && parts.length === 4) {
       this.historyAsked.push(parts[2]!);
       return send(res, 200, {
         turns: this.historyTurns,
@@ -481,11 +497,7 @@ export class FakeCore {
     if (req.method === "GET" && url.pathname === "/v1/playbooks") {
       return send(res, 200, [...this.playbooks.values()]);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "playbooks" &&
-      parts[3] === "trigger"
-    ) {
+    if (req.method === "POST" && parts[1] === "playbooks" && parts[3] === "trigger") {
       const pb = this.playbooks.get(parts[2]!);
       if (!pb) return send(res, 404, { detail: "unknown playbook" });
       const b = await body(req);
@@ -550,12 +562,7 @@ export class FakeCore {
       this.tasks.set(id, t);
       return send(res, 200, t);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "auto-title" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "auto-title" && parts.length === 4) {
       const b = await body(req);
       const taskId = parts[2]!;
       const task = this.tasks.get(taskId);
@@ -585,11 +592,7 @@ export class FakeCore {
       if (t) t.status = "done";
       return send(res, 200, { ok: true, status: "done" });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "deliver"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "deliver") {
       const b = await body(req);
       this.delivered.push({ task: parts[2]!, body: b.body });
       this.deliveredMeta.push({
@@ -661,10 +664,21 @@ export class FakeCore {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") return send(res, 409, { detail: "task is no longer active" });
       this.platformCalls.push({ task: parts[2]!, action: parts[4]!, body: (await body(req)) ?? {} });
-      if (parts[4] === "start-session") return send(res, 200, { title: "Falcon", link: "/spaces/ps_7", note: "Private." });
-      if (parts[4] === "needs-me") return send(res, 403, { detail: "What is waiting for a person is private." });
+      if (parts[4] === "start-session")
+        return send(res, 200, { title: "Falcon", link: "/spaces/ps_7", note: "Private." });
+      if (parts[4] === "needs-me")
+        return send(res, 403, { detail: "What is waiting for a person is private." });
       return send(res, 200, {
-        items: [{ id: "msg_9", kind: "answer", title: "Falcon", excerpt: "4.4x", room: "Falcon", link: "/spaces/sp_2/messages/msg_9" }],
+        items: [
+          {
+            id: "msg_9",
+            kind: "answer",
+            title: "Falcon",
+            excerpt: "4.4x",
+            room: "Falcon",
+            link: "/spaces/sp_2/messages/msg_9",
+          },
+        ],
         more: false,
         incomplete: false,
         problems: [],
@@ -711,11 +725,7 @@ export class FakeCore {
         ],
       });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "approvals" &&
-      parts.length === 3
-    ) {
+    if (req.method === "GET" && parts[1] === "approvals" && parts.length === 3) {
       return send(res, 200, {
         approval_id: parts[2],
         task_id: "",
@@ -728,7 +738,13 @@ export class FakeCore {
       this.monitorCalls.push({ method: req.method!, path: url.pathname, body: b });
       const reply = this.monitorReplies.shift() ?? {
         status: 201,
-        data: { monitor_id: "mon_1", name: b?.name ?? "", state: "watching", link: "/monitors/mon_1", needs_confirmation: false },
+        data: {
+          monitor_id: "mon_1",
+          name: b?.name ?? "",
+          state: "watching",
+          link: "/monitors/mon_1",
+          needs_confirmation: false,
+        },
       };
       return send(res, reply.status, reply.data);
     }
@@ -736,12 +752,7 @@ export class FakeCore {
       const t = this.tasks.get(parts[2]!);
       return t ? send(res, 200, t) : send(res, 404, {});
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "memories" &&
-      parts[4] === "context"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "memories" && parts[4] === "context") {
       if (!this.memoryContextPack) return send(res, 404, { detail: "no autonomous memory pack" });
       this.memoriesAsked.push(parts[2]!);
       return send(res, 200, this.memoryContextPack);
@@ -756,24 +767,14 @@ export class FakeCore {
         corrections: this.liveCorrections ?? this.memoryContextPack?.standing_corrections ?? [],
       });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "memories" &&
-      parts[4] === "search"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "memories" && parts[4] === "search") {
       const b = await body(req);
       this.memoryToolCalls.push({ task: parts[2]!, op: "search", body: b });
       return send(res, 200, {
         memories: this.memoryContextPack?.recalled ?? [],
       });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "memories" &&
-      parts[4] === "remember"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "memories" && parts[4] === "remember") {
       const b = await body(req);
       this.memoryToolCalls.push({ task: parts[2]!, op: "remember", body: b });
       return send(res, 200, {
@@ -797,18 +798,21 @@ export class FakeCore {
     ) {
       const b = await body(req);
       this.memoryToolCalls.push({ task: parts[2]!, op: parts[5]!, memoryId: parts[4], body: b });
-      return send(res, 200,
+      return send(
+        res,
+        200,
         parts[5] === "request-removal"
-          ? { removed_directly: false, request_id: "mcr_fake_1", status: "pending", untrusted_source: false, message: "queued" }
+          ? {
+              removed_directly: false,
+              request_id: "mcr_fake_1",
+              status: "pending",
+              untrusted_source: false,
+              message: "queued",
+            }
           : { memory_id: parts[4], version: 2, authority: "directive", status: "active" },
       );
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "memories" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "memories" && parts.length === 4) {
       this.memoriesAsked.push(parts[2]!);
       const lim = Number(url.searchParams.get("limit") || "10") || 10;
       const slice = this.memories.slice(0, lim);
@@ -818,30 +822,15 @@ export class FakeCore {
         truncated: this.memories.length > slice.length,
       });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "memories" &&
-      parts.length === 5
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "memories" && parts.length === 5) {
       const m = this.memories.find((x) => x.memory_id === parts[4]);
       return m ? send(res, 200, m) : send(res, 404, { detail: "unknown memory" });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "skills" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "skills" && parts.length === 4) {
       this.skillsAsked.push(parts[2]!);
       return send(res, 200, this.skills);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "skills" &&
-      parts[4] === "load"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "skills" && parts[4] === "load") {
       const b = await body(req);
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
@@ -851,12 +840,7 @@ export class FakeCore {
       const sk = this.skills.find((x) => x.slug === b?.slug);
       return sk ? send(res, 200, sk) : send(res, 404, { detail: "unknown skill" });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "artifacts" &&
-      parts.length === 5
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "artifacts" && parts.length === 5) {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
         return send(res, 409, { detail: "task is no longer active" });
@@ -865,12 +849,7 @@ export class FakeCore {
       if (!art) return send(res, 404, { detail: "unknown artifact" });
       return send(res, 200, { ...art, open_comments: [], chunks: [] });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "artifacts" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "artifacts" && parts.length === 4) {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
         return send(res, 409, { detail: "task is no longer active" });
@@ -899,12 +878,7 @@ export class FakeCore {
       this.artifacts.set(id, rec);
       return send(res, 201, rec);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "artifacts" &&
-      parts[5] === "revise"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "artifacts" && parts[5] === "revise") {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
         return send(res, 409, { detail: "task is no longer active" });
@@ -933,12 +907,7 @@ export class FakeCore {
       this.artifacts.set(id, rec);
       return send(res, 201, rec);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts.length === 4) {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
         return send(res, 409, { detail: "task is no longer active" });
@@ -972,32 +941,17 @@ export class FakeCore {
       const ran = this.scenarioRuns.some((r) => r.slug === "fund-net-irr");
       return send(res, 200, { missing: ran || !/net irr/i.test(text) ? [] : this.missingFigures });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "calculators" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "calculators" && parts.length === 4) {
       return send(res, 200, this.taskCalculators);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts[4] === "list"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts[4] === "list") {
       return send(res, 200, {
         calculators: this.taskCalculators,
         count: this.taskCalculators.length,
         label_ids: [],
       });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts[4] === "run"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts[4] === "run") {
       const b = (await body(req)) ?? {};
       this.scenarioRuns.push(b);
       return send(res, 200, {
@@ -1011,30 +965,20 @@ export class FakeCore {
         label_ids: [],
       });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts.length === 5
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "scenarios" && parts.length === 5) {
       const rec = this.scenarios.get(parts[4]!);
       if (!rec) return send(res, 404, { detail: "calculator not found" });
       return send(res, 200, rec);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts[5] === "update"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts[5] === "update") {
       const prev = this.scenarios.get(parts[4]!);
       if (!prev) return send(res, 404, { detail: "calculator not found" });
       const b = await body(req);
       const id = `art_sc_${++this.n}`;
-      const nextDoc = (b?.document ?? { ...prev.document, ...(b?.title ? { title: b.title } : {}) }) as Record<
-        string,
-        unknown
-      >;
+      const nextDoc = (b?.document ?? {
+        ...prev.document,
+        ...(b?.title ? { title: b.title } : {}),
+      }) as Record<string, unknown>;
       const rec = {
         ...prev,
         scenario_id: id,
@@ -1047,32 +991,17 @@ export class FakeCore {
       this.scenarios.set(id, rec);
       return send(res, 201, rec);
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "calculators" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "calculators" && parts.length === 4) {
       return send(res, 200, this.taskCalculators);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts[4] === "list"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts[4] === "list") {
       return send(res, 200, {
         calculators: this.taskCalculators,
         count: this.taskCalculators.length,
         label_ids: [],
       });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "scenarios" &&
-      parts[4] === "run"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "scenarios" && parts[4] === "run") {
       const b = (await body(req)) ?? {};
       this.scenarioRuns.push(b);
       return send(res, 200, {
@@ -1086,14 +1015,9 @@ export class FakeCore {
         label_ids: [],
       });
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "diagrams" &&
-      parts.length === 4
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "diagrams" && parts.length === 4) {
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
-      const latest = new Map<string, (typeof this.diagrams extends Map<string, infer V> ? V : never)>();
+      const latest = new Map<string, typeof this.diagrams extends Map<string, infer V> ? V : never>();
       for (const rec of this.diagrams.values()) {
         const cur = latest.get(rec.series_id);
         if (!cur || rec.version > cur.version) latest.set(rec.series_id, rec);
@@ -1102,25 +1026,20 @@ export class FakeCore {
         (d) => !q || d.title.toLowerCase().includes(q) || d.description.toLowerCase().includes(q),
       );
       const items = matched.map((d) => ({
-          diagram_id: d.diagram_id,
-          series_id: d.series_id,
-          version: d.version,
-          title: d.title,
-          description: d.description,
-          node_count: d.summary.node_count,
-          edge_count: d.summary.edge_count,
-          url: d.url,
-          created_at: new Date().toISOString(),
-        }));
+        diagram_id: d.diagram_id,
+        series_id: d.series_id,
+        version: d.version,
+        title: d.title,
+        description: d.description,
+        node_count: d.summary.node_count,
+        edge_count: d.summary.edge_count,
+        url: d.url,
+        created_at: new Date().toISOString(),
+      }));
       const labelIds = [...new Set(matched.flatMap((d) => d.label_ids ?? []))].sort((a, b) => a - b);
       return send(res, 200, { diagrams: items, count: items.length, label_ids: labelIds });
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "diagrams" &&
-      parts.length === 4
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "diagrams" && parts.length === 4) {
       const t = this.tasks.get(parts[2]!);
       if (!t || t.status !== "running") {
         return send(res, 409, { detail: "task is no longer active" });
@@ -1148,22 +1067,12 @@ export class FakeCore {
       this.diagrams.set(id, rec);
       return send(res, 201, rec);
     }
-    if (
-      req.method === "GET" &&
-      parts[1] === "tasks" &&
-      parts[3] === "diagrams" &&
-      parts.length === 5
-    ) {
+    if (req.method === "GET" && parts[1] === "tasks" && parts[3] === "diagrams" && parts.length === 5) {
       const rec = this.diagrams.get(parts[4]!);
       if (!rec) return send(res, 404, { detail: "diagram not found" });
       return send(res, 200, rec);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "diagrams" &&
-      parts[5] === "update"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "diagrams" && parts[5] === "update") {
       const prev = this.diagrams.get(parts[4]!);
       if (!prev) return send(res, 404, { detail: "diagram not found" });
       const b = (await body(req)) ?? {};
@@ -1202,13 +1111,20 @@ export class FakeCore {
       return send(
         res,
         200,
-        tok ? { configured: true, token: tok } : { configured: false, token: "", blocked_reason: "not_connected" },
+        tok
+          ? { configured: true, token: tok }
+          : { configured: false, token: "", blocked_reason: "not_connected" },
       );
     }
     if (req.method === "POST" && parts[1] === "bus-events" && parts[2] === "emit") {
       const b = (await body(req)) ?? {};
       this.emittedBusEvents.push(b);
-      return send(res, 200, { ok: true, duplicate: false, bus_event_id: `bev_${++this.n}`, event_type: b.event_type });
+      return send(res, 200, {
+        ok: true,
+        duplicate: false,
+        bus_event_id: `bev_${++this.n}`,
+        event_type: b.event_type,
+      });
     }
     if (parts[1] === "tasks" && parts[3] === "workflow-state") {
       if (req.method === "GET" && parts.length === 4) {
@@ -1242,7 +1158,11 @@ export class FakeCore {
         const b = (await body(req)) ?? {};
         const item = { item_id: `dig_${++this.n}`, ...b };
         this.digestItems.push(item);
-        return send(res, 200, { ok: true, item_id: item.item_id, relevance_score: Number(b.relevance_score ?? 60) });
+        return send(res, 200, {
+          ok: true,
+          item_id: item.item_id,
+          relevance_score: Number(b.relevance_score ?? 60),
+        });
       }
       if (req.method === "GET" && parts[4] === "feedback") {
         return send(res, 200, { feedback: [] });
@@ -1250,8 +1170,15 @@ export class FakeCore {
     }
     if (req.method === "POST" && url.pathname === "/v1/tasks/at-work") {
       const { after, limit } = (await body(req)) as { after: string; limit: number };
-      const ids = [...this.tasks.values()].filter((t) => t.status === "running" && !t.parent_task_id).map((t) => t.task_id);
-      return send(res, 200, { task_ids: ids.sort().filter((id) => id > after).slice(0, limit) });
+      const ids = [...this.tasks.values()]
+        .filter((t) => t.status === "running" && !t.parent_task_id)
+        .map((t) => t.task_id);
+      return send(res, 200, {
+        task_ids: ids
+          .sort()
+          .filter((id) => id > after)
+          .slice(0, limit),
+      });
     }
     if (req.method === "POST" && url.pathname === "/v1/tasks/lost") {
       const { task_ids: ids } = (await body(req)) as { task_ids: string[] };
@@ -1261,7 +1188,9 @@ export class FakeCore {
     }
     if (req.method === "POST" && url.pathname === "/v1/tasks/stopped") {
       const { task_ids: ids } = (await body(req)) as { task_ids: string[] };
-      const stopped = ids.filter((id) => this.tasks.get(id)?.status === "cancelled").map((id) => [id, this.stoppedAgo.get(id) ?? 0]);
+      const stopped = ids
+        .filter((id) => this.tasks.get(id)?.status === "cancelled")
+        .map((id) => [id, this.stoppedAgo.get(id) ?? 0]);
       return send(res, 200, { stopped: Object.fromEntries(stopped) });
     }
     if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "reopen") {
@@ -1274,11 +1203,7 @@ export class FakeCore {
       this.reopened.push(t.task_id);
       return send(res, 200, t);
     }
-    if (
-      req.method === "POST" &&
-      parts[1] === "tasks" &&
-      parts[3] === "status"
-    ) {
+    if (req.method === "POST" && parts[1] === "tasks" && parts[3] === "status") {
       const { status, usage } = await body(req);
       this.statuses.push({ task: parts[2]!, status, ...(usage ? { usage } : {}) });
       const t = this.tasks.get(parts[2]!);
@@ -1290,12 +1215,8 @@ export class FakeCore {
 }
 
 type ToolReply = { text: string; meta?: Record<string, unknown>; isError?: boolean };
-type ToolImpl = (
-  args: any,
-  token: { task: string; tool: string },
-) => ToolReply | Promise<ToolReply>;
+type ToolImpl = (args: any, token: { task: string; tool: string }) => ToolReply | Promise<ToolReply>;
 
-/** An MCP server that checks our fake tokens name the exact tool, and returns Conclave metadata. */
 export class FakeMcp {
   scenarios = new Map<
     string,
@@ -1347,16 +1268,10 @@ export class FakeMcp {
   url = "";
   calls: { tool: string; task: string; args: unknown }[] = [];
   readonly name: string;
-  private readonly tools: Record<
-    string,
-    { schema: z.ZodRawShape; impl: ToolImpl }
-  >;
+  private readonly tools: Record<string, { schema: z.ZodRawShape; impl: ToolImpl }>;
   private server: Server;
 
-  constructor(
-    name: string,
-    tools: Record<string, { schema: z.ZodRawShape; impl: ToolImpl }>,
-  ) {
+  constructor(name: string, tools: Record<string, { schema: z.ZodRawShape; impl: ToolImpl }>) {
     this.name = name;
     this.tools = tools;
     this.server = createServer((req, res) => void this.handle(req, res));
@@ -1372,9 +1287,7 @@ export class FakeMcp {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse) {
-    const [, task, tool] = (req.headers.authorization ?? "")
-      .replace("Bearer ", "")
-      .split("|");
+    const [, task, tool] = (req.headers.authorization ?? "").replace("Bearer ", "").split("|");
     if (!task || !tool?.startsWith(`${this.name}.`)) {
       res.writeHead(401).end();
       return;
@@ -1385,10 +1298,7 @@ export class FakeMcp {
         name,
         { description: `${this.name} ${name}`, inputSchema: def.schema },
         async (args: any) => {
-          if (
-            tool !== `${this.name}.${name}` &&
-            !tool.endsWith(".list_files")
-          ) {
+          if (tool !== `${this.name}.${name}` && !tool.endsWith(".list_files")) {
             return {
               content: [{ type: "text" as const, text: "refused: wrong tool" }],
               isError: true,

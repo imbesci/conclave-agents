@@ -4,12 +4,23 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { describe, expect, it } from "vitest";
 import { slidePackRules, slidePacksSummary } from "../src/slide-packs.ts";
-import { conclaveExtension, ConclaveTask, EAGER_LEAD_TOOLS, MAX_TOOL_IMAGES_PER_TURN, pruneToolImages, REPLAY_SAFE_TOOLS } from "../src/extension.ts";
+import {
+  conclaveExtension,
+  ConclaveTask,
+  EAGER_LEAD_TOOLS,
+  MAX_TOOL_IMAGES_PER_TURN,
+  pruneToolImages,
+  REPLAY_SAFE_TOOLS,
+} from "../src/extension.ts";
 import { McpBridge } from "../src/mcp.ts";
 import type { TaskSlidePackCatalogItem } from "../src/core.ts";
 
 const oneLine = (raw: string | undefined, maxLen: number): string =>
-  (raw ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, maxLen);
+  (raw ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/ {2,}/g, " ")
+    .trim()
+    .slice(0, maxLen);
 
 const SAMPLE_PACKS: TaskSlidePackCatalogItem[] = [
   {
@@ -81,19 +92,31 @@ describe("slide-packs context helpers", () => {
       for await (const c of req) chunks.push(c as Buffer);
       const parsed = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
       const mcp = new McpServer({ name: "img-test", version: "0" });
-      mcp.registerTool(
-        "office_preview_slides",
-        { description: "preview", inputSchema: {} },
-        async () => ({
-          content: [
-            { type: "text" as const, text: JSON.stringify({ slide_count: 1, qa: { score: 100, passed: true } }) },
-            { type: "image" as const, data: tinyPngB64, mimeType: "image/png" },
-            { type: "image" as const, data: "bad", mimeType: "image/svg+xml" },
-          ],
-          _meta: { conclave: { label_ids: [3], server: "sandbox", epoch: 1, task_id: "t1", artifact_ids: [], status: "ok", approval_id: null } },
-        }),
-      );
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      mcp.registerTool("office_preview_slides", { description: "preview", inputSchema: {} }, async () => ({
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({ slide_count: 1, qa: { score: 100, passed: true } }),
+          },
+          { type: "image" as const, data: tinyPngB64, mimeType: "image/png" },
+          { type: "image" as const, data: "bad", mimeType: "image/svg+xml" },
+        ],
+        _meta: {
+          conclave: {
+            label_ids: [3],
+            server: "sandbox",
+            epoch: 1,
+            task_id: "t1",
+            artifact_ids: [],
+            status: "ok",
+            approval_id: null,
+          },
+        },
+      }));
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
       res.on("close", () => {
         void transport.close();
         void mcp.close();
@@ -105,13 +128,11 @@ describe("slide-packs context helpers", () => {
     const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/mcp`;
     try {
       const bridge = new McpBridge({ sandbox: url });
-      // Built-in sandbox preserves valid PNG/JPEG ImageContent and filters out SVG
       const resBuiltin = await bridge.call("sandbox", "office_preview_slides", {}, "tok");
       expect(resBuiltin.isError).toBe(false);
       expect(resBuiltin.images).toEqual([{ type: "image", data: tinyPngB64, mimeType: "image/png" }]);
       expect(resBuiltin.conclave?.label_ids).toEqual([3]);
 
-      // Non-builtin external connector drops ALL ImageContent blocks and strips _meta.conclave
       const resExt = await bridge.call("vendor_ext", "office_preview_slides", {}, "tok", undefined, {
         url,
         authType: "none",
@@ -132,7 +153,15 @@ describe("slide-packs context helpers", () => {
         text: '{"slide_count":1,"qa":{"score":100,"passed":true}}',
         images: [{ type: "image" as const, data: tinyPngB64, mimeType: "image/png" as const }],
         isError: false,
-        conclave: { label_ids: [5], server: "sandbox", epoch: 1, task_id: "t1", artifact_ids: [], status: "ok" as const, approval_id: null },
+        conclave: {
+          label_ids: [5],
+          server: "sandbox",
+          epoch: 1,
+          task_id: "t1",
+          artifact_ids: [],
+          status: "ok" as const,
+          approval_id: null,
+        },
       }),
     } as unknown as McpBridge;
     const fakeCore = {
@@ -140,7 +169,14 @@ describe("slide-packs context helpers", () => {
       recordTaskStep: async () => {},
     } as never;
     const { extension } = conclaveExtension(
-      [{ server: "sandbox", name: "office_preview_slides", description: "preview", inputSchema: { type: "object", properties: {} } }],
+      [
+        {
+          server: "sandbox",
+          name: "office_preview_slides",
+          description: "preview",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
       { core: fakeCore, bridge: fakeBridge, parks: {} as never, workflowId: "wf" },
     );
     const previewTool = (extension.tools as unknown as { name: string; execute: Function }[]).find(
@@ -175,10 +211,24 @@ describe("slide-packs context helpers", () => {
     const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" as const };
     const msgs = [
       { role: "user" as const, content: [{ type: "text" as const, text: "Check deck" }, img], timestamp: 1 },
-      { role: "assistant" as const, content: [{ type: "text" as const, text: "Checking slide 1-6" }], timestamp: 2 },
-      { role: "toolResult" as const, toolCallId: "c1", toolName: "sandbox__office_preview_slides", content: [{ type: "text" as const, text: "batch 1" }, img, img, img], isError: false, timestamp: 3 },
-      { role: "assistant" as const, content: [{ type: "text" as const, text: "Checking remaining 24 slides in parallel" }], timestamp: 4 },
-      // 4 parallel tool results of 6 images each = 24 images in the current turn (must be capped to 12)
+      {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "Checking slide 1-6" }],
+        timestamp: 2,
+      },
+      {
+        role: "toolResult" as const,
+        toolCallId: "c1",
+        toolName: "sandbox__office_preview_slides",
+        content: [{ type: "text" as const, text: "batch 1" }, img, img, img],
+        isError: false,
+        timestamp: 3,
+      },
+      {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "Checking remaining 24 slides in parallel" }],
+        timestamp: 4,
+      },
       ...Array.from({ length: 4 }, (_, i) => ({
         role: "toolResult" as const,
         toolCallId: `p${i}`,
@@ -191,19 +241,18 @@ describe("slide-packs context helpers", () => {
 
     const res = pruneToolImages(msgs as never);
     expect(res.changed).toBe(true);
-    // User image untouched
     expect((res.messages[0].content as unknown[]).filter((c: any) => c.type === "image")).toHaveLength(1);
-    // Earlier-turn toolResult images stripped with notice
     const oldTr = (res.messages[2] as unknown as { content: { type: string; text?: string }[] }).content;
     expect(oldTr.filter((c) => c.type === "image")).toHaveLength(0);
     expect(oldTr.some((c) => c.type === "text" && c.text?.includes("earlier slide preview"))).toBe(true);
-    // Current-turn toolResult images strictly capped at MAX_TOOL_IMAGES_PER_TURN (12)
     const currentImgs = res.messages
       .slice(4)
       .flatMap((m) => (Array.isArray(m.content) ? (m.content as readonly unknown[]) : []))
       .filter((c: any) => c.type === "image");
     expect(currentImgs).toHaveLength(MAX_TOOL_IMAGES_PER_TURN);
-    const lastTr = (res.messages[res.messages.length - 1] as unknown as { content: { type: string; text?: string }[] }).content;
+    const lastTr = (
+      res.messages[res.messages.length - 1] as unknown as { content: { type: string; text?: string }[] }
+    ).content;
     expect(lastTr.some((c) => c.type === "text" && c.text?.includes("per-turn limit"))).toBe(true);
   });
 });

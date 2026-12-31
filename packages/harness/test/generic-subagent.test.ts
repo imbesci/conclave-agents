@@ -1,11 +1,15 @@
-/** The one kind of subagent a lead delegates to: what it inherits, how it is narrowed, told, timed and wound up. */
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createModels, type Message as ModelMessage } from "@earendil-works/pi-ai";
 import { stream as bedrockStream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import { AGENTS, serversOf, toolMatches } from "@conclave/agent-defs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -31,13 +35,22 @@ let sandbox: FakeMcp;
 beforeAll(async () => {
   core = await new FakeCore().start();
   store1 = await new FakeMcp("store1", {
-    search: { schema: { query: z.string() }, impl: ({ query }) => ({ text: JSON.stringify({ items: [{ id: query }] }) }) },
+    search: {
+      schema: { query: z.string() },
+      impl: ({ query }) => ({ text: JSON.stringify({ items: [{ id: query }] }) }),
+    },
     get: { schema: { record_id: z.string() }, impl: () => ({ text: "{}" }) },
   }).start();
   const ok = { schema: {}, impl: () => ({ text: "{}" }) };
   sandbox = await new FakeMcp("sandbox", {
-    python: { schema: { code: z.string() }, impl: () => ({ text: JSON.stringify({ items: [{ stdout: "42" }] }) }) },
-    seed_from_parent: { schema: { paths: z.array(z.string()) }, impl: ({ paths }) => ({ text: JSON.stringify({ paths }) }) },
+    python: {
+      schema: { code: z.string() },
+      impl: () => ({ text: JSON.stringify({ items: [{ stdout: "42" }] }) }),
+    },
+    seed_from_parent: {
+      schema: { paths: z.array(z.string()) },
+      impl: ({ paths }) => ({ text: JSON.stringify({ paths }) }),
+    },
     export: ok,
     reset: ok,
     release: ok,
@@ -93,16 +106,19 @@ const say = (words: string) => fauxAssistantMessage([fauxText(words)]);
 const use = (name: string, args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: "toolUse" });
 
-/** The files a run was kept in. */
 const filesOf = (d: RunDeps) =>
   readdirSync(d.harnessDir, { recursive: true, encoding: "utf8" })
     .map((f) => join(d.harnessDir, f))
     .filter((f) => statSync(f).isFile());
 
-/** Plays a lead that delegates once with `args`, lets `child` play the subagent, and records every turn either of them had. */
 function play(d: RunDeps, args: Record<string, unknown>, child: (turn: Turn) => Reply = () => say("Done.")) {
   const turns: { lead: Turn[]; child: Turn[] } = { lead: [], child: [] };
-  const respond = (ctx: { messages: readonly unknown[] }, _options: unknown, _state: unknown, model: { id: string }) => {
+  const respond = (
+    ctx: { messages: readonly unknown[] },
+    _options: unknown,
+    _state: unknown,
+    model: { id: string },
+  ) => {
     const messages = ctx.messages as Message[];
     const offered = new Set<string>();
     for (const m of messages.filter((m) => m.role === "system")) {
@@ -129,33 +145,51 @@ function play(d: RunDeps, args: Record<string, unknown>, child: (turn: Turn) => 
   return turns;
 }
 
-/** One whole run of that. `scope` is the lead's, when it isn't its role's. */
-async function delegate(args: Record<string, unknown>, child?: (turn: Turn) => Reply, d = deps(), scope?: string[]) {
+async function delegate(
+  args: Record<string, unknown>,
+  child?: (turn: Turn) => Reply,
+  d = deps(),
+  scope?: string[],
+) {
   const turns = play(d, args, child);
   const task = core.root("lead");
   if (scope) task.scope = scope;
-  const out = await runHarness({ rootTaskId: task.task_id, prompt: "Build it all", workflowId: `wf-${task.task_id}` }, d);
+  const out = await runHarness(
+    { rootTaskId: task.task_id, prompt: "Build it all", workflowId: `wf-${task.task_id}` },
+    d,
+  );
   const childTask = [...core.tasks.values()].find((t) => t.parent_task_id === task.task_id);
   return { out, turns, task, childTask, d, steps: await d.state.listSteps(task.task_id) };
 }
 
-/** The messages pi-ai sends to Bedrock for `messages`, taken just before they leave. */
 async function toBedrock(messages: ModelMessage[]) {
   const model = {
-    id: "anthropic.claude-sonnet-5-5-v1:0", name: "Claude", api: "bedrock-converse-stream", provider: "amazon-bedrock",
-    baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com", reasoning: true, input: ["text"], contextWindow: 200_000,
-    maxTokens: 8_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    id: "anthropic.claude-sonnet-5-5-v1:0",
+    name: "Claude",
+    api: "bedrock-converse-stream",
+    provider: "amazon-bedrock",
+    baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 200_000,
+    maxTokens: 8_000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   } as const;
   let sent: { role: string; content: Record<string, unknown>[] }[] | undefined;
   const onPayload = (payload: unknown) => {
     sent = (payload as { messages: typeof sent }).messages;
     throw new Error("far enough");
   };
-  for await (const _ of bedrockStream(model as never, { messages } as never, { region: "us-east-1", onPayload } as never));
+  for await (const _ of bedrockStream(
+    model as never,
+    { messages } as never,
+    { region: "us-east-1", onPayload } as never,
+  ));
   if (!sent) throw new Error("nothing was built");
   return sent;
 }
-const alternates = (sent: { role: string }[]) => sent.every((m, i) => m.role === (i % 2 ? "assistant" : "user"));
+const alternates = (sent: { role: string }[]) =>
+  sent.every((m, i) => m.role === (i % 2 ? "assistant" : "user"));
 
 describe("the generic subagent", () => {
   it("is the one role a lead delegates to, and matches any tool", () => {
@@ -168,10 +202,12 @@ describe("the generic subagent", () => {
 
   it("gets every tool of the lead's scope, a dynamic connector's too, and none that is switched off", () => {
     const d = deps();
-    const tools = ["store1.search", "sandbox.python", "netsuite.list_invoices", "actions.email_send"].map((full) => {
-      const [server, name] = full.split(".") as [string, string];
-      return { server, name, description: full, inputSchema: { type: "object" as const, properties: {} } };
-    });
+    const tools = ["store1.search", "sandbox.python", "netsuite.list_invoices", "actions.email_send"].map(
+      (full) => {
+        const [server, name] = full.split(".") as [string, string];
+        return { server, name, description: full, inputSchema: { type: "object" as const, properties: {} } };
+      },
+    );
     const { toolsFor, extension } = conclaveExtension(tools as never, {
       core: d.core,
       bridge: d.bridge,
@@ -188,7 +224,9 @@ describe("the generic subagent", () => {
     expect(names(all), "a subagent has none of its own").not.toContain("delegate");
     expect(names(undefined), "without core's word for what the lead has").toEqual([]);
     expect(names([])).toEqual([]);
-    expect(extension.tools!.map((t) => t.name)).toEqual(expect.arrayContaining([...every, "actions__email_send", "memory__read"]));
+    expect(extension.tools!.map((t) => t.name)).toEqual(
+      expect.arrayContaining([...every, "actions__email_send", "memory__read"]),
+    );
     expect(names(["netsuite.*", "sandbox.*"])).toEqual(["sandbox__python", "netsuite__list_invoices"]);
     expect(toolsFor("lead", ["store1.*"]).map((t) => t.name)).toContain("delegate");
     expect(toolsFor("lead", []).map((t) => t.name)).not.toContain("delegate");
@@ -208,9 +246,16 @@ describe("the generic subagent", () => {
       t.answers ? say("Built.") : use("sandbox__python", { code: "6*7" }),
     );
     expect(out).toMatchObject({ kind: "done", text: "All in." });
-    expect(childTask).toMatchObject({ agent_role: "subagent", title: "Build Q4 Credit Deck", scope: [...task.scope].sort() });
-    expect(turns.child[0]!.offered).toEqual(expect.arrayContaining(["store1__search", "sandbox__python", "sandbox__seed_from_parent"]));
-    for (const name of ["delegate", "sandbox__reset", "sandbox__release"]) expect(turns.child[0]!.offered).not.toContain(name);
+    expect(childTask).toMatchObject({
+      agent_role: "subagent",
+      title: "Build Q4 Credit Deck",
+      scope: [...task.scope].sort(),
+    });
+    expect(turns.child[0]!.offered).toEqual(
+      expect.arrayContaining(["store1__search", "sandbox__python", "sandbox__seed_from_parent"]),
+    );
+    for (const name of ["delegate", "sandbox__reset", "sandbox__release"])
+      expect(turns.child[0]!.offered).not.toContain(name);
     expect(turns.child[0]!.asked).toBe("Do the piece");
     expect(sandbox.calls).toContainEqual({ tool: "python", task: childTask!.task_id, args: { code: "6*7" } });
     expect(turns.lead[1]!.last).toContain("Built.");
@@ -232,7 +277,9 @@ describe("the generic subagent", () => {
     expect(turns.lead[0]!.offered, "a lead needn't search for it").toContain("delegate");
     expect(turns.lead[0]!.offered).not.toContain("sandbox__seed_from_parent");
     const [first, second, third] = turns.child;
-    expect(first!.offered).toEqual(expect.arrayContaining(["tool_search", "sandbox__python", "sandbox__seed_from_parent"]));
+    expect(first!.offered).toEqual(
+      expect.arrayContaining(["tool_search", "sandbox__python", "sandbox__seed_from_parent"]),
+    );
     expect(first!.offered).toContain("store1__search");
     expect(first!.offered).not.toContain("store1__get");
     expect(first!.system).toContain("<available_tools>");
@@ -247,9 +294,12 @@ describe("the generic subagent", () => {
       undefined,
       deps({ toolDiscovery: "deferred" }),
     );
-    // Files to start from need the tool that copies them.
     expect(childTask!.scope).toEqual(["sandbox.python", "sandbox.seed_from_parent", "store1.search"]);
-    expect(turns.child[0]!.offered).toEqual(["sandbox__python", "sandbox__seed_from_parent", "store1__search"]);
+    expect(turns.child[0]!.offered).toEqual([
+      "sandbox__python",
+      "sandbox__seed_from_parent",
+      "store1__search",
+    ]);
 
     const whole = await delegate({ title: "One server", allowed_tools: ["store1"] });
     expect(whole.turns.child[0]!.offered).toEqual(["store1__get", "store1__search"]);
@@ -259,25 +309,60 @@ describe("the generic subagent", () => {
 
   it.each([
     ["a misspelled one", ["store1.search", "stroe1__get", "sandbox"], undefined, "stroe1__get"],
-    ["several, and one that is only a server", ["erp", "store1.get", " store1.find "], undefined, "erp, store1.find"],
-    ["one the lead doesn't have", ["store1.search", "artifacts.create"], ["store1.*", "artifacts.read"], "artifacts.create"],
-    ["one of a sandbox the lead doesn't have", ["store1.search", "sandbox.seed_from_parent"], ["store1.*"], "sandbox.seed_from_parent"],
-  ])("isn't started when allowed_tools names %s, and the lead learns which", async (_, allowed_tools, scope, wrong) => {
-    const { out, turns, childTask, steps, d, task } = await delegate({ title: "Typo", allowed_tools }, undefined, deps(), scope);
-    expect(out).toMatchObject({ kind: "done", text: "All in." });
-    expect(childTask).toBeUndefined();
-    expect(turns.child).toEqual([]);
-    expect(turns.lead[1]!.last).toContain(`allowed_tools names tools you don't have: ${wrong}. No subagent was started.`);
-    expect(steps).toMatchObject([
-      { tool: "delegate.subagent", title: "Typo", status: "failed", error: `allowed_tools names tools you don't have: ${wrong}.` },
-    ]);
-    expect(steps[0]!.childTaskId).toBeUndefined();
-    expect(await d.state.listSteps(task.task_id)).toHaveLength(1);
-  });
+    [
+      "several, and one that is only a server",
+      ["erp", "store1.get", " store1.find "],
+      undefined,
+      "erp, store1.find",
+    ],
+    [
+      "one the lead doesn't have",
+      ["store1.search", "artifacts.create"],
+      ["store1.*", "artifacts.read"],
+      "artifacts.create",
+    ],
+    [
+      "one of a sandbox the lead doesn't have",
+      ["store1.search", "sandbox.seed_from_parent"],
+      ["store1.*"],
+      "sandbox.seed_from_parent",
+    ],
+  ])(
+    "isn't started when allowed_tools names %s, and the lead learns which",
+    async (_, allowed_tools, scope, wrong) => {
+      const { out, turns, childTask, steps, d, task } = await delegate(
+        { title: "Typo", allowed_tools },
+        undefined,
+        deps(),
+        scope,
+      );
+      expect(out).toMatchObject({ kind: "done", text: "All in." });
+      expect(childTask).toBeUndefined();
+      expect(turns.child).toEqual([]);
+      expect(turns.lead[1]!.last).toContain(
+        `allowed_tools names tools you don't have: ${wrong}. No subagent was started.`,
+      );
+      expect(steps).toMatchObject([
+        {
+          tool: "delegate.subagent",
+          title: "Typo",
+          status: "failed",
+          error: `allowed_tools names tools you don't have: ${wrong}.`,
+        },
+      ]);
+      expect(steps[0]!.childTaskId).toBeUndefined();
+      expect(await d.state.listSteps(task.task_id)).toHaveLength(1);
+    },
+  );
 
   it("may be limited to any tool the lead has, also the one that copies the lead's files", async () => {
-    const { childTask } = await delegate({ title: "Copy", allowed_tools: ["sandbox__seed_from_parent", "store1"] });
-    expect(childTask!.scope).toEqual(["sandbox.seed_from_parent", ...core.root("lead").scope.filter((t) => t.startsWith("store1."))].sort());
+    const { childTask } = await delegate({
+      title: "Copy",
+      allowed_tools: ["sandbox__seed_from_parent", "store1"],
+    });
+    expect(childTask!.scope).toEqual(
+      ["sandbox.seed_from_parent", ...core.root("lead").scope.filter((t) => t.startsWith("store1."))].sort(),
+    );
   });
 
   it("doesn't run when core leaves it no tool at all, and the lead learns why", async () => {
@@ -288,80 +373,117 @@ describe("the generic subagent", () => {
       core.tasks.get(child.task_id)!.scope = [];
       return { ...child, scope: [] };
     };
-    const { out, turns, childTask, steps } = await delegate({ title: "Nothing left", allowed_tools: ["store1.search"] }, undefined, d);
+    const { out, turns, childTask, steps } = await delegate(
+      { title: "Nothing left", allowed_tools: ["store1.search"] },
+      undefined,
+      d,
+    );
     expect(out).toMatchObject({ kind: "done", text: "All in." });
     expect(turns.child).toEqual([]);
-    expect(turns.lead[1]!.last).toContain("allowed_tools left the subagent no permitted tools: store1.search.");
+    expect(turns.lead[1]!.last).toContain(
+      "allowed_tools left the subagent no permitted tools: store1.search.",
+    );
     expect(core.statuses).toContainEqual({ task: childTask!.task_id, status: "failed" });
-    expect(steps).toMatchObject([{ status: "failed", childTaskId: childTask!.task_id, error: expect.stringContaining("no permitted tools") }]);
+    expect(steps).toMatchObject([
+      {
+        status: "failed",
+        childTaskId: childTask!.task_id,
+        error: expect.stringContaining("no permitted tools"),
+      },
+    ]);
   });
 
   it("reads pinned notes unless it is limited to tools that leave them out", async () => {
     core.memories = [{ memory_id: "mem_1", title: "House view", body: "x".repeat(4000), created_by: "ana" }];
     const offered = async (allowed_tools?: string[]) => {
-      const { turns, childTask } = await delegate({ title: "Notes", ...(allowed_tools ? { allowed_tools } : {}) });
+      const { turns, childTask } = await delegate({
+        title: "Notes",
+        ...(allowed_tools ? { allowed_tools } : {}),
+      });
       expect(turns.lead[0]!.offered).toContain("memory__read");
       return { tools: turns.child[0]!.offered, scope: childTask!.scope };
     };
     expect((await offered()).tools).toContain("memory__read");
     expect(await offered(["store1.search"])).toEqual({ tools: ["store1__search"], scope: ["store1.search"] });
     for (const name of ["memory.read", "memory__read"]) {
-      expect((await offered(["store1.search", name])).tools, name).toEqual(["memory__read", "store1__search"]);
+      expect((await offered(["store1.search", name])).tools, name).toEqual([
+        "memory__read",
+        "store1__search",
+      ]);
     }
     for (const name of ["memory.*", "memory"]) {
-      expect((await offered(["store1.search", name])).tools, name).toEqual(["memory__list", "memory__read", "store1__search"]);
+      expect((await offered(["store1.search", name])).tools, name).toEqual([
+        "memory__list",
+        "memory__read",
+        "store1__search",
+      ]);
     }
   });
 
-  it.each(["now", "before its scope was kept with it"])("goes on with the same task and tools after a crash, as kept %s", async (when) => {
-    const d1 = deps();
-    const args = { title: "Narrow", allowed_tools: ["store1.search"] };
-    const stop = new AbortController();
-    const save = d1.state.upsertStep.bind(d1.state);
-    // The worker goes away once core has the task, and before there is a conversation for it.
-    d1.state.upsertStep = async (step) => {
-      await save(step);
-      if (!step.childTaskId) return;
-      stop.abort();
-      await new Promise((r) => setTimeout(r, 300));
-    };
-    play(d1, args);
-    const task = core.root("lead");
-    const input = { rootTaskId: task.task_id, prompt: "Build it all", workflowId: "wf-memo" };
-    await expect(runHarness(input, { ...d1, interrupted: stop.signal })).rejects.toBeInstanceOf(RunInterrupted);
-    d1.state.upsertStep = save;
-    const childId = [...core.tasks.values()].find((t) => t.parent_task_id === task.task_id)!.task_id;
+  it.each(["now", "before its scope was kept with it"])(
+    "goes on with the same task and tools after a crash, as kept %s",
+    async (when) => {
+      const d1 = deps();
+      const args = { title: "Narrow", allowed_tools: ["store1.search"] };
+      const stop = new AbortController();
+      const save = d1.state.upsertStep.bind(d1.state);
+      d1.state.upsertStep = async (step) => {
+        await save(step);
+        if (!step.childTaskId) return;
+        stop.abort();
+        await new Promise((r) => setTimeout(r, 300));
+      };
+      play(d1, args);
+      const task = core.root("lead");
+      const input = { rootTaskId: task.task_id, prompt: "Build it all", workflowId: "wf-memo" };
+      await expect(runHarness(input, { ...d1, interrupted: stop.signal })).rejects.toBeInstanceOf(
+        RunInterrupted,
+      );
+      d1.state.upsertStep = save;
+      const childId = [...core.tasks.values()].find((t) => t.parent_task_id === task.task_id)!.task_id;
 
-    const kept = `"conclave.delegate.child":{"taskId":"${childId}","scope":["store1.search"]}`;
-    const holding = filesOf(d1).filter((f) => readFileSync(f, "utf8").includes(kept));
-    expect(holding, "both in one memo").toHaveLength(1);
-    if (when !== "now") {
-      const older = readFileSync(holding[0]!, "utf8").replaceAll(kept, `"conclave.delegate.task":"${childId}"`);
-      writeFileSync(holding[0]!, older);
-    }
+      const kept = `"conclave.delegate.child":{"taskId":"${childId}","scope":["store1.search"]}`;
+      const holding = filesOf(d1).filter((f) => readFileSync(f, "utf8").includes(kept));
+      expect(holding, "both in one memo").toHaveLength(1);
+      if (when !== "now") {
+        const older = readFileSync(holding[0]!, "utf8").replaceAll(
+          kept,
+          `"conclave.delegate.task":"${childId}"`,
+        );
+        writeFileSync(holding[0]!, older);
+      }
 
-    const { leases, parks, steps, steers, harnessDir } = d1;
-    const d2 = deps({ leases, parks, steps, steers, harnessDir });
-    const turns = play(d2, args);
-    expect(await runHarness(input, d2)).toMatchObject({ kind: "done", text: "All in." });
-    expect(turns.child.map((t) => t.offered)).toEqual([["store1__search"]]);
-    expect([...core.tasks.values()].filter((t) => t.parent_task_id === task.task_id).map((t) => t.task_id)).toEqual([childId]);
-  });
+      const { leases, parks, steps, steers, harnessDir } = d1;
+      const d2 = deps({ leases, parks, steps, steers, harnessDir });
+      const turns = play(d2, args);
+      expect(await runHarness(input, d2)).toMatchObject({ kind: "done", text: "All in." });
+      expect(turns.child.map((t) => t.offered)).toEqual([["store1__search"]]);
+      expect(
+        [...core.tasks.values()].filter((t) => t.parent_task_id === task.task_id).map((t) => t.task_id),
+      ).toEqual([childId]);
+    },
+  );
 
   it("is told which of the lead's files to copy first, each once", async () => {
     const seed_paths = [" /work/q4.csv ", "/work/q4.csv", "", "/work/rates.parquet"];
     const { turns, childTask, steps } = await delegate({ title: "Use the data", seed_paths }, (t) =>
-      t.answers ? say("Ok.") : use("sandbox__seed_from_parent", { paths: ["/work/q4.csv", "/work/rates.parquet"] }),
+      t.answers
+        ? say("Ok.")
+        : use("sandbox__seed_from_parent", { paths: ["/work/q4.csv", "/work/rates.parquet"] }),
     );
     const { asked } = turns.child[0]!;
-    expect(asked).toMatch(/^<lead_workspace_files>\n[^]*`sandbox__seed_from_parent`[^]*<\/lead_workspace_files>\n\nDo the piece$/);
+    expect(asked).toMatch(
+      /^<lead_workspace_files>\n[^]*`sandbox__seed_from_parent`[^]*<\/lead_workspace_files>\n\nDo the piece$/,
+    );
     expect(asked).toContain('["/work/q4.csv","/work/rates.parquet"]');
     expect(sandbox.calls).toMatchObject([{ tool: "seed_from_parent", task: childTask!.task_id }]);
     expect(steps.find((s) => s.tool === "delegate.subagent")!.argsPreview).toBe("Do the piece");
 
     const without = await delegate({ title: "No sandbox", seed_paths, allowed_tools: ["store1.*"] });
     expect(without.turns.child[0]!.asked).toContain("you have no tool to open them");
-    expect((await delegate({ title: "Blank", seed_paths: [" "] })).turns.child[0]!.asked).toBe("Do the piece");
+    expect((await delegate({ title: "Blank", seed_paths: [" "] })).turns.child[0]!.asked).toBe(
+      "Do the piece",
+    );
   });
 
   it("runs on the lead's model unless the lead asks for the fast one", async () => {
@@ -370,7 +492,13 @@ describe("the generic subagent", () => {
       const models = createModels();
       models.setProvider(faux.provider);
       const model = { provider: "two-tiers", modelId: "big" };
-      return { models, model, specialistModel: { ...model, modelId: "small" }, faux, liveSwitchable: false } as ConclaveModels;
+      return {
+        models,
+        model,
+        specialistModel: { ...model, modelId: "small" },
+        faux,
+        liveSwitchable: false,
+      } as ConclaveModels;
     };
     const used = async (model_tier?: string) => {
       const args = { title: "Tier", ...(model_tier ? { model_tier } : {}) };
@@ -398,7 +526,11 @@ describe("the generic subagent", () => {
       expect([...times].sort()).toEqual(times);
     }
     const lead = steps.find((s) => s.tool === "delegate.subagent")!;
-    expect(lead).toMatchObject({ title: "Build Q4 Credit Deck", label: "Build Q4 Credit Deck", childTaskId: childTask!.task_id });
+    expect(lead).toMatchObject({
+      title: "Build Q4 Credit Deck",
+      label: "Build Q4 Credit Deck",
+      childTaskId: childTask!.task_id,
+    });
     const frames = core.streamEvents.filter((e) => e.tool === "delegate.subagent");
     expect(frames.every((e) => e.title === "Build Q4 Credit Deck" && e.label === e.title)).toBe(true);
     expect(core.streamEvents.find((e) => e.tool === "sandbox.python")).not.toHaveProperty("title");
@@ -417,13 +549,21 @@ describe("the generic subagent", () => {
     const { out, task, steps } = await delegate({ title: "Needs a yes" }, child, d);
     expect(out).toMatchObject({ kind: "asleep" });
     const began = Object.fromEntries(steps.map((s) => [s.tool, s.startedAt]));
-    expect(steps.map((s) => [s.status, s.endedAt])).toEqual([["waiting", undefined], ["waiting", undefined]]);
+    expect(steps.map((s) => [s.status, s.endedAt])).toEqual([
+      ["waiting", undefined],
+      ["waiting", undefined],
+    ]);
 
     core.toolGates.set("sandbox.python", { approvalId: "apr_t", status: "approved" });
     core.streamEvents = [];
     const { piTaskId } = (await d.state.lookup("apr_t"))!;
     const decisions = [{ approvalId: "apr_t", piTaskId, status: "approved" as const }];
-    const input = { rootTaskId: task.task_id, prompt: "Build it all", workflowId: `wf-${task.task_id}`, decisions };
+    const input = {
+      rootTaskId: task.task_id,
+      prompt: "Build it all",
+      workflowId: `wf-${task.task_id}`,
+      decisions,
+    };
     expect(await runHarness(input, d)).toMatchObject({ kind: "done", text: "All in." });
     for (const s of await d.state.listSteps(task.task_id)) {
       expect(s).toMatchObject({ status: "done", startedAt: began[s.tool], endedAt: expect.any(String) });
@@ -439,22 +579,24 @@ describe("the generic subagent", () => {
     def.maxTurns = 4;
     try {
       const { out, turns, d } = await delegate({ title: "Long one" }, (t) =>
-        t.last.includes("Do NOT call any tool") ? say("Here is what I have.") : use("store1__search", { query: "more" }),
+        t.last.includes("Do NOT call any tool")
+          ? say("Here is what I have.")
+          : use("store1__search", { query: "more" }),
       );
       expect(out).toMatchObject({ kind: "done", text: "All in." });
-      expect(turns.child.map((t) => /\[Turn limit\] (You have one round|This is your last turn)/.exec(t.last)?.[1])).toEqual([
-        undefined,
-        undefined,
-        "You have one round",
-        "This is your last turn",
-      ]);
+      expect(
+        turns.child.map(
+          (t) => /\[Turn limit\] (You have one round|This is your last turn)/.exec(t.last)?.[1],
+        ),
+      ).toEqual([undefined, undefined, "You have one round", "This is your last turn"]);
       expect(turns.lead[1]!.last).toContain("Here is what I have.");
       expect(turns.lead.some((t) => t.last.includes("[Turn limit]"))).toBe(false);
-      const stored = filesOf(d).map((f) => readFileSync(f, "utf8")).join("\n");
+      const stored = filesOf(d)
+        .map((f) => readFileSync(f, "utf8"))
+        .join("\n");
       expect(stored).toContain("Here is what I have.");
       expect(stored).not.toContain("[Turn limit]");
 
-      // Told inside the last tool result, so that on Bedrock no two turns in a row are the user's.
       for (const { messages } of turns.child.slice(2)) {
         const last = messages.at(-1)!;
         expect(last.role).toBe("toolResult");
@@ -501,7 +643,10 @@ describe("the generic subagent", () => {
     const cases: [ModelMessage[], ModelMessage[]][] = [
       [[user("Go")], [user("Go\n\nStop")]],
       [[user([words("Go"), image])], [user([words("Go"), image, words("\n\nStop")])]],
-      [[user("Go"), answer], [user("Go"), answer, { role: "user", content: [words("Stop")], timestamp: 9 } as ModelMessage]],
+      [
+        [user("Go"), answer],
+        [user("Go"), answer, { role: "user", content: [words("Stop")], timestamp: 9 } as ModelMessage],
+      ],
       [[], [{ role: "user", content: [words("Stop")], timestamp: 9 } as ModelMessage]],
     ];
     for (const [given, wanted] of cases) {

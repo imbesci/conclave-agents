@@ -1,4 +1,3 @@
-/** Register every agent definition with core. Idempotent; the worker also does this when it starts. */
 import { AGENTS, coreDefinition } from "./index.ts";
 
 export async function registerAgents(sessionUrl: string, headers: Record<string, string>): Promise<string[]> {
@@ -18,5 +17,7 @@ export async function registerAgents(sessionUrl: string, headers: Record<string,
 if (import.meta.main) {
   const url = process.env.CONCLAVE_SESSION_URL ?? "http://localhost:8101";
   const token = process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token";
-  console.log(await registerAgents(url, { authorization: `Bearer ${token}`, "x-conclave-service": "agents" }));
+  console.log(
+    await registerAgents(url, { authorization: `Bearer ${token}`, "x-conclave-service": "agents" }),
+  );
 }

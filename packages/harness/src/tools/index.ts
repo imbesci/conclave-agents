@@ -1,10 +1,3 @@
-/**
- * Manifest-driven core feature tools (`scenarios.*`, `diagrams.*`, `grids.*`, `monitors.*`,
- * `conclave.*`, `workflow_state.*`, `digest.*`, `events.emit`).
- *
- * Core serves the canonical tool schema manifest at `GET /v1/agent-tools/manifest`; `buildFeatureTools` compiles any
- * validated manifest into runnable `FeatureTool` registrations, with the byte-identical `manifest.json` fallback.
- */
 import { readFileSync } from "node:fs";
 import { toolMatches } from "@conclave/agent-defs";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -15,36 +8,30 @@ import { createLogger } from "../observability.ts";
 
 const toolsLog = createLogger("conclave.harness.tools");
 
-/** Words that are only for a run in which `tool` isn't turned off, so that nobody is told of what they can't use. */
 export type WordsIf = { tool: string; text: string };
 
 export type FeatureTool = {
-  /** `server.name`, e.g. `monitors.create`. The model sees `monitors__create`. */
   name: string;
   description: string;
-  /** Added to the description, each when its tool is on. */
   descriptionIf?: WordsIf[];
   parameters: ToolRegistration["parameters"];
-  /** `safe` only when running it twice changes nothing. */
   replay: "safe" | "unsafe";
-  /** What the activity log shows, in plain words. */
   label: (args: Record<string, unknown>) => string;
-  /** Optional custom gate arguments (e.g. SHA-256 digest instead of huge inline content). */
   gateArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
-  /** The tool's name in the activity log, for one that may be about somewhere else than the room that can read the log.
-   * Then the log never gets its arguments, result or errors either. */
   logAs?: string;
-  /** Optional custom args preview for activity logs. */
   argsPreview?: (args: Record<string, unknown>) => string | undefined;
   run: (
-    ctx: { core: CoreClient; task: { taskId: string; rootTaskId: string; role: string; spaceId: string; requestedBy: string }; callId: string },
+    ctx: {
+      core: CoreClient;
+      task: { taskId: string; rootTaskId: string; role: string; spaceId: string; requestedBy: string };
+      callId: string;
+    },
     args: Record<string, unknown>,
   ) => Promise<{
     value: JsonValue;
     detail?: string;
     labelIds?: number[];
     artifactIds?: string[];
-    /** Text that may name tools to use, such as a skill's instructions. Those it names are loaded. */
     names?: string;
   }>;
 };
@@ -52,7 +39,6 @@ export type FeatureTool = {
 export type AgentToolManifestEntry = {
   name: string;
   description: string;
-  /** `tool` can also be a part of a tool that has a switch of its own, such as `pages.store`. */
   description_if?: WordsIf[];
   replay: "safe" | "unsafe";
   method: "GET" | "POST" | "PUT" | "DELETE";
@@ -73,9 +59,14 @@ export type AgentToolManifestEntry = {
   label_template?: string;
 };
 
-/** `base` with the words for what is on, given the patterns of what is turned off. */
-export function withWordsIf(base: string, words: readonly WordsIf[] | undefined, off: readonly string[]): string {
-  return [base, ...(words ?? []).filter((w) => !off.some((p) => toolMatches(p, w.tool))).map((w) => w.text)].filter(Boolean).join(" ");
+export function withWordsIf(
+  base: string,
+  words: readonly WordsIf[] | undefined,
+  off: readonly string[],
+): string {
+  return [base, ...(words ?? []).filter((w) => !off.some((p) => toolMatches(p, w.tool))).map((w) => w.text)]
+    .filter(Boolean)
+    .join(" ");
 }
 
 const VALID_METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
@@ -110,7 +101,6 @@ const ALLOWED_REMOTE_NAMESPACES = new Set([
   "compliance",
 ]);
 
-/** Built-in canonical manifest loaded from `manifest.json` (byte-identical to core's `agent_tools_manifest.json`). */
 export const CORE_TOOL_MANIFEST: AgentToolManifestEntry[] = JSON.parse(
   readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 ) as AgentToolManifestEntry[];
@@ -131,7 +121,9 @@ function isValidManifestEntry(raw: unknown): raw is AgentToolManifestEntry {
     e.description.length > 0 &&
     (e.description_if === undefined ||
       (Array.isArray(e.description_if) &&
-        e.description_if.every((w) => typeof w?.tool === "string" && TOOL_NAME_RE.test(w.tool) && typeof w.text === "string"))) &&
+        e.description_if.every(
+          (w) => typeof w?.tool === "string" && TOOL_NAME_RE.test(w.tool) && typeof w.text === "string",
+        ))) &&
     (e.replay === "safe" || e.replay === "unsafe") &&
     typeof e.method === "string" &&
     VALID_METHODS.has(e.method) &&
@@ -145,14 +137,18 @@ function rethrowActionable(err: unknown, subject?: string): never {
   if (err instanceof CoreHttpError) {
     const detail = err.detail as { problems?: string[]; message?: string } | string | undefined;
     if (err.status === 409) {
-      // Preserve string 409s (task cancelled/stopped, epoch change) as CoreHttpError for handleCore409;
-      // unwrap only structured conflict payloads (e.g. diagram expected_version conflicts).
       if (detail && typeof detail === "object" && typeof detail.message === "string") {
         throw new Error(detail.message);
       }
       throw err;
     }
-    if (subject && detail && typeof detail === "object" && Array.isArray(detail.problems) && detail.problems.length) {
+    if (
+      subject &&
+      detail &&
+      typeof detail === "object" &&
+      Array.isArray(detail.problems) &&
+      detail.problems.length
+    ) {
       throw new Error(`${subject} — fix these problems and try again:\n- ${detail.problems.join("\n- ")}`);
     }
     if (detail && typeof detail === "object" && typeof detail.message === "string") {
@@ -169,7 +165,11 @@ function interpolate(tpl: string, args: Record<string, unknown>): string {
   return tpl.replace(/\{(\w+)\}/g, (_, k: string) => String(args[k] ?? "")).trim();
 }
 
-function formatDetail(mode: string | undefined, res: Record<string, unknown>, args: Record<string, unknown>): string | undefined {
+function formatDetail(
+  mode: string | undefined,
+  res: Record<string, unknown>,
+  args: Record<string, unknown>,
+): string | undefined {
   if (!mode) return undefined;
   if (mode.startsWith("count:")) {
     const [, field, unit] = mode.split(":");
@@ -181,7 +181,8 @@ function formatDetail(mode: string | undefined, res: Record<string, unknown>, ar
   if (mode.startsWith("arg:")) return String(args[mode.slice(4)] ?? "");
   if (mode.startsWith("literal:")) return interpolate(mode.slice(8), args);
   if (mode === "title_version") return `${res.title} (v${res.version})`;
-  if (mode === "diagram_read") return `${res.title} (v${res.version})${res.has_unsaved_live_edits ? " · live edits" : ""}`;
+  if (mode === "diagram_read")
+    return `${res.title} (v${res.version})${res.has_unsaved_live_edits ? " · live edits" : ""}`;
   if (mode === "scenario_run") {
     const n = Array.isArray(res.batch_results) ? res.batch_results.length : 0;
     return n > 0 ? `${res.title} v${res.version} · ${n} runs` : `${res.title} v${res.version}`;
@@ -191,7 +192,8 @@ function formatDetail(mode: string | undefined, res: Record<string, unknown>, ar
     const total = typeof res.files_matching === "number" ? res.files_matching : n;
     return total > n ? `${n} of ${total} files` : `${n} ${n === 1 ? "file" : "files"}`;
   }
-  if (mode === "monitor_create") return res.needs_confirmation ? "Waiting for the person to confirm" : "Watching";
+  if (mode === "monitor_create")
+    return res.needs_confirmation ? "Waiting for the person to confirm" : "Watching";
   if (mode === "wf_get") {
     const k = String(args.key ?? "").trim();
     return res.found ? k : `${k} (not set)`;
@@ -224,7 +226,8 @@ function buildFeatureRequest(
   const gateArgs: Record<string, unknown> = {};
   if (spec.required_path_param) {
     const val = String(args[spec.required_path_param] ?? "").trim();
-    if (validatePath && !val) throw new Error(spec.required_path_hint ?? `${spec.required_path_param} is empty.`);
+    if (validatePath && !val)
+      throw new Error(spec.required_path_hint ?? `${spec.required_path_param} is empty.`);
     path = path.replace(`{${spec.required_path_param}}`, encodeURIComponent(val));
     gateArgs[spec.required_path_param] = val;
   }
@@ -337,10 +340,12 @@ export function buildFeatureTools(manifest: AgentToolManifestEntry[]): FeatureTo
           return { value: out as unknown as JsonValue, detail: String(args.event_type ?? "") };
         }
 
-        const res = (await core.taskCall<Record<string, unknown>>(task.taskId, spec.method, req.path, req.body)) ?? {};
+        const res =
+          (await core.taskCall<Record<string, unknown>>(task.taskId, spec.method, req.path, req.body)) ?? {};
         const value = (spec.unwrap_field ? res[spec.unwrap_field] : res) as JsonValue;
         const labelIds = Array.isArray(res.label_ids) ? (res.label_ids as number[]) : undefined;
-        const artifactIds = spec.returns_artifact && typeof res.artifact_id === "string" ? [res.artifact_id] : undefined;
+        const artifactIds =
+          spec.returns_artifact && typeof res.artifact_id === "string" ? [res.artifact_id] : undefined;
         return {
           value,
           detail: formatDetail(spec.detail_mode, res, args),
@@ -360,7 +365,6 @@ const MANIFEST_TTL_MS = 5 * 60_000;
 const manifestCache = new Map<string, { tools: FeatureTool[]; expiresAt: number }>();
 const inflightLoads = new Map<string, Promise<FeatureTool[]>>();
 
-/** Clear cached remote manifests (used in tests). */
 export function clearFeatureToolCache(): void {
   manifestCache.clear();
   inflightLoads.clear();
@@ -372,7 +376,6 @@ function withLocalTestTools(tools: FeatureTool[]): FeatureTool[] {
   return extras.length ? [...tools, ...extras] : tools;
 }
 
-/** Load feature tools dynamically from conclave-core's `/v1/agent-tools/manifest` with TTL caching and fail-open fallback. */
 export async function loadFeatureTools(core: CoreClient): Promise<FeatureTool[]> {
   const key = core.sessionUrl;
   const now = Date.now();

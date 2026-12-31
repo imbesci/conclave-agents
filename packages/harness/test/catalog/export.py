@@ -17,7 +17,6 @@ OUT = pathlib.Path(__file__).with_name("servers.json")
 
 
 async def tools_of(server: str) -> list[dict]:
-    # Only the declarations are wanted, so nothing the server would talk to is there.
     app = importlib.import_module(f"{server}_mcp.server").create(core=MagicMock(), jwks={"keys": []})
     return [
         {"server": server, "name": t.name, "description": t.description or "", "inputSchema": t.input_schema}

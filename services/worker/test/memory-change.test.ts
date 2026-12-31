@@ -1,9 +1,3 @@
-/**
- * End-to-end Temporal workflow test for memoryChangeApproval:
- * - Notifies approvers, advances on signal, and applies on final approval.
- * - Sends SLA reminders and expires after TTL.
- * - Ignores spurious cancel while pending and ends cleanly once core marks cancelled.
- */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -37,12 +31,18 @@ async function startMemoryChange(
   input: Parameters<typeof memoryChangeApproval>[0],
 ): Promise<string> {
   const workflowId = memoryChangeWorkflowIdFor(input.requestId);
-  await client.workflow.start(memoryChangeApproval, { taskQueue: "conclave-agents", workflowId, args: [input] });
+  await client.workflow.start(memoryChangeApproval, {
+    taskQueue: "conclave-agents",
+    workflowId,
+    args: [input],
+  });
   return workflowId;
 }
 
 const signalDecision = (client: Client, requestId: string, decidedBy?: string) =>
-  client.workflow.getHandle(memoryChangeWorkflowIdFor(requestId)).signal(memoryChangeDecisionSignal, { decidedBy });
+  client.workflow
+    .getHandle(memoryChangeWorkflowIdFor(requestId))
+    .signal(memoryChangeDecisionSignal, { decidedBy });
 
 const signalCancel = (client: Client, requestId: string) =>
   client.workflow.getHandle(memoryChangeWorkflowIdFor(requestId)).signal(cancelMemoryChangeSignal);
@@ -102,7 +102,9 @@ describe.runIf(hasTemporal)("memoryChangeApproval Temporal workflow", () => {
       }
       if (req.method === "POST" && op === "notify") {
         events.push(`notify:${rid}:${body.reminder ? "reminder" : "initial"}:s${rec.current_stage}`);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ notified: ["approver"] }));
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ notified: ["approver"] }));
         return;
       }
       if (req.method === "POST" && op === "apply") {

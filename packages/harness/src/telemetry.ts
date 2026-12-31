@@ -1,9 +1,11 @@
-/**
- * Pi Durable's telemetry interface, on OpenTelemetry. Pi's spans (submit, each task phase, tool calls) and ours (each
- * MCP call, with the task, role, labels and status) land in one trace per input, which is what the "maze" view draws.
- * Pi's attributes carry ids and control metadata only, never messages or results.
- */
-import type { SpanAttributes, SpanLink, SpanOptions, SpanStatus, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
+import type {
+  SpanAttributes,
+  SpanLink,
+  SpanOptions,
+  SpanStatus,
+  TelemetryContext,
+  TelemetrySpan,
+} from "@earendil-works/pi-telemetry";
 import {
   type Attributes,
   type Context,
@@ -42,13 +44,18 @@ function makeContext(base: Context): TelemetryContext {
         const sc = trace.getSpanContext(contexts.get(l.context) ?? ROOT_CONTEXT);
         return sc ? [{ context: sc, attributes: attrs(l.attributes) }] : [];
       });
-      return tracer.startActiveSpan(options.name, { attributes: attrs(options.attributes), links }, base, async (span) => {
-        try {
-          return await callback(wrap(span, trace.setSpan(base, span)));
-        } finally {
-          span.end();
-        }
-      });
+      return tracer.startActiveSpan(
+        options.name,
+        { attributes: attrs(options.attributes), links },
+        base,
+        async (span) => {
+          try {
+            return await callback(wrap(span, trace.setSpan(base, span)));
+          } finally {
+            span.end();
+          }
+        },
+      );
     },
   };
   contexts.set(ctx, base);
@@ -71,7 +78,11 @@ function wrap(span: Span, ctx: Context): TelemetrySpan {
       span.setAttributes(attrs(attributes) ?? {});
     },
     setStatus(status: SpanStatus) {
-      span.setStatus(status.status === "ok" ? { code: SpanStatusCode.OK } : { code: SpanStatusCode.ERROR, message: status.error?.message });
+      span.setStatus(
+        status.status === "ok"
+          ? { code: SpanStatusCode.OK }
+          : { code: SpanStatusCode.ERROR, message: status.error?.message },
+      );
     },
   };
   contexts.set(s, ctx);

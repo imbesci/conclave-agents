@@ -1,8 +1,3 @@
-/**
- * End-to-end Temporal workflow test for featureChangeApproval:
- * - Multi-stage approval wakes on signal, applies automatically upon final approval, and auto-reverts when expires_at elapses.
- * - Unapproved requests send reminders and expire when ttlMs elapses.
- */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -14,22 +9,30 @@ import { fileURLToPath } from "node:url";
 import type { Client } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { CoreClient, type FeatureRequestRecord, MemoryState, McpBridge, createConclaveModels } from "@conclave/harness";
+import {
+  CoreClient,
+  type FeatureRequestRecord,
+  MemoryState,
+  McpBridge,
+  createConclaveModels,
+} from "@conclave/harness";
 
 import * as activities from "../src/activities.ts";
 import { configureActivities } from "../src/activities.ts";
-import {
-  createDataConverter,
-  featureWorkflowIdFor,
-  temporalClient,
-} from "../src/index.ts";
+import { createDataConverter, featureWorkflowIdFor, temporalClient } from "../src/index.ts";
 import { superviseOnce, type Seen } from "../../api/src/supervisor.ts";
 import { featureApprovalState, featureChangeApproval, featureDecisionSignal } from "../src/workflows.ts";
 
-/** Starts it with short times. In the product, `ensureSupervised` starts it with those that core has. */
-async function startFeatureApproval(client: Client, input: Parameters<typeof featureChangeApproval>[0]): Promise<string> {
+async function startFeatureApproval(
+  client: Client,
+  input: Parameters<typeof featureChangeApproval>[0],
+): Promise<string> {
   const workflowId = featureWorkflowIdFor(input.requestId);
-  await client.workflow.start(featureChangeApproval, { taskQueue: "conclave-agents", workflowId, args: [input] });
+  await client.workflow.start(featureChangeApproval, {
+    taskQueue: "conclave-agents",
+    workflowId,
+    args: [input],
+  });
   return workflowId;
 }
 const signalFeatureDecision = (client: Client, requestId: string, decidedBy?: string) =>
@@ -92,7 +95,9 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
       if (req.method === "POST" && op === "notify") {
         await slowNotify?.();
         events.push(`notify:${rid}:${body.reminder ? "reminder" : "initial"}:s${rec.current_stage}`);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ notified: ["owner"] }));
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ notified: ["owner"] }));
         return;
       }
       if (req.method === "POST" && op === "apply") {
@@ -192,17 +197,14 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
     const wfId = await startFeatureApproval(client, { requestId: rid, reminderMs: 30_000, ttlMs: 60_000 });
     const handle = client.workflow.getHandle(wfId);
 
-    // Wait briefly for initial stage 0 notification
     await new Promise((r) => setTimeout(r, 350));
     expect(events).toContain(`notify:${rid}:initial:s0`);
 
-    // Stage 1 approved -> advances to stage 2
     requests.get(rid)!.current_stage = 1;
     await signalFeatureDecision(client, rid, "owner");
     await new Promise((r) => setTimeout(r, 350));
     expect(events).toContain(`notify:${rid}:initial:s1`);
 
-    // Stage 2 approved -> status becomes approved -> workflow applies then reverts at expiresAt
     requests.get(rid)!.status = "approved";
     await signalFeatureDecision(client, rid, "comp");
 
@@ -247,7 +249,9 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
     ...more,
   });
   const phase = async (rid: string) => {
-    const st = (await client.workflow.getHandle(featureWorkflowIdFor(rid)).query(featureApprovalState)) as { phase: string };
+    const st = (await client.workflow.getHandle(featureWorkflowIdFor(rid)).query(featureApprovalState)) as {
+      phase: string;
+    };
     return st.phase;
   };
 
@@ -275,7 +279,6 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
     await vi.waitFor(() => expect(events).toContain(`notify:${rid}:initial:s0`), 5_000);
     expect(await superviseOnce(core, client, seen)).toBe(0);
 
-    // Its workflow is ended by hand. A later round starts it again, and it goes on from what core has.
     await client.workflow.getHandle(featureWorkflowIdFor(rid)).terminate("lost");
     rec.current_stage = 1;
     open = [{ kind: "feature", id: rid, rev: "pending:1" }];
@@ -283,7 +286,6 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
     await vi.waitFor(() => expect(events).toContain(`notify:${rid}:initial:s1`), 5_000);
     expect(await phase(rid)).toBe("pending");
 
-    // Someone withdraws it: core lists it no more, and the workflow ends without waiting for its next reminder.
     rec.status = "cancelled";
     open = [];
     await superviseOnce(core, client, seen);
@@ -293,13 +295,16 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
 
   it("keeps a scheduled change waiting when the supervisor restarts, and ends when it is cancelled", async () => {
     const rid = "freq_next_month";
-    const rec = pending(rid, { status: "scheduled", scheduled_for: new Date(Date.now() + 30 * 86_400_000).toISOString() });
+    const rec = pending(rid, {
+      status: "scheduled",
+      scheduled_for: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
     requests.set(rid, rec);
     let open = [{ kind: "feature" as const, id: rid, rev: "scheduled:1" }];
     const core = { supervised: async () => open } as unknown as CoreClient;
     await superviseOnce(core, client, new Map());
     const handle = client.workflow.getHandle(featureWorkflowIdFor(rid));
-    const seen: Seen = new Map(); // a new process has seen nothing, so it signals every approval again
+    const seen: Seen = new Map();
     await superviseOnce(core, client, seen);
     await new Promise((r) => setTimeout(r, 1500));
     expect((await handle.describe()).status.name).toBe("RUNNING");
@@ -313,7 +318,10 @@ describe.runIf(hasTemporal)("featureChangeApproval Temporal workflow", () => {
 
   it("ends an approved change that core could no longer apply", async () => {
     const rid = "freq_too_late";
-    requests.set(rid, pending(rid, { status: "scheduled", scheduled_for: new Date().toISOString(), reason: "refuse" }));
+    requests.set(
+      rid,
+      pending(rid, { status: "scheduled", scheduled_for: new Date().toISOString(), reason: "refuse" }),
+    );
     const wfId = await startFeatureApproval(client, { requestId: rid });
     expect((await client.workflow.getHandle(wfId).result()).phase).toBe("cancelled");
   }, 30_000);

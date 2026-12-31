@@ -1,10 +1,3 @@
-/**
- * How agents found and used their tools of late, from the steps of their runs:
- *
- *   pnpm tool-report [days]
- *
- * The searches that missed show people's own words, so treat what it prints like the runs themselves.
- */
 import { PgState, toolUsage } from "@conclave/harness";
 
 const days = Number(process.argv[2] ?? 7);
@@ -15,7 +8,9 @@ try {
   const pct = (n: number, of: number) => (of ? `${Math.round((100 * n) / of)}%` : "-");
   const count = (queries: { times: number }[]) => queries.reduce((sum, q) => sum + q.times, 0);
   const [nothing, weak] = [count(usage.nothingFound), count(usage.weak)];
-  console.log(`Last ${days} days: ${usage.runs} runs, ${usage.searches} tool searches (${usage.subagentSearches} by subagents), ${pct(nothing + weak, usage.searches)} missed: ${nothing} found nothing and ${weak} only weak matches.`);
+  console.log(
+    `Last ${days} days: ${usage.runs} runs, ${usage.searches} tool searches (${usage.subagentSearches} by subagents), ${pct(nothing + weak, usage.searches)} missed: ${nothing} found nothing and ${weak} only weak matches.`,
+  );
   if (usage.nothingFound.length) console.log("\nSearches that found nothing");
   if (usage.nothingFound.length) console.table(usage.nothingFound.slice(0, 30));
   if (usage.weak.length) console.log("\nSearches with only weak matches");

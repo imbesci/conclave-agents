@@ -1,4 +1,3 @@
-/** Tools that use Conclave itself for the person (`conclave.*`). */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,8 +34,10 @@ it("belongs to the lead, and to no role that runs in the background", () => {
     const model = tool.replace(".", "__");
     expect(forRun([{ name: model } as never], "child")).toEqual([]);
     const spec = CORE_TOOL_MANIFEST.find((t) => t.name === tool)!;
-    // Neither says in the log, which others here may read, what it is about.
-    const shown = tool === DRAFT ? { log_as: DRAFT, label_template: "Save a draft" } : { log_as: "conclave.confirm", label_template: "Ask for a confirmation" };
+    const shown =
+      tool === DRAFT
+        ? { log_as: DRAFT, label_template: "Save a draft" }
+        : { log_as: "conclave.confirm", label_template: "Ask for a confirmation" };
     expect(spec).toMatchObject({ replay: "unsafe", include_call_id: true, ...shown });
     expect(spec.body_fields).toEqual(Object.keys((spec.parameters as { properties: object }).properties));
   }
@@ -46,7 +47,9 @@ it("sends core only the search, and passes a refusal on to the model", async () 
   const state = new MemoryState();
   const models = createConclaveModels("faux");
   models.faux!.setResponses([
-    fauxAssistantMessage([fauxToolCall("conclave__find_work", { query: "falcon", limit: 2 })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("conclave__find_work", { query: "falcon", limit: 2 })], {
+      stopReason: "toolUse",
+    }),
     fauxAssistantMessage([fauxToolCall("conclave__needs_me", {})], { stopReason: "toolUse" }),
     fauxAssistantMessage([fauxText("Found [Falcon](/spaces/sp_2/messages/msg_9).")]),
   ]);
@@ -71,7 +74,12 @@ it("sends core only the search, and passes a refusal on to the model", async () 
   ]);
   expect(await state.listSteps(task.task_id)).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ tool: "conclave.find_work", status: "done", detail: "1 result", label: "Search your rooms: falcon" }),
+      expect.objectContaining({
+        tool: "conclave.find_work",
+        status: "done",
+        detail: "1 result",
+        label: "Search your rooms: falcon",
+      }),
       expect.objectContaining({ tool: "conclave.needs_me", status: "failed" }),
     ]),
   );
@@ -81,7 +89,10 @@ it("waits for the person before it starts a session, and logs nothing of what it
   const state = new MemoryState();
   const models = createConclaveModels("faux");
   models.faux!.setResponses([
-    fauxAssistantMessage([fauxToolCall("conclave__start_session", { title: "Zebra exit", brief: "Zebra price is 12" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage(
+      [fauxToolCall("conclave__start_session", { title: "Zebra exit", brief: "Zebra price is 12" })],
+      { stopReason: "toolUse" },
+    ),
     fauxAssistantMessage([fauxText("Your session is ready: [open it](/spaces/ps_7).")]),
   ]);
   const deps = {
@@ -95,7 +106,11 @@ it("waits for the person before it starts a session, and logs nothing of what it
     harnessDir: mkdtempSync(join(tmpdir(), "conclave-start-")),
   };
   const task = core.root("lead");
-  const input = { rootTaskId: task.task_id, prompt: "Start a session on Zebra", workflowId: `wf-${task.task_id}` };
+  const input = {
+    rootTaskId: task.task_id,
+    prompt: "Start a session on Zebra",
+    workflowId: `wf-${task.task_id}`,
+  };
   core.platformCalls = [];
   core.streamEvents = [];
   core.toolGates.set(START, { approvalId: "apr_s", status: "approval_required" });
@@ -104,16 +119,25 @@ it("waits for the person before it starts a session, and logs nothing of what it
 
   core.toolGates.set(START, { approvalId: "apr_s", status: "approved" });
   const { piTaskId } = (await state.lookup("apr_s"))!;
-  const out = await runHarness({ ...input, decisions: [{ approvalId: "apr_s", piTaskId, status: "approved" }] }, deps);
+  const out = await runHarness(
+    { ...input, decisions: [{ approvalId: "apr_s", piTaskId, status: "approved" }] },
+    deps,
+  );
   core.toolGates.delete(START);
   expect(out).toMatchObject({ kind: "done" });
   const calls = core.gateCalls.filter((c) => c.tool === START);
   expect(core.platformCalls).toEqual([
-    { task: task.task_id, action: "start-session", body: { title: "Zebra exit", brief: "Zebra price is 12", call_id: calls[0]!.call_id } },
+    {
+      task: task.task_id,
+      action: "start-session",
+      body: { title: "Zebra exit", brief: "Zebra price is 12", call_id: calls[0]!.call_id },
+    },
   ]);
   expect(calls.every((c) => c.call_id === calls[0]!.call_id)).toBe(true);
   const steps = await state.listSteps(task.task_id);
-  expect(steps).toEqual([expect.objectContaining({ tool: "conclave.confirm", label: "Ask for a confirmation", status: "done" })]);
+  expect(steps).toEqual([
+    expect.objectContaining({ tool: "conclave.confirm", label: "Ask for a confirmation", status: "done" }),
+  ]);
   const shown = JSON.stringify([steps, core.streamEvents.filter((e) => e.kind === "activity")]);
   expect(shown).not.toMatch(/zebra|start_session/i);
 });

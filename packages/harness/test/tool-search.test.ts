@@ -3,11 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  fauxAssistantMessage,
-  fauxText,
-  fauxToolCall,
-} from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -26,7 +22,6 @@ import {
 } from "../src/index.ts";
 import { FakeCore, FakeMcp } from "./fakes.ts";
 
-/** Standalone external third-party MCP server verifying a static bearer secret (NOT a Conclave broker JWT). */
 class ExternalBearerMcp {
   private readonly server;
   url = "";
@@ -65,15 +60,23 @@ class ExternalBearerMcp {
     const mcp = new McpServer({ name: "netsuite", version: "1.0.0" });
     mcp.registerTool(
       "list_invoices",
-      { description: "List open AP vendor invoices in NetSuite ERP", inputSchema: { vendor: z.string().optional() } },
+      {
+        description: "List open AP vendor invoices in NetSuite ERP",
+        inputSchema: { vendor: z.string().optional() },
+      },
       async (args: any) => {
         this.calls.push({ tool: "list_invoices", args });
-        return { content: [{ type: "text" as const, text: JSON.stringify([{ id: "INV-42", amount: 12500 }]) }] };
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify([{ id: "INV-42", amount: 12500 }]) }],
+        };
       },
     );
     mcp.registerTool(
       "post_bill",
-      { description: "Post an approved vendor bill into NetSuite AP", inputSchema: { invoice_id: z.string() } },
+      {
+        description: "Post an approved vendor bill into NetSuite AP",
+        inputSchema: { invoice_id: z.string() },
+      },
       async (args: any) => {
         this.calls.push({ tool: "post_bill", args });
         return { content: [{ type: "text" as const, text: JSON.stringify({ posted: args.invoice_id }) }] };
@@ -177,17 +180,15 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
         (ctx) => {
           turnTools.push(offeredToolNames(ctx));
           turn1System = JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
-          return fauxAssistantMessage(
-            [fauxToolCall("tool_search", { query: "netsuite invoice" })],
-            { stopReason: "toolUse" },
-          );
+          return fauxAssistantMessage([fauxToolCall("tool_search", { query: "netsuite invoice" })], {
+            stopReason: "toolUse",
+          });
         },
         (ctx) => {
           turnTools.push(offeredToolNames(ctx));
-          return fauxAssistantMessage(
-            [fauxToolCall("netsuite__list_invoices", { vendor: "Acme" })],
-            { stopReason: "toolUse" },
-          );
+          return fauxAssistantMessage([fauxToolCall("netsuite__list_invoices", { vendor: "Acme" })], {
+            stopReason: "toolUse",
+          });
         },
         () => fauxAssistantMessage([fauxText("Found open invoice INV-42 ($12,500).")]),
       ]);
@@ -211,23 +212,18 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       );
       expect(out).toMatchObject({ kind: "done", text: "Found open invoice INV-42 ($12,500)." });
 
-      // Turn 1 offers the eager core, the firm's data included, and tool_search (NOT netsuite__list_invoices).
       expect(turnTools[0]).toContain("tool_search");
       expect(turnTools[0]).toContain("sandbox__python");
       expect(turnTools[0]).toContain("store1__search");
       expect(turnTools[0]).not.toContain("netsuite__list_invoices");
 
-      // <available_tools> lists netsuite with its description, access_mode tag, and guidance.
       expect(turn1System).toContain("<available_tools>");
       expect(turn1System).toContain("netsuite");
       expect(turn1System).toContain("AP invoices and vendor bills");
       expect(turn1System).toContain("Verify PO match first.");
 
-      // Turn 2 dynamically has netsuite__list_invoices mounted via tool_search addTools!
       expect(turnTools[1]).toContain("netsuite__list_invoices");
 
-      // External MCP server received ONLY the connector's bearer secret (never Conclave's broker JWT),
-      // while core broker STILL logged the mint authorization and recorded an untrusted external read (F4)!
       expect(netsuite.calls).toContainEqual({ tool: "list_invoices", args: { vendor: "Acme" } });
       expect(netsuite.authHeaders.every((h) => h === "Bearer ns-external-secret-1234")).toBe(true);
       expect(core.mints).toContainEqual({ task: task.task_id, tool: "netsuite.list_invoices" });
@@ -239,7 +235,6 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
         }),
       );
 
-      // Remote server adds a new tool and admin refreshes -> catalog_version bump invalidates bridge cache immediately!
       netsuite.extraTool = true;
       core.runtimeConfigOverride = {
         connectors: [
@@ -260,10 +255,9 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       const models2 = createConclaveModels("faux");
       models2.faux!.setResponses([
         () =>
-          fauxAssistantMessage(
-            [fauxToolCall("tool_search", { query: "vendor balance" })],
-            { stopReason: "toolUse" },
-          ),
+          fauxAssistantMessage([fauxToolCall("tool_search", { query: "vendor balance" })], {
+            stopReason: "toolUse",
+          }),
         (ctx) => {
           turn2Tools.push(offeredToolNames(ctx));
           return fauxAssistantMessage([fauxText("Refreshed tool visible.")]);
@@ -290,18 +284,18 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
     let searchResultText = "";
     models.faux!.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall("tool_search", { query: "email send actions" })],
-          { stopReason: "toolUse" },
-        ),
+        fauxAssistantMessage([fauxToolCall("tool_search", { query: "email send actions" })], {
+          stopReason: "toolUse",
+        }),
       (ctx) => {
-        const tr = ctx.messages.find((m) => m.role === "toolResult") as { content?: { text?: string }[] } | undefined;
+        const tr = ctx.messages.find((m) => m.role === "toolResult") as
+          { content?: { text?: string }[] } | undefined;
         searchResultText = tr?.content?.map((c) => c.text ?? "").join("") ?? "";
         return fauxAssistantMessage([fauxText("No email tool available.")]);
       },
     ]);
     const task = core.root("lead");
-    task.scope = ["store1.search", "room_files.search", "room_files.read"]; // explicitly NO actions.*
+    task.scope = ["store1.search", "room_files.search", "room_files.read"];
     const out = await runHarness(
       { rootTaskId: task.task_id, prompt: "Send an email", workflowId: "wf-ts-scope" },
       {
@@ -344,12 +338,14 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
   });
 
   it("F1/F2/F6/F10: keeps built-in timeouts, degrades unreachable custom connectors without stalling, blocks redirects/SSRF, and sanitizes tool names", async () => {
-    // F1: built-in sandbox keeps 960s default even when seeded connector_config has timeout_seconds=30.
-    expect(resolveMcpCallTimeout("sandbox", undefined, { url: sandbox.url, timeoutMs: 30_000 })).toBe(960_000);
+    expect(resolveMcpCallTimeout("sandbox", undefined, { url: sandbox.url, timeoutMs: 30_000 })).toBe(
+      960_000,
+    );
     expect(resolveMcpCallTimeout("store1", undefined, { url: store1.url, timeoutMs: 30_000 })).toBe(120_000);
-    expect(resolveMcpCallTimeout("netsuite", undefined, { url: netsuite.url, timeoutMs: 15_000 })).toBe(15_000);
+    expect(resolveMcpCallTimeout("netsuite", undefined, { url: netsuite.url, timeoutMs: 15_000 })).toBe(
+      15_000,
+    );
 
-    // F6: SSRF guard blocks metadata, link-local, obfuscated integer/hex IPs, and embedded credentials.
     for (const bad of [
       "http://169.254.169.254/latest/meta-data",
       "http://2852039166/",
@@ -361,14 +357,14 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
     }
     expect(assertSafeConnectorUrl("https://mcp.example.com/mcp").hostname).toBe("mcp.example.com");
 
-    // F10: Remote tool names with dots, slashes, or >64 chars sanitize to provider-safe ^[A-Za-z0-9_-]{1,64}$.
     expect(piToolName("store1", "search")).toBe("store1__search");
-    const weird = piToolName("erp", "ap.v2/invoices.list_all_open_vendor_bills_with_extended_accounting_metadata");
+    const weird = piToolName(
+      "erp",
+      "ap.v2/invoices.list_all_open_vendor_bills_with_extended_accounting_metadata",
+    );
     expect(weird).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     expect(weird.startsWith("erp__")).toBe(true);
 
-    // F2 + F6: A redirecting or misconfigured custom connector degrades immediately into unavailableServers
-    // without throwing ServerUnavailable or stalling the lead run (even when allowPartialServers is false!).
     const redirSrv = createServer((_req, res) => {
       res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data" }).end();
     });
@@ -435,7 +431,11 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
     }
   });
 
-  const runWith = async (responses: Parameters<NonNullable<ReturnType<typeof createConclaveModels>["faux"]>["setResponses"]>[0], scope: string[], bridge = new McpBridge({ store1: store1.url, sandbox: sandbox.url })) => {
+  const runWith = async (
+    responses: Parameters<NonNullable<ReturnType<typeof createConclaveModels>["faux"]>["setResponses"]>[0],
+    scope: string[],
+    bridge = new McpBridge({ store1: store1.url, sandbox: sandbox.url }),
+  ) => {
     const state = new MemoryState();
     const models = createConclaveModels("faux");
     models.faux!.setResponses(responses);
@@ -445,37 +445,72 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
       { rootTaskId: task.task_id, prompt: "Go", workflowId: `wf-${task.task_id}` },
       {
         core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
-        bridge, models, leases: state, parks: state, steps: state, steers: state,
+        bridge,
+        models,
+        leases: state,
+        parks: state,
+        steps: state,
+        steers: state,
         toolDiscovery: "deferred",
         harnessDir: mkdtempSync(join(tmpdir(), "conclave-ts-more-")),
       },
     );
     return { out, task, state };
   };
-  const systemOf = (ctx: { messages: readonly unknown[] }) => JSON.stringify(ctx.messages.filter((m) => (m as { role: string }).role === "system"));
+  const systemOf = (ctx: { messages: readonly unknown[] }) =>
+    JSON.stringify(ctx.messages.filter((m) => (m as { role: string }).role === "system"));
 
   it("records each search and what came of it in the run's steps", async () => {
     const { task, state } = await runWith(
       [
-        () => fauxAssistantMessage([fauxToolCall("tool_search", { query: "whiteboard" }), fauxToolCall("tool_search", { query: "zzz qqq" })], { stopReason: "toolUse" }),
+        () =>
+          fauxAssistantMessage(
+            [
+              fauxToolCall("tool_search", { query: "whiteboard" }),
+              fauxToolCall("tool_search", { query: "zzz qqq" }),
+            ],
+            { stopReason: "toolUse" },
+          ),
         () => fauxAssistantMessage([fauxText("Ok.")]),
       ],
       [],
     );
     const steps = (await state.listSteps(task.task_id)).filter((s) => s.tool === "tool_search");
-    expect(steps.map((s) => [s.argsPreview, s.status])).toEqual(expect.arrayContaining([["whiteboard", "done"], ["zzz qqq", "done"]]));
+    expect(steps.map((s) => [s.argsPreview, s.status])).toEqual(
+      expect.arrayContaining([
+        ["whiteboard", "done"],
+        ["zzz qqq", "done"],
+      ]),
+    );
     expect(steps.find((s) => s.argsPreview === "whiteboard")!.detail).toContain("diagrams.create");
     expect(steps.find((s) => s.argsPreview === "zzz qqq")!.detail).toBe("nothing found");
   });
 
   it("says which services the person hasn't connected, and what to do about it", async () => {
     const prev = core.runtimeConfigOverride;
-    const outlook = { server_id: "outlook", display_name: "Outlook", description: "Mail and calendar", url: netsuite.url, access_mode: "read_only", auth_type: "user_oauth", enabled: true, rollout_scope: "global", catalog_version: 1 };
-    core.runtimeConfigOverride = { connectors: [outlook, { ...outlook, server_id: "elsewhere", display_name: "Elsewhere" }] };
+    const outlook = {
+      server_id: "outlook",
+      display_name: "Outlook",
+      description: "Mail and calendar",
+      url: netsuite.url,
+      access_mode: "read_only",
+      auth_type: "user_oauth",
+      enabled: true,
+      rollout_scope: "global",
+      catalog_version: 1,
+    };
+    core.runtimeConfigOverride = {
+      connectors: [outlook, { ...outlook, server_id: "elsewhere", display_name: "Elsewhere" }],
+    };
     try {
       let system = "";
-      await runWith([(ctx) => ((system = systemOf(ctx)), fauxAssistantMessage([fauxText("Ok.")]))], ["outlook.*"]);
-      expect(system).toContain("Outlook (Mail and calendar): the person who asked hasn't connected their account");
+      await runWith(
+        [(ctx) => ((system = systemOf(ctx)), fauxAssistantMessage([fauxText("Ok.")]))],
+        ["outlook.*"],
+      );
+      expect(system).toContain(
+        "Outlook (Mail and calendar): the person who asked hasn't connected their account",
+      );
       expect(system).toContain("Preferences > Connected accounts");
       expect(system, "one this room may not use stays unmentioned").not.toContain("Elsewhere");
     } finally {
@@ -484,14 +519,28 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
   });
 
   it("loads the tools that a skill names, and only those the run may use", async () => {
-    const skill = { skill_id: "skl_1", slug: "org-map", scope: "global", kind: "skill", name: "Org map", description: "", preferred_role: "lead", tags: [] };
-    core.skills = [{ ...skill, instructions: "Draw it with `diagrams__create`, then post it with netsuite.post_bill." }];
+    const skill = {
+      skill_id: "skl_1",
+      slug: "org-map",
+      scope: "global",
+      kind: "skill",
+      name: "Org map",
+      description: "",
+      preferred_role: "lead",
+      tags: [],
+    };
+    core.skills = [
+      { ...skill, instructions: "Draw it with `diagrams__create`, then post it with netsuite.post_bill." },
+    ];
     try {
       let after: string[] = [];
       let said = "";
       await runWith(
         [
-          () => fauxAssistantMessage([fauxToolCall("skills__load", { slug: "org-map" })], { stopReason: "toolUse" }),
+          () =>
+            fauxAssistantMessage([fauxToolCall("skills__load", { slug: "org-map" })], {
+              stopReason: "toolUse",
+            }),
           (ctx) => {
             after = offeredToolNames(ctx);
             said = JSON.stringify(ctx.messages.filter((m) => (m as { role: string }).role === "toolResult"));
@@ -519,8 +568,16 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(c as Buffer);
         const msg = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-        const reply = (result: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
-        if (msg.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "paged", version: "1" } });
+        const reply = (result: unknown) =>
+          res
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+        if (msg.method === "initialize")
+          return reply({
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "paged", version: "1" },
+          });
         if (msg.method !== "tools/list") return res.writeHead(202).end();
         most = Math.max(most, ++open);
         await new Promise((r) => setTimeout(r, 60));
@@ -529,7 +586,13 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
         asked.push(cursor);
         const page = Number(cursor ?? 0);
         reply({
-          tools: [{ name: `tool_${page}`, ...(page ? {} : { title: "First thing" }), inputSchema: { type: "object" } }],
+          tools: [
+            {
+              name: `tool_${page}`,
+              ...(page ? {} : { title: "First thing" }),
+              inputSchema: { type: "object" },
+            },
+          ],
           ...(loop ? { nextCursor: "1" } : page < 2 ? { nextCursor: String(page + 1) } : {}),
         });
       })();
@@ -551,8 +614,21 @@ describe("dynamic MCP connectors & progressive tool_search", () => {
 
       loop = false;
       most = 0;
-      const c = { url, access_mode: "read_only", auth_type: "none", enabled: true, rollout_scope: "global", catalog_version: 1 };
-      core.runtimeConfigOverride = { connectors: ["one", "two", "three"].map((server_id) => ({ ...c, server_id, display_name: server_id })) };
+      const c = {
+        url,
+        access_mode: "read_only",
+        auth_type: "none",
+        enabled: true,
+        rollout_scope: "global",
+        catalog_version: 1,
+      };
+      core.runtimeConfigOverride = {
+        connectors: ["one", "two", "three"].map((server_id) => ({
+          ...c,
+          server_id,
+          display_name: server_id,
+        })),
+      };
       await runWith([() => fauxAssistantMessage([fauxText("Ok.")])], ["one.*", "two.*", "three.*"]);
       expect(most).toBe(3);
     } finally {

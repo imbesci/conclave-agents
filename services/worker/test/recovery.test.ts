@@ -1,4 +1,3 @@
-/** How a task ends when its worker is replaced, core refuses its answer, or core can't be reached. */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
@@ -46,7 +45,8 @@ beforeAll(async () => {
 afterAll(() => core?.stop());
 beforeEach(() => core.failNext.clear());
 
-const deliveredTo = (id: string) => core.delivered.filter((d) => d.task === id).map((d) => (d.body as { text: string }).text);
+const deliveredTo = (id: string) =>
+  core.delivered.filter((d) => d.task === id).map((d) => (d.body as { text: string }).text);
 const statusesOf = (id: string) => core.statuses.filter((s) => s.task === id).map((s) => s.status);
 
 describe("handing the outcome to core", () => {
@@ -62,7 +62,7 @@ describe("handing the outcome to core", () => {
     await expect(activities.finish(task.task_id, done)).rejects.toThrow(/what this run was for/);
     expect(deliveredTo(task.task_id)).toEqual([]);
 
-    task.purpose = "monitor"; // the retry can read it
+    task.purpose = "monitor";
     await activities.finish(task.task_id, { ...done, result: { value: 1 } });
     expect(core.submitted.filter((s) => s.task === task.task_id)).toMatchObject([{ result: { value: 1 } }]);
     expect(deliveredTo(task.task_id)).toEqual([]);
@@ -90,7 +90,11 @@ describe("handing the outcome to core", () => {
 
   it("drops characters the database can't store instead of losing the answer", async () => {
     const task = core.root("researcher");
-    await activities.finish(task.task_id, { kind: "done", text: "Lever\0age \ud83d is 4.1x \u{1F4C8}", artifacts: [] });
+    await activities.finish(task.task_id, {
+      kind: "done",
+      text: "Lever\0age \ud83d is 4.1x \u{1F4C8}",
+      artifacts: [],
+    });
     expect(deliveredTo(task.task_id)).toEqual(["Leverage \ufffd is 4.1x \u{1F4C8}"]);
   });
 
@@ -149,7 +153,19 @@ describe.runIf(hasTemporal)("a task whose surroundings change", () => {
     address = `127.0.0.1:${port}`;
     server = spawn(
       "temporal",
-      ["server", "start-dev", "--headless", "--ip", "127.0.0.1", "--port", String(port), "--ui-port", String(await freePort()), "--log-level", "error"],
+      [
+        "server",
+        "start-dev",
+        "--headless",
+        "--ip",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--ui-port",
+        String(await freePort()),
+        "--log-level",
+        "error",
+      ],
       { stdio: "ignore" },
     );
     for (let i = 0; i < 120; i++) {
@@ -167,9 +183,7 @@ describe.runIf(hasTemporal)("a task whose surroundings change", () => {
     for (const { w, run } of workers) {
       try {
         w.shutdown();
-      } catch {
-        /* already stopped */
-      }
+      } catch {}
       await run.catch(() => undefined);
     }
     server?.kill("SIGTERM");
@@ -188,7 +202,7 @@ describe.runIf(hasTemporal)("a task whose surroundings change", () => {
     const workflowId = await startTask(client, task.task_id, "What is the answer?");
     for (let i = 0; i < 100 && asked === 0; i++) await sleep(100);
 
-    first.w.shutdown(); // what SIGTERM does
+    first.w.shutdown();
     await first.run;
     await startWorker();
 
@@ -204,7 +218,9 @@ describe.runIf(hasTemporal)("a task whose surroundings change", () => {
     core.failNext.set("POST deliver", { status: 422, times: 1 });
     const result = await client.workflow.getHandle(await startTask(client, task.task_id, "Hello?")).result();
     expect(result).toMatchObject({ phase: "failed", outcome: "the answer was ready but could not be saved" });
-    expect(deliveredTo(task.task_id)).toEqual(["I couldn't finish this: the answer was ready but could not be saved."]);
+    expect(deliveredTo(task.task_id)).toEqual([
+      "I couldn't finish this: the answer was ready but could not be saved.",
+    ]);
     expect(core.tasks.get(task.task_id)?.status).toBe("failed");
   }, 60_000);
 

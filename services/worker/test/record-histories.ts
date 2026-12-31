@@ -1,9 +1,3 @@
-/**
- * Records what the workflows do now, for replay.test.ts:  node services/worker/test/record-histories.ts v2
- *
- * Run it before you change workflows.ts, with a new version name, and keep the older recordings: a run that was started
- * under them may still be asleep. It needs the `temporal` CLI. The activities are stand-ins, so nothing real is recorded.
- */
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -30,7 +24,6 @@ const freePort = () =>
     });
   });
 
-/** What core has on each approval request. */
 const requests = new Map<string, Record<string, unknown>>();
 const request = (id: string) => ({ ...requests.get(id)! });
 const change = (id: string, to: Record<string, unknown>) => {
@@ -50,13 +43,15 @@ const activities = {
     return { kind: "done", text: "ok" };
   },
   finish: async (rootTaskId: string, outcome: { kind: string }) => {
-    if (rootTaskId.includes("refused") && outcome.kind === "done") throw ApplicationFailure.nonRetryable("refused");
+    if (rootTaskId.includes("refused") && outcome.kind === "done")
+      throw ApplicationFailure.nonRetryable("refused");
   },
   tendJob: async () => ({ again_in: ++looks < 3 ? 0.2 : null }),
   titleSession: async () => ({ title: "A title" }),
   triggerPlaybookRun: async ({ playbookId }: { playbookId: string }) => {
     if (playbookId === "paused") return { skipped: true, reason: "playbook schedule is paused" };
-    if (playbookId === "busy" && ++playbookCalls === 1) return { skipped: true, busy: true, reason: "the room is busy" };
+    if (playbookId === "busy" && ++playbookCalls === 1)
+      return { skipped: true, busy: true, reason: "the room is busy" };
     return { skipped: false, task_id: `tsk_${playbookId}`, prompt: "p" };
   },
   getFeatureRequest: async (id: string) => request(id),
@@ -73,7 +68,17 @@ const activities = {
 const port = await freePort();
 const server = spawn(
   "temporal",
-  ["server", "start-dev", "--headless", "--port", String(port), "--ui-port", String(await freePort()), "--log-level", "error"],
+  [
+    "server",
+    "start-dev",
+    "--headless",
+    "--port",
+    String(port),
+    "--ui-port",
+    String(await freePort()),
+    "--log-level",
+    "error",
+  ],
   { stdio: "ignore" },
 );
 try {
@@ -98,7 +103,6 @@ try {
   const start = (type: (...a: any[]) => Promise<any>, id: string, arg: unknown) =>
     client!.workflow.start(type, { taskQueue: "record", workflowId: id, args: [arg] });
 
-  /** Each returns the run to record. Those that haven't ended are recorded asleep, which is what a deploy meets. */
   const scenes: Record<string, () => Promise<WorkflowHandle>> = {
     "task-done": async () => {
       const h = await start(wf.agentTask, "task-done", { rootTaskId: "done", prompt: "p" });
@@ -140,11 +144,14 @@ try {
       return h;
     },
     "playbook-busy": async () => {
-      const h = await start(wf.scheduledPlaybookTask, "playbook-busy", { playbookId: "busy", busyPauseMs: 200 });
+      const h = await start(wf.scheduledPlaybookTask, "playbook-busy", {
+        playbookId: "busy",
+        busyPauseMs: 200,
+      });
       await h.result();
       return h;
     },
-    "job": async () => {
+    job: async () => {
       const h = await start(wf.superviseJob, "job", { kind: "check", id: "c" });
       await h.result();
       return h;
@@ -180,7 +187,11 @@ try {
     };
     scenes[`${name}-expired`] = async () => {
       open(`${name}-expired`);
-      const h = await start(type, `${name}-expired`, { requestId: `${name}-expired`, reminderMs: 600, ttlMs: 1500 });
+      const h = await start(type, `${name}-expired`, {
+        requestId: `${name}-expired`,
+        reminderMs: 600,
+        ttlMs: 1500,
+      });
       await h.result();
       return h;
     };
@@ -199,19 +210,35 @@ try {
     };
   }
   scenes["feature-scheduled"] = async () => {
-    requests.set("scheduled", { request_id: "scheduled", status: "scheduled", scheduled_for: soon(3_600_000), created_at: soon(0) });
+    requests.set("scheduled", {
+      request_id: "scheduled",
+      status: "scheduled",
+      scheduled_for: soon(3_600_000),
+      created_at: soon(0),
+    });
     const h = await start(wf.featureChangeApproval, "feature-scheduled", { requestId: "scheduled" });
     await wait(1000);
     return h;
   };
   scenes["feature-waits-to-revert"] = async () => {
-    requests.set("timed", { request_id: "timed", status: "applied", expires_at: soon(3_600_000), created_at: soon(0) });
+    requests.set("timed", {
+      request_id: "timed",
+      status: "applied",
+      expires_at: soon(3_600_000),
+      created_at: soon(0),
+    });
     const h = await start(wf.featureChangeApproval, "feature-waits-to-revert", { requestId: "timed" });
     await wait(1000);
     return h;
   };
   scenes["feature-reverted"] = async () => {
-    requests.set("over", { request_id: "over", status: "scheduled", scheduled_for: soon(700), expires_at: soon(1500), created_at: soon(0) });
+    requests.set("over", {
+      request_id: "over",
+      status: "scheduled",
+      scheduled_for: soon(700),
+      expires_at: soon(1500),
+      created_at: soon(0),
+    });
     const h = await start(wf.featureChangeApproval, "feature-reverted", { requestId: "over" });
     await h.result();
     return h;
@@ -220,7 +247,6 @@ try {
   mkdirSync(out, { recursive: true });
   for (const [name, play] of Object.entries(scenes)) {
     const history = await (await play()).fetchHistory();
-    // Stack traces name folders on the machine that recorded this.
     const text = historyToJSON(history).replace(/"stackTrace": "(?:[^"\\]|\\.)*"/g, '"stackTrace": ""');
     writeFileSync(`${out}${name}.json`, `${text}\n`);
     console.log("recorded", name, history.events?.length);

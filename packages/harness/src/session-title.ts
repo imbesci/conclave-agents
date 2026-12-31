@@ -1,7 +1,3 @@
-/**
- * Solo LLM call that generates a concise, relevant title for a newly created personal session
- * from its opening prompt. Runs independently of the agent harness (no tools, no MCP, no storage).
- */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 
@@ -44,13 +40,11 @@ const GENERIC_TITLES = new Set([
   "session",
   "chat",
 ]);
-// Strip control, bidi, zero-width (preserving ZWNJ \u200c and ZWJ \u200d), invisible filler, and tag chars.
 const STRIP_INVISIBLE_RE =
   /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\u2800\u3164\ufeff\uffa0]/g;
 const PREAMBLE_RE =
   /^(?:(?:sure|certainly|of course)[!,.]?\s+)?(?:here(?:'s|\s+is)\b.*|suggested\s+title\b.*|session\s+title\b.*)$/i;
-const REFUSAL_RE =
-  /^(?:i\s+(?:can(?:not|'t)|am\s+unable|apologize|sorry)|sorry,?\s+i\b|as\s+an\s+ai\b)/i;
+const REFUSAL_RE = /^(?:i\s+(?:can(?:not|'t)|am\s+unable|apologize|sorry)|sorry,?\s+i\b|as\s+an\s+ai\b)/i;
 
 export type SessionTitleInput = {
   rootTaskId: string;
@@ -70,36 +64,26 @@ export type SessionTitleOutcome =
   | { status: "unchanged"; title: string }
   | { status: "skipped"; reason: string };
 
-/** Build the single user message sent to the solo LLM call (bounded and fenced against prompt injection). */
 export function buildTitleUserMessage(prompt: string): string {
   const trimmed = prompt.trim();
   const clipped =
-    trimmed.length > MAX_TITLE_PROMPT_CHARS
-      ? `${trimmed.slice(0, MAX_TITLE_PROMPT_CHARS)}…`
-      : trimmed;
-  // Escape any opening or closing <user_prompt> tag variant (including whitespace or attributes).
-  const safe = clipped.replace(
-    /<\s*(\/)?\s*user_prompt\b[^>]*>/gi,
-    (_m, slash: string | undefined) => (slash ? "</user_prompt_escaped>" : "<user_prompt_escaped>"),
+    trimmed.length > MAX_TITLE_PROMPT_CHARS ? `${trimmed.slice(0, MAX_TITLE_PROMPT_CHARS)}…` : trimmed;
+  const safe = clipped.replace(/<\s*(\/)?\s*user_prompt\b[^>]*>/gi, (_m, slash: string | undefined) =>
+    slash ? "</user_prompt_escaped>" : "<user_prompt_escaped>",
   );
   return `Create a short session title (3-7 words) for this opening prompt:\n\n<user_prompt>\n${safe}\n</user_prompt>`;
 }
 
 function stripTrailingTitlePunctuation(text: string): string {
   let out = text.replace(/[ :;,-]+$/, "");
-  // Strip trailing sentence periods/ellipses without clipping initialisms like "U.S." or "U.K.".
   if (out.endsWith(".") && !/[A-Za-z]\.[A-Za-z]\.$/.test(out)) {
     out = out.replace(/\.+$/, "");
   }
   return out.replace(/[ :;,-]+$/, "");
 }
 
-/** Normalize raw LLM output into a single clean plain-text session title, or undefined if unusable. */
 export function cleanGeneratedTitle(raw: string): string | undefined {
-  // Strip both closed <think>...</think> blocks and any truncated unclosed <think>... tail.
-  const withoutThink = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
-    .replace(/<think>[\s\S]*$/gi, " ");
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, " ").replace(/<think>[\s\S]*$/gi, " ");
   const lines = withoutThink
     .split(/\r?\n/)
     .map((line) =>
@@ -116,7 +100,6 @@ export function cleanGeneratedTitle(raw: string): string | undefined {
     title = lines[1]!;
   }
 
-  // Only strip markdown heading/bullet prefixes followed by whitespace (preserves "-5% Rate Shock" / "#1 Priority").
   title = title.replace(/^(?:#+\s+|[-*•]\s+)/, "");
   title = title.replace(/^(?:(?:session\s+)?title|name)\s*:\s*/i, "").trim();
 
@@ -156,7 +139,6 @@ export function cleanGeneratedTitle(raw: string): string | undefined {
   return title;
 }
 
-/** The first model of these that may run: the title model, the specialist, the one asked for, the lead. */
 export function resolveTitleModel(
   activeModels: ConclaveModels,
   effectiveProvider: string,
@@ -170,7 +152,8 @@ export function resolveTitleModel(
   const first = (ids: readonly (string | undefined)[]): Model<Api> | undefined => {
     for (const raw of ids) {
       if (!raw || (effectiveProvider === "openrouter" && !isOpenRouterModelId(raw))) continue;
-      if (effectiveProvider === "amazon-bedrock") activeModels.ensureBedrockModel?.(raw, baseModelOf(raw, rtCfg));
+      if (effectiveProvider === "amazon-bedrock")
+        activeModels.ensureBedrockModel?.(raw, baseModelOf(raw, rtCfg));
       const model =
         (effectiveProvider === "openrouter" ? activeModels.ensureOpenRouterModel?.(raw, false) : undefined) ??
         activeModels.models.getModel(effectiveProvider, raw);
@@ -182,7 +165,6 @@ export function resolveTitleModel(
   const configured = rtCfg?.specialist_model?.trim();
   const requested = requestedModelId?.trim();
   if (activeModels.liveSwitchable && rtCfg?.model_provider?.trim()) {
-    // An admin chose the provider: a title is written by one of its enabled models, like everything else.
     const { lead, models, restricted } = modelsInForce(rtCfg);
     const all = models.map((m) => m.id);
     const wanted = [envTitleModel, configured, requested, lead];
@@ -204,7 +186,6 @@ export function resolveTitleModel(
   ]);
 }
 
-/** Run a single best-effort LLM call to title a personal session and persist it via core. */
 export async function generateSessionTitle(
   input: SessionTitleInput,
   deps: SessionTitleDeps,
@@ -221,8 +202,6 @@ export async function generateSessionTitle(
     } catch {
       rtCfg = undefined;
     }
-    // H1/H4 fail-closed invariant: on live workers, never route a private prompt to the env-default provider
-    // when core's runtimeConfig cannot be fetched (an admin may have switched providers).
     if (activeModels.liveSwitchable && !rtCfg) {
       return { status: "skipped", reason: "runtime_config_unavailable" };
     }
@@ -238,7 +217,6 @@ export async function generateSessionTitle(
         : activeModels.model.provider;
     effectiveProviderForCatch = effectiveProvider;
 
-    // Skip the offline demo planner (keep core's deterministic fallback title); allow non-live faux test models.
     if (effectiveProvider === "conclave-scripted" && activeModels.liveSwitchable) {
       return { status: "skipped", reason: "scripted" };
     }
@@ -265,12 +243,9 @@ export async function generateSessionTitle(
     if (!model) return { status: "skipped", reason: "no_model" };
 
     const minReasoning = model.reasoning ? clampThinkingLevel(model, "off") : "off";
-    // Reasoning-only models (e.g. dynamic Gemini / R1) count thinking against maxTokens; give them enough headroom
-    // so they never hit stopReason="length" before emitting the title.
     const desiredMaxTokens =
       minReasoning !== "off" ? MAX_REASONING_TITLE_OUTPUT_TOKENS : MAX_TITLE_OUTPUT_TOKENS;
-    const maxTokens =
-      model.maxTokens > 0 ? Math.min(desiredMaxTokens, model.maxTokens) : desiredMaxTokens;
+    const maxTokens = model.maxTokens > 0 ? Math.min(desiredMaxTokens, model.maxTokens) : desiredMaxTokens;
 
     const timeoutSignal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const signal = deps.signal ? AbortSignal.any([deps.signal, timeoutSignal]) : timeoutSignal;
@@ -307,7 +282,6 @@ export async function generateSessionTitle(
         ),
     );
 
-    // Reject truncated ("length"), failed ("error"), or aborted outputs so garbage never becomes a session title.
     if (message.stopReason !== "stop") {
       if (
         model.provider === "openrouter" &&
@@ -318,9 +292,7 @@ export async function generateSessionTitle(
       }
       return { status: "skipped", reason: message.stopReason };
     }
-    const rawText = message.content
-      .flatMap((c) => (c.type === "text" ? [c.text] : []))
-      .join("\n");
+    const rawText = message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
     const title = cleanGeneratedTitle(rawText);
     if (!title) return { status: "skipped", reason: "empty_title" };
 

@@ -34,7 +34,6 @@ function need(): RunDeps {
   return deps;
 }
 
-/** Create a tracked playbook_run + read-only scheduled core task right when a Temporal Schedule fires. */
 export async function triggerPlaybookRun(input: {
   playbookId: string;
   triggerKind?: "scheduled" | "manual";
@@ -54,25 +53,14 @@ export async function triggerPlaybookRun(input: {
     });
   } catch (err) {
     if (err instanceof CoreHttpError && [400, 403, 404].includes(err.status)) {
-      throw ApplicationFailure.nonRetryable(
-        err.message,
-        "CoreHttpError",
-        [err.status, err.detail],
-      );
+      throw ApplicationFailure.nonRetryable(err.message, "CoreHttpError", [err.status, err.detail]);
     }
     throw err;
   }
 }
 
-/** Starts tried while a data server is away (about ten minutes with the workflow's back-off) before saying so. */
 const SERVER_WAIT_ATTEMPTS = 10;
 
-/**
- * One activation of the task's harness. Heartbeats keep the attempt alive; cancellation aborts promptly.
- *
- * Temporal fires the same signal when somebody cancels the task and when this worker is told to shut down. Only the
- * first ends the run. After the second the attempt fails, and Temporal gives it to another worker, which carries on.
- */
 export async function activate(input: RunInput): Promise<RunOutcome> {
   heartbeat();
   const ctx = Context.current();
@@ -85,7 +73,8 @@ export async function activate(input: RunInput): Promise<RunOutcome> {
       const onSignal = () => {
         const reason: unknown = ctx.cancellationSignal.reason;
         const asked =
-          ctx.cancellationDetails?.cancelRequested || (reason instanceof Error && reason.message === "CANCELLED");
+          ctx.cancellationDetails?.cancelRequested ||
+          (reason instanceof Error && reason.message === "CANCELLED");
         (asked ? cancelled : interrupted).abort(reason);
       };
       if (ctx.cancellationSignal.aborted) onSignal();
@@ -116,7 +105,6 @@ export async function activate(input: RunInput): Promise<RunOutcome> {
   );
 }
 
-/** An answer from core that stays the same however often we ask. A 401 passes once the service token is renewed. */
 function isFinal(err: unknown): err is CoreHttpError {
   return (
     err instanceof CoreHttpError &&
@@ -126,17 +114,16 @@ function isFinal(err: unknown): err is CoreHttpError {
   );
 }
 
-/** Run one call to core. A final refusal fails the activity at once; anything else is retried by the workflow. */
 async function orStop<T>(call: Promise<T>): Promise<T> {
   try {
     return await call;
   } catch (err) {
-    if (isFinal(err)) throw ApplicationFailure.nonRetryable(err.message, "CoreHttpError", [err.status, err.detail]);
+    if (isFinal(err))
+      throw ApplicationFailure.nonRetryable(err.message, "CoreHttpError", [err.status, err.detail]);
     throw err;
   }
 }
 
-/** Core stores text in Postgres, which refuses NUL characters and half surrogate pairs. */
 function storable<T>(value: T): T {
   if (typeof value === "string") {
     return value.replace(/\0/g, "").replace(/\p{Surrogate}/gu, "\ufffd") as T;
@@ -148,7 +135,6 @@ function storable<T>(value: T): T {
   return value;
 }
 
-/** End a task without an answer. A task that is gone or already over needs nothing more. */
 async function setStatus(
   core: CoreClient,
   taskId: string,
@@ -162,11 +148,6 @@ async function setStatus(
   }
 }
 
-/**
- * Post the result to the space (core runs the flow check), or record why there is none. Never delivers cancelled work,
- * and never delivers before core has said what the run was for: a background run's answer must not land in a room.
- * Safe to run again after any failure.
- */
 export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<void> {
   return withDomainContext({ task_id: rootTaskId, root_task_id: rootTaskId }, async () => {
     const { core } = need();
@@ -177,8 +158,6 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     }
     const current = await orStop(core.getTask(rootTaskId));
     if (current.status !== "running") {
-      // Task was cancelled or stopped while finishing; discard output without delivering,
-      // but still record accrued usage without overwriting its terminal status.
       if (usage && (current.status === "cancelled" || current.status === "failed")) {
         await setStatus(core, rootTaskId, current.status, usage);
       }
@@ -186,7 +165,6 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
     }
     if (!current.purpose) throw new Error("core did not say what this run was for");
     if (current.purpose !== "chat" && current.purpose !== "workflow") {
-      // Structured background run: the feature that asked gets the result or the reason. Nothing is posted in the room.
       await orStop(
         core.submitResult(
           rootTaskId,
@@ -217,16 +195,10 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
           usage,
         ),
       );
-      // Best-effort post-turn memory extraction after interactive chat delivery (never fails delivery).
       const { models } = need();
-      if (
-        current.purpose === "chat" &&
-        !current.requested_by.startsWith("svc:") &&
-        models.liveSwitchable
-      ) {
+      if (current.purpose === "chat" && !current.requested_by.startsWith("svc:") && models.liveSwitchable) {
         const ctx = await core.getMemoryExtractContext(rootTaskId, 5_000).catch(() => undefined);
         if (ctx?.eligible) {
-          // C1, M10, M16: NEVER pass assistantSummary; pass per-steer messageId & idempotent extractKey!
           await extractTurnMemories(
             {
               rootTaskId,
@@ -244,7 +216,6 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
         }
       }
     } else if (outcome.kind === "failed") {
-      // Pass failed=true so core marks task & playbook_run as 'failed' without computing a diff or firing false alerts (H2).
       try {
         await core.deliver(
           rootTaskId,
@@ -261,21 +232,20 @@ export async function finish(rootTaskId: string, outcome: RunOutcome): Promise<v
   });
 }
 
-// ---------------------------------------------------------------- jobs made of several agent runs
-
 export async function tendJob(kind: string, id: string): Promise<{ again_in: number | null }> {
   const { core } = need();
   return orStop(core.tend(kind, id));
 }
-
-// ---------------------------------------------------------------- feature flag approval activities
 
 export async function getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
   const { core } = need();
   return orStop(core.getFeatureRequest(requestId));
 }
 
-export async function notifyFeatureStage(requestId: string, reminder = false): Promise<{ notified: string[] }> {
+export async function notifyFeatureStage(
+  requestId: string,
+  reminder = false,
+): Promise<{ notified: string[] }> {
   const { core } = need();
   return orStop(core.notifyFeatureRequest(requestId, reminder));
 }
@@ -294,8 +264,6 @@ export async function expireFeatureRequest(requestId: string): Promise<FeatureRe
   const { core } = need();
   return orStop(core.expireFeatureRequest(requestId));
 }
-
-// ---------------------------------------------------------------- calculator promotion approval activities
 
 export async function getCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
   const { core } = need();
@@ -320,8 +288,6 @@ export async function expireCalculatorPromotion(requestId: string): Promise<Calc
   return orStop(core.expireCalculatorPromotion(requestId));
 }
 
-// ---------------------------------------------------------------- memory change approval activities
-
 export async function getMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
   const { core } = need();
   return orStop(core.getMemoryChangeRequest(requestId));
@@ -345,8 +311,6 @@ export async function expireMemoryChangeRequest(requestId: string): Promise<Memo
   return orStop(core.expireMemoryChangeRequest(requestId));
 }
 
-// ---------------------------------------------------------------- solo LLM session auto-titling & memory extraction
-
 export async function titleSession(input: SessionTitleInput): Promise<SessionTitleOutcome> {
   const { core, models } = need();
   const ctx = Context.current();
@@ -363,7 +327,6 @@ export async function extractTurnMemory(input: MemoryExtractInput): Promise<Memo
     return { status: "skipped", reason: "non_live_worker" };
   }
   const ctx = Context.current();
-  // Only extract on interactive chat runs (never background/workflow/service tasks).
   try {
     const task = await core.getTask(input.rootTaskId);
     if ((task.purpose || "chat") !== "chat" || task.requested_by.startsWith("svc:")) {
@@ -372,9 +335,6 @@ export async function extractTurnMemory(input: MemoryExtractInput): Promise<Memo
   } catch {
     return { status: "skipped", reason: "task_unavailable" };
   }
-  // N-M5: For prompt-time extraction (no steerId), always fetch the canonical stored display prompt from
-  // core's /memories/extract-context rather than extracting from rendered skill templates / attachment notes.
-  // Retry briefly because edge-api posts the kind='task' message immediately after POST /v1/runs returns.
   let effectiveInput: MemoryExtractInput = input;
   if (!input.steerId) {
     let extractCtx: Awaited<ReturnType<typeof core.getMemoryExtractContext>> | undefined;

@@ -1,4 +1,3 @@
-/** Calls to conclave-core: tasks, the credential broker, delivery and approvals. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, statSync } from "node:fs";
 
@@ -9,7 +8,6 @@ import { injectTraceHeaders, isTracingSuppressed, normalizePath, startSpan } fro
 type ToolApprovalHeaderCtx = { approvalId?: string; callId?: string };
 const _toolApprovalStorage = new AsyncLocalStorage<ToolApprovalHeaderCtx>();
 
-/** Propagate the active tool call's approval_id and call_id headers on outbound requests to session-svc (H1). */
 export function withToolApprovalContext<T>(ctx: ToolApprovalHeaderCtx, fn: () => Promise<T>): Promise<T> {
   return _toolApprovalStorage.run(ctx, fn);
 }
@@ -170,7 +168,6 @@ export type TaskCalculatorCatalogItem = {
   category?: string;
   inputs?: string[];
   outputs?: string[];
-  /** The figures the firm requires this calculator for. */
   required_for?: string[];
 };
 
@@ -196,7 +193,6 @@ export type TaskSlidePackCatalogItem = {
   version: number;
 };
 
-/** A required figure an answer states that no house calculator backs. */
 export type MissingHouseFigure = {
   figure: string;
   status: "not_run" | "example" | "mismatch";
@@ -205,8 +201,13 @@ export type MissingHouseFigure = {
   slug?: string;
 };
 
-/** One widget's answer, or why there is none. `denied`: the person may not read this source, so an old answer goes too. */
-export type WidgetReadResult = { key: string; rows?: unknown[]; label_ids?: number[]; error?: string; denied?: boolean };
+export type WidgetReadResult = {
+  key: string;
+  rows?: unknown[];
+  label_ids?: number[];
+  error?: string;
+  denied?: boolean;
+};
 
 export type TaskRecord = {
   task_id: string;
@@ -220,25 +221,19 @@ export type TaskRecord = {
   scope: string[];
   status: string;
   token_budget?: number | null;
-  /** "chat", "workflow", or the feature that started this run in the background. */
   purpose?: string;
   purpose_ref?: string | null;
-  /** Set on background runs: the agent must end by calling submit_result with JSON that matches this schema. */
   result_schema?: Record<string, unknown> | null;
   workflow_id?: string | null;
   workflow_instructions?: string | null;
   workflow_write_policy?: string | null;
   workflow_output_mode?: string | null;
   auto_title?: boolean;
-  /** Whether this run may ask the people in its room right now. */
   can_ask?: boolean;
-  /** Tool patterns disabled for this task by firm-wide or scoped feature flags. */
   disabled_feature_tools?: string[];
-  /** Started by a schedule, with nobody in the conversation. */
   unattended?: boolean;
 };
 
-/** How a question to the room stands. `go_on` is false when the run can't go on without the answer it didn't get. */
 export type QuestionOutcome = {
   question_id: string;
   status: "pending" | "answered" | "expired" | "withdrawn" | "cancelled";
@@ -250,7 +245,6 @@ export type QuestionOutcome = {
   note?: string;
 };
 
-/** A settled question whose run still has to hear about it. */
 export type QuestionWake = {
   question_id: string;
   task_id: string;
@@ -259,7 +253,6 @@ export type QuestionWake = {
   traceparent?: string | null;
 };
 
-/** A background run core has queued for a feature, with its task already created. */
 export type LaunchSpec = {
   launch_id: string;
   task_id: string;
@@ -286,11 +279,9 @@ export type PlaybookRecord = {
   updated_at?: string;
 };
 
-/** Something in core that needs a workflow until it is over. A new `rev` means it moved on. */
 export type SupervisedWork = { kind: string; id: string; rev: string };
 
 export type PlaybookTriggerResult =
-  /** `busy`: the room has no place for another run right now, so it's worth asking again. */
   | { skipped: true; reason: string; busy?: boolean }
   | {
       skipped: false;
@@ -304,7 +295,6 @@ export type PlaybookTriggerResult =
       allowed_tools: string[];
     };
 
-/** The broker looked at this request and said no. Asking again gives the same answer. */
 export class MintDenied extends Error {
   readonly reason: string;
   readonly stopped: boolean;
@@ -316,7 +306,6 @@ export class MintDenied extends Error {
   }
 }
 
-/** The broker could not answer (restarting, overloaded, our own sign-in expired). This says nothing about access. */
 export class BrokerUnavailable extends Error {}
 
 export class CoreHttpError extends Error {
@@ -352,7 +341,6 @@ export type RuntimeConnectorConfig = {
   allowed_divisions?: string[];
   allowed_spaces?: string[];
   replay_safe_tools?: string[];
-  /** Admin-configured read-only tool allowlist enforced on read_only & multi-member shared OAuth connectors (P2-C1). */
   read_only_tools?: string[];
   timeout_seconds?: number;
   has_secret?: boolean;
@@ -371,10 +359,6 @@ const DEFAULT_PROVIDER_SECRET_TTL_MS = (() => {
 })();
 const SINGLEFLIGHT_MIN_TIMEOUT_MS = 30_000;
 
-/**
- * Race a shared singleflight promise against one caller's timeout without aborting the shared fetch
- * for other concurrent callers that may have a longer timeout budget.
- */
 function withCallerTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -398,21 +382,15 @@ function withCallerTimeout<T>(
 }
 
 let projectedTokenCache:
-  | { path: string; token: string; mtimeMs: number; size: number; ino: number; expiresAt: number }
-  | undefined;
+  { path: string; token: string; mtimeMs: number; size: number; ino: number; expiresAt: number } | undefined;
 
-/** Clear the projected service-account token file cache (for tests). */
 export function clearProjectedTokenCache(): void {
   projectedTokenCache = undefined;
 }
 
 function readProjectedToken(tokenPath: string): string {
   const now = Date.now();
-  if (
-    projectedTokenCache &&
-    projectedTokenCache.path === tokenPath &&
-    now < projectedTokenCache.expiresAt
-  ) {
+  if (projectedTokenCache && projectedTokenCache.path === tokenPath && now < projectedTokenCache.expiresAt) {
     return projectedTokenCache.token;
   }
   const st = statSync(tokenPath);
@@ -441,9 +419,7 @@ function readProjectedToken(tokenPath: string): string {
 function serviceHeaders(service: string): Record<string, string> {
   const token =
     process.env.CONCLAVE_SERVICE_AUTH === "k8s"
-      ? readProjectedToken(
-          process.env.CONCLAVE_PROJECTED_TOKEN ?? "/var/run/secrets/conclave/token",
-        )
+      ? readProjectedToken(process.env.CONCLAVE_PROJECTED_TOKEN ?? "/var/run/secrets/conclave/token")
       : (process.env.CONCLAVE_SERVICE_TOKEN ?? "dev-service-token");
   return { authorization: `Bearer ${token}`, "x-conclave-service": service };
 }
@@ -458,7 +434,6 @@ export type RuntimeConfigSnapshot = {
   disabled_feature_tools?: string[];
   replay_safe_tools?: string[];
   system_prompts?: Record<string, string>;
-  /** Models enabled for the provider in use. Read them with `enabledModelPool`, which also covers a blank provider. */
   enabled_models?: { provider: string; id: string; name: string; note: string; base_model?: string }[];
   model_pools?: Record<string, { id: string; name: string; note: string; base_model?: string }[]>;
   max_subagent_turns?: number;
@@ -505,7 +480,6 @@ export class CoreClient {
     this.service = options.service ?? "agents";
   }
 
-  /** Clear in-memory short-TTL caches (`runtimeConfig`, `getInternalProviderSecret`). */
   clearCache(): void {
     this.runtimeConfigCache = undefined;
     for (const provider of new Set([
@@ -518,7 +492,6 @@ export class CoreClient {
     this.providerSecretInflight.clear();
   }
 
-  /** Invalidate a cached provider API key immediately (e.g. after a 401/403 auth failure following key rotation). */
   invalidateProviderSecret(provider: string): void {
     this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
     this.providerSecretCache.delete(provider);
@@ -587,18 +560,8 @@ export class CoreClient {
     );
   }
 
-  private async ok<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    timeoutMs = 30_000,
-  ): Promise<T> {
-    const { status, data } = await this.request<T>(
-      method,
-      `${this.sessionUrl}${path}`,
-      body,
-      timeoutMs,
-    );
+  private async ok<T>(method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
+    const { status, data } = await this.request<T>(method, `${this.sessionUrl}${path}`, body, timeoutMs);
     if (status >= 300) {
       const detail = (data as { detail?: unknown } | undefined)?.detail ?? data;
       throw new CoreHttpError(
@@ -629,17 +592,14 @@ export class CoreClient {
     };
     if (threadRootId) body.thread_root_id = threadRootId;
     if (allowedTools && allowedTools.length) body.allowed_tools = allowedTools;
-    if (sourceArtifactIds && sourceArtifactIds.length)
-      body.source_artifact_ids = sourceArtifactIds;
-    if (sourceTaintLabelIds && sourceTaintLabelIds.length)
-      body.source_taint_label_ids = sourceTaintLabelIds;
+    if (sourceArtifactIds && sourceArtifactIds.length) body.source_artifact_ids = sourceArtifactIds;
+    if (sourceTaintLabelIds && sourceTaintLabelIds.length) body.source_taint_label_ids = sourceTaintLabelIds;
     if (checkAnswer) body.check_answer = true;
     if (canAsk) body.can_ask = true;
     if (prompt) body.prompt = prompt;
     return this.ok("POST", "/v1/tasks", body);
   }
 
-  /** Runtime declarative approval gate: checks all enabled approval_policy rules before a tool executes (fail-closed). */
   async checkToolApproval(
     taskId: string,
     tool: string,
@@ -665,31 +625,17 @@ export class CoreClient {
         `core check-tool-approval failed: ${status} ${JSON.stringify(data)}`,
       );
     }
-    const valid = new Set([
-      "ok",
-      "approval_required",
-      "approved",
-      "declined",
-      "blocked",
-    ]);
+    const valid = new Set(["ok", "approval_required", "approved", "declined", "blocked"]);
     if (!data?.status || !valid.has(data.status)) {
-      throw new Error(
-        `core check-tool-approval returned invalid status: ${JSON.stringify(data)}`,
-      );
+      throw new Error(`core check-tool-approval returned invalid status: ${JSON.stringify(data)}`);
     }
     return {
-      status: data.status as
-        | "ok"
-        | "approval_required"
-        | "approved"
-        | "declined"
-        | "blocked",
+      status: data.status as "ok" | "approval_required" | "approved" | "declined" | "blocked",
       approval_id: data.approval_id,
       reason: data.reason,
     };
   }
 
-  /** Live runtime configuration snapshot (dynamic replay-safe tools, connectors, model routing, system prompts, limits). */
   async runtimeConfig(
     timeoutMs = 30_000,
     maxAgeMs = DEFAULT_RUNTIME_CONFIG_TTL_MS,
@@ -723,14 +669,12 @@ export class CoreClient {
             this.runtimeConfigInflight = undefined;
           }
         });
-        // Prevent unhandled rejection if every caller times out before the shared fetch settles.
         tracked.catch(() => undefined);
         this.runtimeConfigInflight = tracked;
         load = tracked;
       }
       const joined = load;
       return withCallerTimeout(joined, timeoutMs, "core GET /v1/config/runtime", () => {
-        // Evict stuck flight so subsequent callers open a fresh request instead of piling onto a hung one.
         if (this.runtimeConfigInflight === joined) {
           this.runtimeConfigInflight = undefined;
         }
@@ -749,12 +693,10 @@ export class CoreClient {
     return undefined;
   }
 
-  /** The approvals and jobs that core still has open. Each should have a workflow. */
   supervised(): Promise<SupervisedWork[]> {
     return this.ok("GET", "/v1/supervised");
   }
 
-  /** Have core end whatever ran out of time in one job. Returns the seconds until the next look, or null when it's over. */
   tend(kind: string, id: string): Promise<{ again_in: number | null }> {
     return this.ok("POST", `/v1/supervised/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tend`, {});
   }
@@ -785,62 +727,36 @@ export class CoreClient {
     return this.ok("GET", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}`);
   }
 
-  async notifyCalculatorPromotion(
-    requestId: string,
-    reminder = false,
-  ): Promise<{ notified: string[] }> {
-    return this.ok(
-      "POST",
-      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/notify`,
-      { reminder },
-    );
+  async notifyCalculatorPromotion(requestId: string, reminder = false): Promise<{ notified: string[] }> {
+    return this.ok("POST", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/notify`, {
+      reminder,
+    });
   }
 
   async applyCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
-    return this.ok(
-      "POST",
-      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/apply`,
-      {},
-    );
+    return this.ok("POST", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/apply`, {});
   }
 
   async expireCalculatorPromotion(requestId: string): Promise<CalculatorPromotionRecord> {
-    return this.ok(
-      "POST",
-      `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/expire`,
-      {},
-    );
+    return this.ok("POST", `/v1/internal/calculator-promotions/${encodeURIComponent(requestId)}/expire`, {});
   }
 
   async getMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
     return this.ok("GET", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}`);
   }
 
-  async notifyMemoryChangeRequest(
-    requestId: string,
-    reminder = false,
-  ): Promise<{ notified: string[] }> {
-    return this.ok(
-      "POST",
-      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/notify`,
-      { reminder },
-    );
+  async notifyMemoryChangeRequest(requestId: string, reminder = false): Promise<{ notified: string[] }> {
+    return this.ok("POST", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/notify`, {
+      reminder,
+    });
   }
 
   async applyMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
-    return this.ok(
-      "POST",
-      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/apply`,
-      {},
-    );
+    return this.ok("POST", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/apply`, {});
   }
 
   async expireMemoryChangeRequest(requestId: string): Promise<MemoryChangeRequestRecord> {
-    return this.ok(
-      "POST",
-      `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/expire`,
-      {},
-    );
+    return this.ok("POST", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/expire`, {});
   }
 
   getTaskMemoryContext(taskId: string, prompt: string): Promise<TaskMemoryContextPack> {
@@ -960,13 +876,10 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
   }
 
-  /** Unlogged prompt catalog: requests `for_prompt=true` so core omits non-public-label packs (H3);
-   *  labelled division/group/room packs are discovered on demand via the labeled `sandbox__office_slide_packs` tool. */
   listTaskSlidePacks(taskId: string): Promise<TaskSlidePackCatalogItem[]> {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs?for_prompt=true`);
   }
 
-  /** The required figures in this answer that didn't come from their house calculator. */
   async checkHouseFigures(taskId: string, text: string): Promise<MissingHouseFigure[]> {
     const res = await this.ok<{ missing?: MissingHouseFigure[] }>(
       "POST",
@@ -976,7 +889,6 @@ export class CoreClient {
     return res.missing ?? [];
   }
 
-  /** Fetch an encrypted-at-rest provider API key from conclave-core (worker-only internal route). */
   async getInternalProviderSecret(
     provider: "openrouter",
     timeoutMs = 30_000,
@@ -1045,7 +957,6 @@ export class CoreClient {
     return res;
   }
 
-  /** Fetch an encrypted-at-rest external MCP connector bearer secret (worker-only internal route; task_id required). */
   async getInternalConnectorSecret(
     serverId: string,
     taskId: string,
@@ -1056,7 +967,6 @@ export class CoreClient {
     );
   }
 
-  /** Screen live steer / follow-up text against room DLP & admission rules before streaming or signaling (P2-H3). */
   async screenSteer(
     taskId: string,
     author: string,
@@ -1072,7 +982,6 @@ export class CoreClient {
     });
   }
 
-  /** Fetch an encrypted-at-rest per-user OAuth token for a user_oauth connector (worker-only, task-owner & shared-room guarded). */
   async getInternalConnectorUserSecret(
     serverId: string,
     taskId: string,
@@ -1089,7 +998,6 @@ export class CoreClient {
     );
   }
 
-  /** Emit a canonical event onto the Conclave Event Bus from a running task (enforces loop-depth & IFC labels). */
   async emitBusEvent(body: {
     task_id: string;
     event_type: string;
@@ -1100,12 +1008,7 @@ export class CoreClient {
     return this.ok("POST", "/v1/bus-events/emit", body);
   }
 
-  /** Record an untrusted read for a successful external custom MCP call so approval policies see the taint (F4). */
-  async recordExternalRead(
-    taskId: string,
-    server: string,
-    toolName: string,
-  ): Promise<void> {
+  async recordExternalRead(taskId: string, server: string, toolName: string): Promise<void> {
     await this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/reads`, {
       server,
       items: [
@@ -1121,7 +1024,6 @@ export class CoreClient {
     });
   }
 
-  /** A child's scope is its role's tools within the parent's, worked out by core. */
   createChildTask(
     parentTaskId: string,
     role: string,
@@ -1139,12 +1041,10 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}`);
   }
 
-  /** Put a subagent that ended back to work for a follow-up. Its lead must still be running. */
   reopenTask(taskId: string): Promise<TaskRecord> {
     return this.ok("POST", `/v1/tasks/${taskId}/reopen`, {});
   }
 
-  /** End a background run: its structured result (or why there is none) goes to the feature that asked for it. */
   submitResult(
     taskId: string,
     end: { result: unknown } | { error: string },
@@ -1156,7 +1056,6 @@ export class CoreClient {
     });
   }
 
-  /** Without `queued`, only runs that can't wait: a question from Slack or Teams, or a start that got lost. */
   claimLaunches(limit: number, queued = true): Promise<LaunchSpec[]> {
     return this.ok("POST", "/v1/launches/claim", { limit, queued });
   }
@@ -1165,12 +1064,10 @@ export class CoreClient {
     return this.ok("POST", `/v1/launches/${launchId}/started`, {});
   }
 
-  /** `refused`: trying this run for long is of no use. Otherwise core hands it out again until the outage is over. */
   launchFailed(launchId: string, error: string, refused = false): Promise<unknown> {
     return this.ok("POST", `/v1/launches/${launchId}/failed`, { error, refused });
   }
 
-  /** Approvals decided outside the web app (Slack, Teams) whose waiting run still has to hear about it. */
   claimApprovalWakes(): Promise<string[]> {
     return this.ok("POST", "/v1/approval-wakes/claim", {});
   }
@@ -1179,17 +1076,28 @@ export class CoreClient {
     return this.ok("POST", `/v1/approval-wakes/${approvalId}/done`, {});
   }
 
-  /** Puts a question to the room. The same call again gives back the same question. */
-  askQuestion(taskId: string, callId: string, workflowId: string, question: unknown): Promise<QuestionOutcome> {
-    return this.ok("POST", `/v1/tasks/${taskId}/questions`, { call_id: callId, workflow_id: workflowId, question });
+  askQuestion(
+    taskId: string,
+    callId: string,
+    workflowId: string,
+    question: unknown,
+  ): Promise<QuestionOutcome> {
+    return this.ok("POST", `/v1/tasks/${taskId}/questions`, {
+      call_id: callId,
+      workflow_id: workflowId,
+      question,
+    });
   }
 
   questionOutcome(questionId: string): Promise<QuestionOutcome> {
     return this.ok("GET", `/v1/questions/${questionId}/outcome`);
   }
 
-  /** Someone wrote to the run. If it waits for an answer and they may see the question, this is the answer. */
-  questionMessage(taskId: string, author: string, text: string): Promise<{ closed: boolean; question_id?: string }> {
+  questionMessage(
+    taskId: string,
+    author: string,
+    text: string,
+  ): Promise<{ closed: boolean; question_id?: string }> {
     return this.ok("POST", `/v1/tasks/${taskId}/question-message`, { author, text });
   }
 
@@ -1201,19 +1109,18 @@ export class CoreClient {
     return this.ok("POST", `/v1/question-wakes/${questionId}/done`, {});
   }
 
-  /** Of these runs, those that were stopped, with how many seconds ago. */
-  /** Runs that should have a workflow by now, in order of their id, starting after `after`. */
   async tasksAtWork(after: string, limit: number): Promise<string[]> {
     return (await this.ok<{ task_ids: string[] }>("POST", "/v1/tasks/at-work", { after, limit })).task_ids;
   }
 
-  /** Ends runs whose workflow is gone. Returns those that were in fact still running. */
   async endLostTasks(taskIds: string[]): Promise<string[]> {
     return (await this.ok<{ ended: string[] }>("POST", "/v1/tasks/lost", { task_ids: taskIds })).ended;
   }
 
   async stoppedTasks(taskIds: string[]): Promise<Record<string, number>> {
-    return (await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })).stopped;
+    return (
+      await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })
+    ).stopped;
   }
 
   setStatus(
@@ -1227,18 +1134,12 @@ export class CoreClient {
     });
   }
 
-  /** Apply a solo-LLM-generated title to an untitled personal session (never overwrites manual renames). */
   setAutoTitle(
     taskId: string,
     title: string,
     timeoutMs = 30_000,
   ): Promise<{ updated: boolean; space_id: string; name: string }> {
-    return this.ok(
-      "POST",
-      `/v1/tasks/${encodeURIComponent(taskId)}/auto-title`,
-      { title },
-      timeoutMs,
-    );
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/auto-title`, { title }, timeoutMs);
   }
 
   deliver(
@@ -1260,18 +1161,14 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
   }
 
-  /** Push an ephemeral live token / thinking / tool-activity / steer update (best-effort; never fails the task). */
   async pushStream(
     taskId: string,
     event: {
       kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
       seq?: number;
       role?: string;
-      /** On a `delegate` step of the lead: the subagent's task, so its steps can be shown under it. */
       child_task_id?: string;
-      /** On a `delegate` step: what the lead calls the work. */
       title?: string;
-      /** When the step began and ended, as ISO times. */
       started_at?: string;
       ended_at?: string;
       text?: string;
@@ -1301,9 +1198,7 @@ export class CoreClient {
         body: JSON.stringify(event),
         signal: AbortSignal.timeout(5_000),
       });
-    } catch {
-      // Ephemeral live streaming must never fail durable task execution.
-    }
+    } catch {}
   }
 
   listRoomFiles(taskId: string): Promise<
@@ -1384,7 +1279,7 @@ export class CoreClient {
     }
     return {
       memories: raw.memories ?? [],
-      total_count: raw.total_count ?? (raw.memories?.length ?? 0),
+      total_count: raw.total_count ?? raw.memories?.length ?? 0,
       truncated: Boolean(raw.truncated),
     };
   }
@@ -1400,10 +1295,7 @@ export class CoreClient {
     created_by_name?: string;
     created_at?: string;
   }> {
-    return this.ok(
-      "GET",
-      `/v1/tasks/${taskId}/memories/${encodeURIComponent(memoryId)}`,
-    );
+    return this.ok("GET", `/v1/tasks/${taskId}/memories/${encodeURIComponent(memoryId)}`);
   }
 
   listTaskSkills(taskId: string): Promise<
@@ -1436,7 +1328,6 @@ export class CoreClient {
     return this.ok("POST", `/v1/tasks/${taskId}/skills/load`, body);
   }
 
-  /** Call a feature's own core endpoint, e.g. `taskCall("t_1", "POST", "/monitors", {...})`. */
   taskCall<T = unknown>(
     taskId: string,
     method: "GET" | "POST" | "PUT" | "DELETE",
@@ -1474,10 +1365,7 @@ export class CoreClient {
     }[];
     label_ids: number[];
   }> {
-    return this.ok(
-      "GET",
-      `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}`,
-    );
+    return this.ok("GET", `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}`);
   }
 
   createTaskArtifact(
@@ -1531,11 +1419,7 @@ export class CoreClient {
     label_ids: number[];
     content_sha256: string;
   }> {
-    return this.ok(
-      "POST",
-      `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}/revise`,
-      body,
-    );
+    return this.ok("POST", `/v1/tasks/${taskId}/artifacts/${encodeURIComponent(artifactId)}/revise`, body);
   }
 
   listTaskHistory(
@@ -1549,21 +1433,14 @@ export class CoreClient {
       author_name: string;
       text: string;
       created_at: string;
-      /** True when this turn was authored directly by the requesting user (non-bridged). */
       trusted_requester?: boolean;
-      /** True when this turn was a mid-run steer or follow-up. */
       is_steer?: boolean;
-      /** Said to the people in the room rather than to the agent. */
       to_people?: boolean;
     }[];
     truncated: boolean;
-    /** True when earlier messages exist in this thread that the task cannot read (never reveals who joined or topics). */
     earlier_messages_hidden?: boolean;
   }> {
-    return this.ok(
-      "GET",
-      `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 32))}`,
-    );
+    return this.ok("GET", `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 32))}`);
   }
 
   getApproval(approvalId: string): Promise<{
@@ -1614,12 +1491,10 @@ export class CoreClient {
     });
   }
 
-  /** Fetch the canonical core-served agent feature tool manifest (short timeout so fallback stays fast). */
   async getAgentToolsManifest(): Promise<{ version: number; tools: Record<string, unknown>[] }> {
     return this.ok("GET", "/v1/agent-tools/manifest", undefined, 5_000);
   }
 
-  /** Which of a person's widgets are due, and the task to read them with. No task means that nothing is due. */
   beginWidgetReads(ask: { viewer: string; widget_ids?: string[]; force?: boolean; preview?: unknown }) {
     return this.ok<{
       task_id: string | null;
@@ -1627,12 +1502,12 @@ export class CoreClient {
     }>("POST", "/v1/widget-reads", ask);
   }
 
-  /** Hand in what the widgets' reads brought back, and end their task. */
   endWidgetReads(taskId: string, results: WidgetReadResult[]) {
-    return this.ok<{ ok: boolean }>("POST", `/v1/widget-reads/${encodeURIComponent(taskId)}/done`, { results });
+    return this.ok<{ ok: boolean }>("POST", `/v1/widget-reads/${encodeURIComponent(taskId)}/done`, {
+      results,
+    });
   }
 
-  /** A 5-minute token for one tool on one server, for this task only. */
   async mint(
     taskId: string,
     tool: string,
@@ -1650,18 +1525,11 @@ export class CoreClient {
     }>("POST", `${this.brokerUrl}/v1/task-tokens`, payload);
     if (status === 200 && data?.token) return data.token;
     const detail = data?.detail as { reason?: string } | string | undefined;
-    const reason =
-      typeof detail === "string"
-        ? detail
-        : (detail?.reason ?? `refused (${status})`);
-    // Only these are the broker's own answer about this task and tool. Anything else is worth asking again.
+    const reason = typeof detail === "string" ? detail : (detail?.reason ?? `refused (${status})`);
     if (![400, 403, 404, 409].includes(status)) {
       throw new BrokerUnavailable(`the token service did not answer (${status})`);
     }
-    // A stopped task can't be helped by retrying: the run should end.
-    const stopped = /task is (cancelled|done|failed)|entitlement change/.test(
-      reason,
-    );
+    const stopped = /task is (cancelled|done|failed)|entitlement change/.test(reason);
     throw new MintDenied(reason, stopped);
   }
 }

@@ -1,11 +1,3 @@
-/**
- * The agents' own small database:
- * - harness_lease: one writer per task's storage
- * - parked_call: which Pi task is waiting on which approval, so a decision can be routed back after any restart
- * - call_wake: decisions and settled questions, read by a run that is still at work (Temporal wakes one that sleeps)
- * - task_step: live step timeline (tool name, replay safety, status) shown in the Task Detail UI
- * - task_steer: queued mid-task steer messages injected into Pi Durable after the current tool round
- */
 import type { Storage } from "@earendil-works/pi-durable";
 import { Signer } from "@aws-sdk/rds-signer";
 import pg from "pg";
@@ -93,33 +85,23 @@ export type TaskStep = {
   tool: string;
   label: string;
   replaySafe: boolean;
-  /** "waiting" is for a person's approval, "queued" for a free slot. */
   status: "running" | "waiting" | "queued" | "done" | "failed";
   argsPreview?: string;
   detail?: string;
   error?: string;
-  /** On a `delegate` step: the subagent's task, whose own steps have it as their `taskId`. */
   childTaskId?: string;
-  /** On a `delegate` step: what the lead calls the work. */
   title?: string;
-  /** When the step was first heard of, in line for a slot or at work. */
   createdAt?: string;
-  /** When it first did something other than queue. Kept from the first time it is said, also across restarts. */
   startedAt?: string;
   endedAt?: string;
 };
 
-/** Statuses a step doesn't come back from. */
 const ENDED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
 
-/** Whether a run is still being worked on. Says nothing of what about: it is shown to people outside the run's room. */
 export type RunActivity = {
-  /** A worker holds the run: it is there, though the agent in it may still be stuck. */
   held: boolean;
   steps: number;
-  /** When a step of it last began, changed or ended. */
   lastStepAt?: string;
-  /** The tool of that step, and whether it still runs. */
   tool?: string;
   toolStatus?: TaskStep["status"];
 };
@@ -134,7 +116,6 @@ export type TaskSteer = {
   createdAt?: string;
 };
 
-/** `applied` for a message that reached the run another way and is only kept for the record. */
 export type NewSteer = Omit<TaskSteer, "applied" | "createdAt"> & { applied?: boolean };
 
 export class LeaseHeld extends Error {}
@@ -142,7 +123,6 @@ export class LeaseLost extends Error {}
 
 export interface Lease {
   readonly token: number;
-  /** Throws once the lease may have passed to someone else. Checked before every storage commit. */
   assertValid(): void;
   renew(): Promise<void>;
   release(): Promise<void>;
@@ -152,14 +132,12 @@ export interface LeaseStore {
   acquire(rootTaskId: string, holder: string): Promise<Lease>;
 }
 
-/** What a waiting call hears: how its approval was decided, or that its question is settled. */
 export type CallWake = { kind: "approval" | "question"; key: string; piTaskId: string; status: string };
 
 export interface ParkStore {
   record(approvalId: string, workflowId: string, piTaskId: string): Promise<void>;
   lookup(approvalId: string): Promise<{ workflowId: string; piTaskId: string } | undefined>;
   lookupAll(approvalId: string): Promise<{ workflowId: string; piTaskId: string }[]>;
-  /** Keep a wake where the run finds it while it is at work. Saying it twice changes nothing. */
   addWake(workflowId: string, wake: CallWake): Promise<void>;
   wakes(workflowId: string): Promise<CallWake[]>;
 }
@@ -167,7 +145,6 @@ export interface ParkStore {
 export interface StepStore {
   upsertStep(step: TaskStep): Promise<void>;
   listSteps(rootTaskId: string): Promise<TaskStep[]>;
-  /** By run. One that nothing is known of has nobody holding it and no steps. */
   activity(rootTaskIds: string[]): Promise<Record<string, RunActivity>>;
 }
 
@@ -187,7 +164,12 @@ class TimedLease implements Lease {
   private readonly doRenew: () => Promise<boolean>;
   private readonly doRelease: () => Promise<void>;
 
-  constructor(token: number, doRenew: () => Promise<boolean>, doRelease: () => Promise<void>, startedAt: number) {
+  constructor(
+    token: number,
+    doRenew: () => Promise<boolean>,
+    doRelease: () => Promise<void>,
+    startedAt: number,
+  ) {
     this.token = token;
     this.doRenew = doRenew;
     this.doRelease = doRelease;
@@ -195,7 +177,8 @@ class TimedLease implements Lease {
   }
 
   assertValid(): void {
-    if (Date.now() > this.validUntil) throw new LeaseLost("harness lease expired; another worker may own this task now");
+    if (Date.now() > this.validUntil)
+      throw new LeaseLost("harness lease expired; another worker may own this task now");
   }
 
   async renew(): Promise<void> {
@@ -224,7 +207,9 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; ddl: string }> = [
 export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
   readonly pool: pg.Pool;
 
-  constructor(url = process.env.CONCLAVE_AGENTS_DB_URL ?? "postgresql://postgres@localhost:5432/conclave_agents") {
+  constructor(
+    url = process.env.CONCLAVE_AGENTS_DB_URL ?? "postgresql://postgres@localhost:5432/conclave_agents",
+  ) {
     const max = resolveDbPoolMax();
     if (process.env.CONCLAVE_AGENTS_DB_IAM === "1") {
       const u = new URL(url);
@@ -234,11 +219,15 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
         username: decodeURIComponent(u.username),
         region: process.env.AWS_REGION,
       });
-      this.pool = new pg.Pool({ connectionString: url, max, password: () => signer.getAuthToken(), ssl: { rejectUnauthorized: true } });
+      this.pool = new pg.Pool({
+        connectionString: url,
+        max,
+        password: () => signer.getAuthToken(),
+        ssl: { rejectUnauthorized: true },
+      });
     } else {
       this.pool = new pg.Pool({ connectionString: url, max });
     }
-    // Pass2-#24: Prevent idle DB disconnects from crashing the Node process with unhandled 'error' events!
     this.pool.on("error", (err) => {
       stateLog.warn("conclave-agents pg pool idle client error", {
         event: "state.pg_pool_error",
@@ -251,9 +240,6 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     const client = await this.pool.connect();
     let destroyClient = false;
     try {
-      // Poll pg_try_advisory_lock in client code instead of blocking inside pg_advisory_lock: a blocked
-      // server-side lock statement holds a snapshot that deadlocks with CREATE INDEX CONCURRENTLY!
-      // Wait patiently (no short timeout that would fail sibling startups during a large initial index build).
       let locked = false;
       while (!locked) {
         const res = await client.query<{ locked: boolean }>(
@@ -274,9 +260,6 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
           });
           throw err;
         }
-        // Build concurrent indexes in autocommit mode outside the transaction block so live writes
-        // to task_step are never blocked behind a SHARE lock during rolling startup. Drop any invalid
-        // leftover index from a prior aborted build before recreating.
         for (const idx of CONCURRENT_INDEXES) {
           const invalid = await client.query<{ invalid: boolean }>(
             `select not i.indisvalid as invalid
@@ -293,9 +276,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
         }
       } finally {
         await client
-          .query(
-            "select pg_advisory_unlock(hashtext('conclave_agents_schema_migrate'))",
-          )
+          .query("select pg_advisory_unlock(hashtext('conclave_agents_schema_migrate'))")
           .catch(() => {
             destroyClient = true;
           });
@@ -305,10 +286,7 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }
   }
 
-  async withAdvisoryLock<T>(
-    lockName: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
+  async withAdvisoryLock<T>(lockName: string, fn: () => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let destroyClient = false;
     try {
@@ -316,11 +294,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       try {
         return await fn();
       } finally {
-        await client
-          .query("select pg_advisory_unlock(hashtext($1))", [lockName])
-          .catch(() => {
-            destroyClient = true;
-          });
+        await client.query("select pg_advisory_unlock(hashtext($1))", [lockName]).catch(() => {
+          destroyClient = true;
+        });
       }
     } finally {
       client.release(destroyClient);
@@ -350,7 +326,10 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
           )
         ).rowCount === 1,
       async () => {
-        await this.pool.query("update harness_lease set expires_at = now() where root_task_id = $1 and token = $2", [rootTaskId, token]);
+        await this.pool.query(
+          "update harness_lease set expires_at = now() where root_task_id = $1 and token = $2",
+          [rootTaskId, token],
+        );
       },
       startedAt,
     );
@@ -434,7 +413,6 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
 
   async listSteps(rootTaskId: string): Promise<TaskStep[]> {
     const { rows } = await this.pool.query(
-      // Steps from before the two times were kept have only when they were first and last heard of.
       `select step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, child_task_id, title, created_at,
               coalesce(started_at, case when status <> 'queued' then created_at end) as started_at,
               coalesce(ended_at, case when status in ('done', 'failed', 'cancelled') then updated_at end) as ended_at
@@ -477,7 +455,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
         {
           held: r.held,
           steps: r.steps,
-          ...(r.updated_at ? { lastStepAt: new Date(r.updated_at).toISOString(), tool: r.tool, toolStatus: r.status } : {}),
+          ...(r.updated_at
+            ? { lastStepAt: new Date(r.updated_at).toISOString(), tool: r.tool, toolStatus: r.status }
+            : {}),
         },
       ]),
     );
@@ -493,7 +473,8 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       ...steer,
       mode,
       applied: steer.applied === true,
-      createdAt: rows[0].created_at instanceof Date ? rows[0].created_at.toISOString() : String(rows[0].created_at),
+      createdAt:
+        rows[0].created_at instanceof Date ? rows[0].created_at.toISOString() : String(rows[0].created_at),
     };
   }
 
@@ -533,17 +514,25 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }));
   }
 
-  /** What `toolUsage` reads of every step since then. */
-  async stepsSince(since: Date): Promise<Pick<TaskStep, "rootTaskId" | "taskId" | "role" | "tool" | "status" | "argsPreview" | "detail">[]> {
+  async stepsSince(
+    since: Date,
+  ): Promise<
+    Pick<TaskStep, "rootTaskId" | "taskId" | "role" | "tool" | "status" | "argsPreview" | "detail">[]
+  > {
     const { rows } = await this.pool.query(
-      // Of what was said to a tool, only searches are needed.
       `select root_task_id, task_id, role, tool, status,
               case when tool = 'tool_search' then args_preview end as args_preview, case when tool = 'tool_search' then detail end as detail
          from task_step where created_at >= $1 order by created_at`,
       [since],
     );
     return rows.map((r) => ({
-      rootTaskId: r.root_task_id, taskId: r.task_id, role: r.role, tool: r.tool, status: r.status, argsPreview: r.args_preview ?? undefined, detail: r.detail ?? undefined,
+      rootTaskId: r.root_task_id,
+      taskId: r.task_id,
+      role: r.role,
+      tool: r.tool,
+      status: r.status,
+      argsPreview: r.args_preview ?? undefined,
+      detail: r.detail ?? undefined,
     }));
   }
 
@@ -552,7 +541,6 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
   }
 }
 
-/** For tests and single-process runs. */
 export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore {
   private readonly leases = new Map<string, { holder: string; token: number; expiresAt: number }>();
   readonly parks = new Map<string, { workflowId: string; piTaskId: string }[]>();
@@ -563,7 +551,8 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
   async acquire(rootTaskId: string, holder: string): Promise<Lease> {
     const now = Date.now();
     const cur = this.leases.get(rootTaskId);
-    if (cur && cur.expiresAt > now && cur.holder !== holder) throw new LeaseHeld(`task ${rootTaskId} is running elsewhere`);
+    if (cur && cur.expiresAt > now && cur.holder !== holder)
+      throw new LeaseHeld(`task ${rootTaskId} is running elsewhere`);
     const token = (cur?.token ?? 0) + 1;
     this.leases.set(rootTaskId, { holder, token, expiresAt: now + TTL_MS });
     return new TimedLease(
@@ -600,7 +589,8 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
 
   async addWake(workflowId: string, wake: CallWake): Promise<void> {
     const list = this.callWakes.get(workflowId) ?? [];
-    if (!list.some((w) => w.kind === wake.kind && w.key === wake.key && w.piTaskId === wake.piTaskId)) list.push(wake);
+    if (!list.some((w) => w.kind === wake.kind && w.key === wake.key && w.piTaskId === wake.piTaskId))
+      list.push(wake);
     this.callWakes.set(workflowId, list);
   }
 
@@ -614,10 +604,11 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
     this.steps.set(step.stepId, {
       ...step,
       argsPreview: step.argsPreview || prev?.argsPreview,
-      // What a step was waiting for says nothing once it goes on.
       detail:
         step.detail ||
-        ((prev?.status === "waiting" || prev?.status === "queued") && step.status !== prev.status ? undefined : prev?.detail),
+        ((prev?.status === "waiting" || prev?.status === "queued") && step.status !== prev.status
+          ? undefined
+          : prev?.detail),
       childTaskId: step.childTaskId || prev?.childTaskId,
       error: step.status === "done" ? undefined : step.error || prev?.error,
       title: prev?.title || step.title,
@@ -643,7 +634,10 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
       rootTaskIds.map((id) => {
         const steps = [...this.steps.values()].filter((s) => s.rootTaskId === id);
         const at = (s: TaskStep & { updatedAt?: string }) => s.updatedAt ?? s.createdAt ?? "";
-        const last = steps.reduce<(typeof steps)[number] | undefined>((a, s) => (a && at(a) > at(s) ? a : s), undefined);
+        const last = steps.reduce<(typeof steps)[number] | undefined>(
+          (a, s) => (a && at(a) > at(s) ? a : s),
+          undefined,
+        );
         return [
           id,
           {
@@ -681,11 +675,6 @@ export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore
   }
 }
 
-/**
- * Pi Durable storage allows one writer and has no cross-process lock. The lease makes the writer unique; this wrapper
- * makes a writer that lost its lease (a paused or partitioned worker) stop before its next commit, which fails its
- * Harness instead of corrupting the task's history.
- */
 export function fenced<S extends Storage>(storage: S, lease: Lease): S {
   return new Proxy(storage, {
     get(target, prop) {

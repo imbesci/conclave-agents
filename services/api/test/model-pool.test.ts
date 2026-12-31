@@ -1,4 +1,3 @@
-/** Only models an admin enabled can be listed or run, and the environment's defaults keep working. */
 import type { AddressInfo } from "node:net";
 
 import type { Client } from "@temporalio/client";
@@ -42,7 +41,11 @@ describe("the enabled pool", () => {
     expect(isEnabledModel(NOVA.id, openrouter)).toBe(false);
 
     const cat = resolveEffectiveModelsCatalog(openrouter);
-    expect(cat).toMatchObject({ provider: "openrouter", default_model: SONNET.id, specialist_model: SONNET.id });
+    expect(cat).toMatchObject({
+      provider: "openrouter",
+      default_model: SONNET.id,
+      specialist_model: SONNET.id,
+    });
     expect(cat).not.toHaveProperty("allow_custom");
     expect(cat.models.map(({ id, name, note, group }) => ({ id, name, note, group }))).toEqual([
       { ...SONNET, group: "Anthropic" },
@@ -70,7 +73,11 @@ describe("the enabled pool", () => {
   it("always has the default in force, so CONCLAVE_MODEL_ID works until an admin picks a lead model", () => {
     vi.stubEnv("CONCLAVE_MODEL_PROVIDER", "openrouter");
     vi.stubEnv("CONCLAVE_MODEL_ID", "openai/gpt-4o");
-    const blank = { model_provider: "", lead_model: "us.anthropic.claude-sonnet-4-6", model_pools: { openrouter: [SONNET] } };
+    const blank = {
+      model_provider: "",
+      lead_model: "us.anthropic.claude-sonnet-4-6",
+      model_pools: { openrouter: [SONNET] },
+    };
     expect(enabledModelPool(blank).map((m) => m.id)).toEqual(["openai/gpt-4o", SONNET.id]);
     expect(resolveEffectiveModelsCatalog(blank).default_model).toBe("openai/gpt-4o");
     expect(isEnabledModel("openai/gpt-4o", openrouter)).toBe(false);
@@ -86,7 +93,6 @@ describe("the enabled pool", () => {
     expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
     const cat = resolveEffectiveModelsCatalog(cfg);
     expect(cat.models.map((m) => m.id)).toEqual([NOVA.id]);
-    // The admin page marks them.
     expect(cat.unavailable).toEqual(["Made.Up/v1"]);
     expect(resolveEffectiveModelsCatalog(openrouter).unavailable).toEqual([]);
   });
@@ -95,7 +101,11 @@ describe("the enabled pool", () => {
     const app = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
     const pool = [
       { id: "anthropic.claude-next-9-v1:0", name: "Next", note: "" },
-      { id: "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-6", name: "House Sonnet", note: "All-rounder." },
+      {
+        id: "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-6",
+        name: "House Sonnet",
+        note: "All-rounder.",
+      },
       { id: app, name: "Team profile", note: "" },
       { id: `${app}x`, name: "Team Sonnet", note: "", base_model: "us.anthropic.claude-sonnet-4-6" },
     ];
@@ -116,26 +126,40 @@ describe("the enabled pool", () => {
     vi.stubEnv("CONCLAVE_MODEL_PROVIDER", "bedrock");
     vi.stubEnv("CONCLAVE_MODEL_ID", "us.anthropic.claude-sonnet-4-6");
     vi.stubEnv("CONCLAVE_SPECIALIST_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0");
-    const cfg = { model_provider: "bedrock", lead_model: NOVA.id, specialist_model: "", enabled_models: on("bedrock", [NOVA]) };
+    const cfg = {
+      model_provider: "bedrock",
+      lead_model: NOVA.id,
+      specialist_model: "",
+      enabled_models: on("bedrock", [NOVA]),
+    };
     expect(enabledModelPool(cfg)).toEqual(on("bedrock", [NOVA]));
-    expect(resolveEffectiveModelsCatalog(cfg)).toMatchObject({ default_model: NOVA.id, specialist_model: NOVA.id });
-    // Not by a default that isn't in the list, either: the first enabled model stands in for it.
+    expect(resolveEffectiveModelsCatalog(cfg)).toMatchObject({
+      default_model: NOVA.id,
+      specialist_model: NOVA.id,
+    });
     for (const lead_model of ["Made.Up/v1", "us.anthropic.claude-sonnet-4-6", ""]) {
       expect(enabledModelPool({ ...cfg, lead_model })).toEqual(on("bedrock", [NOVA]));
       expect(resolveEffectiveModelsCatalog({ ...cfg, lead_model }).default_model).toBe(NOVA.id);
     }
-    expect(enabledModelPool({ ...openrouter, lead_model: "lab/other", specialist_model: "lab/third" })).toEqual(
-      on("openrouter", [SONNET, CUSTOM]),
-    );
+    expect(
+      enabledModelPool({ ...openrouter, lead_model: "lab/other", specialist_model: "lab/third" }),
+    ).toEqual(on("openrouter", [SONNET, CUSTOM]));
   });
 
   it("is empty when no enabled model can be called, and never falls back to the built-in list", () => {
     const made = { id: "Made.Up/v1", name: "Made up", note: "" };
     const cfg = { model_provider: "bedrock", lead_model: made.id, enabled_models: on("bedrock", [made]) };
     expect(resolveEffectiveModelsCatalog(cfg)).toEqual({
-      provider: "bedrock", default_model: "", specialist_model: "", models: [], unavailable: [made.id], unpriced: [],
+      provider: "bedrock",
+      default_model: "",
+      specialist_model: "",
+      models: [],
+      unavailable: [made.id],
+      unpriced: [],
     });
-    expect(enabledModelPool({ model_provider: "openrouter", enabled_models: [], model_pools: { openrouter: [] } })).toEqual([]);
+    expect(
+      enabledModelPool({ model_provider: "openrouter", enabled_models: [], model_pools: { openrouter: [] } }),
+    ).toEqual([]);
   });
 
   it("falls back to the built-in list for a core that serves no pool", () => {
@@ -220,7 +244,12 @@ describe("the agents API", () => {
       lines.push(String(chunk));
       return true;
     }) as typeof process.stderr.write);
-    const launch = (launch_id: string, model_id: string) => ({ launch_id, task_id: core.root("lead").task_id, prompt: "Go", model_id });
+    const launch = (launch_id: string, model_id: string) => ({
+      launch_id,
+      task_id: core.root("lead").task_id,
+      prompt: "Go",
+      model_id,
+    });
     core.launches.push(launch("lnc_on", CUSTOM.id), launch("lnc_off", "openai/gpt-5.4"));
     expect(await launchOnce(client, temporal)).toBe(2);
     expect(started.map((a) => a.modelId)).toEqual([CUSTOM.id, undefined]);
@@ -240,9 +269,17 @@ describe("the agents API", () => {
       lead_model: arn,
       specialist_model: "",
       enabled_models: on("bedrock", [{ id: arn, name: "Team Sonnet", note: "" }, NOVA]),
-      model_pools: { openrouter: [SONNET, CUSTOM], bedrock: [{ id: arn, name: "Team Sonnet", note: "" }, NOVA] },
+      model_pools: {
+        openrouter: [SONNET, CUSTOM],
+        bedrock: [{ id: arn, name: "Team Sonnet", note: "" }, NOVA],
+      },
     };
-    const launch = (launch_id: string, model_id: string) => ({ launch_id, task_id: core.root("lead").task_id, prompt: "Go", model_id });
+    const launch = (launch_id: string, model_id: string) => ({
+      launch_id,
+      task_id: core.root("lead").task_id,
+      prompt: "Go",
+      model_id,
+    });
     core.launches.push(launch("lnc_or", SONNET.id), launch("lnc_arn", arn));
     expect(await launchOnce(client, temporal)).toBe(2);
     expect(started.map((a) => a.modelId)).toEqual([undefined, arn]);
@@ -251,12 +288,22 @@ describe("the agents API", () => {
     expect((await run(SONNET.id)).status).toBe(400);
     expect((await run(arn)).status).toBe(201);
     const cat = await (await fetch(`${base}/v1/models`)).json();
-    expect([cat.provider, cat.default_model, ...cat.models.map((m: { id: string }) => m.id)]).toEqual(["bedrock", arn, arn, NOVA.id]);
+    expect([cat.provider, cat.default_model, ...cat.models.map((m: { id: string }) => m.id)]).toEqual([
+      "bedrock",
+      arn,
+      arn,
+      NOVA.id,
+    ]);
   });
 
   it("says which enabled models have no known price, of either provider", async () => {
     const app = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/";
-    const row = (id: string, base_model?: string) => ({ id, name: id, note: "", ...(base_model ? { base_model } : {}) });
+    const row = (id: string, base_model?: string) => ({
+      id,
+      name: id,
+      note: "",
+      ...(base_model ? { base_model } : {}),
+    });
     core.runtimeConfigOverride = {
       model_provider: "openrouter",
       lead_model: SONNET.id,
@@ -265,7 +312,9 @@ describe("the agents API", () => {
       model_pools: {
         openrouter: [SONNET, row("newlab/thing-9"), row("newlab/thing-9:free")],
         bedrock: [
-          NOVA, row(`${app}known`, "anthropic.claude-sonnet-4-6"), row(`${app}wrong`, "anthropic.claude-nonexistent-9"),
+          NOVA,
+          row(`${app}known`, "anthropic.claude-sonnet-4-6"),
+          row(`${app}wrong`, "anthropic.claude-nonexistent-9"),
           row("us.anthropic.claude-opus-9-9-v1:0"),
         ],
       },
@@ -276,9 +325,17 @@ describe("the agents API", () => {
 
   it("keeps a queued run's model when it can't read which are enabled", async () => {
     const spy = vi.spyOn(client, "runtimeConfig");
-    for (const failure of [() => Promise.reject(new Error("core is away")), () => Promise.resolve(undefined)]) {
+    for (const failure of [
+      () => Promise.reject(new Error("core is away")),
+      () => Promise.resolve(undefined),
+    ]) {
       spy.mockImplementation(failure);
-      core.launches.push({ launch_id: "lnc", task_id: core.root("lead").task_id, prompt: "Go", model_id: "lab/pinned" } as never);
+      core.launches.push({
+        launch_id: "lnc",
+        task_id: core.root("lead").task_id,
+        prompt: "Go",
+        model_id: "lab/pinned",
+      } as never);
       expect(await launchOnce(client, temporal)).toBe(1);
     }
     spy.mockRestore();

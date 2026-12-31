@@ -1,6 +1,3 @@
-/**
- * Deterministic offline demo / CI scripted planner (kept separate from production LLM providers).
- */
 import {
   fauxAssistantMessage,
   fauxText,
@@ -19,11 +16,16 @@ type Msg = {
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
-  return content.filter((c) => c?.type === "text").map((c) => c.text as string).join("\n");
+  return content
+    .filter((c) => c?.type === "text")
+    .map((c) => c.text as string)
+    .join("\n");
 }
 
 const STOP = new Set(
-  "the a an and or of for to in on with about what which who how is are was were be me my our we us please find show give tell all any this that from by can you summarise summarize summary email send".split(" "),
+  "the a an and or of for to in on with about what which who how is are was were be me my our we us please find show give tell all any this that from by can you summarise summarize summary email send".split(
+    " ",
+  ),
 );
 
 export function keywords(prompt: string): string[] {
@@ -33,7 +35,6 @@ export function keywords(prompt: string): string[] {
   return [...new Set(pool)].slice(0, 4);
 }
 
-/** The smallest value that fits a JSON schema, so offline demos and tests can finish a background run. */
 export function sampleFor(schema: any): any {
   if (!schema || typeof schema !== "object") return "sample";
   if (schema.const !== undefined) return schema.const;
@@ -52,9 +53,7 @@ export function sampleFor(schema: any): any {
   return "sample";
 }
 
-/** On everything the offline demo makes up, where nobody can miss it. */
 export const DEMO_LABEL = "DEMO DATA, not real figures";
-/** First line of every answer the offline demo gives. */
 export const DEMO_NOTICE =
   "Offline demo: no AI model is connected. This is a plain list of what the search returned, not an analysis.";
 
@@ -87,7 +86,9 @@ function summarise(results: Msg[]): string {
       if (raw) lines.push(`${r.toolName}: ${raw.slice(0, 200)}`);
     }
   }
-  return lines.length ? `Here is what I found:\n${[...new Set(lines)].slice(0, 20).join("\n")}` : "I found nothing relevant.";
+  return lines.length
+    ? `Here is what I found:\n${[...new Set(lines)].slice(0, 20).join("\n")}`
+    : "I found nothing relevant.";
 }
 
 function demoChartSpec(prompt: string): { title: string; [key: string]: unknown } {
@@ -162,7 +163,6 @@ function demoChartSpec(prompt: string): { title: string; [key: string]: unknown 
   };
 }
 
-/** The scripted planner: one decision per model request, from the transcript alone. */
 export const planner: FauxResponseFactory = (context) => {
   const messages = context.messages as unknown as Msg[];
   const tools = new Set<string>();
@@ -191,15 +191,25 @@ export const planner: FauxResponseFactory = (context) => {
   if (resultSchema) {
     const file = /art_[a-z0-9_-]+/i.exec(prompt)?.[0];
     if (results.length === 0 && file && tools.has("room_files__read")) {
-      return fauxAssistantMessage([fauxToolCall("room_files__read", { artifact_id: file })], { stopReason: "toolUse" });
+      return fauxAssistantMessage([fauxToolCall("room_files__read", { artifact_id: file })], {
+        stopReason: "toolUse",
+      });
     }
-    return fauxAssistantMessage([fauxToolCall("submit_result", sampleFor(resultSchema))], { stopReason: "toolUse" });
+    return fauxAssistantMessage([fauxToolCall("submit_result", sampleFor(resultSchema))], {
+      stopReason: "toolUse",
+    });
   }
 
   const reviseMatch = /\b(?:revise|update|fix|edit)\s+(?:artifact\s+)?(art_[a-z0-9_-]+)\b/i.exec(prompt);
-  const skillMatch = /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(prompt);
+  const skillMatch =
+    /(?:^|\s)\/([a-z0-9][a-z0-9-]{1,47})\b|\b(?:use\s+skill|skill:)\s*([a-z0-9][a-z0-9-]{1,47})\b/i.exec(
+      prompt,
+    );
   const skillSlug = (skillMatch?.[1] ?? skillMatch?.[2])?.toLowerCase();
-  const cleanGreetingPrompt = prompt.trim().replace(/^@(?:lead|assistant|conclave)\b[\s,:]*/i, "").trim();
+  const cleanGreetingPrompt = prompt
+    .trim()
+    .replace(/^@(?:lead|assistant|conclave)\b[\s,:]*/i, "")
+    .trim();
   const isGreeting =
     !attachedMatch &&
     !skillSlug &&
@@ -208,8 +218,10 @@ export const planner: FauxResponseFactory = (context) => {
       cleanGreetingPrompt,
     );
 
-  const officeRe = /\b(docx|word\s+(?:doc|document|memo|report|deliverable)|xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i;
-  const diagramRe = /\b(whiteboard|excalidraw|architecture\s+diagram|system\s+diagram|entity\s+diagram|draw\s+(?:a\s+)?diagram)\b/i;
+  const officeRe =
+    /\b(docx|word\s+(?:doc|document|memo|report|deliverable)|xlsx|excel|financial model|pptx|deck|slides|ic memo|pdf)\b/i;
+  const diagramRe =
+    /\b(whiteboard|excalidraw|architecture\s+diagram|system\s+diagram|entity\s+diagram|draw\s+(?:a\s+)?diagram)\b/i;
   const visualRe = /\b(chart|waterfall|graph|plot|dashboard|visual|mermaid|diagram|html\s+brief)\b/i;
 
   if (results.length === 0 && !isGreeting && tools.has("tool_search")) {
@@ -218,13 +230,20 @@ export const planner: FauxResponseFactory = (context) => {
       if (!tools.has("artifacts__read")) queries.push("artifacts read revise");
     } else {
       if (!tools.has("store1__search")) queries.push("store1 docs crm search");
-      if (officeRe.test(prompt) && !tools.has("sandbox__render_deliverable")) queries.push("sandbox render deliverable office");
-      if (diagramRe.test(prompt) && !tools.has("diagrams__create")) queries.push("diagrams create whiteboard");
-      if (visualRe.test(prompt) && !tools.has("artifacts__create")) queries.push("artifacts create chart diagram");
-      if (/\bemail\s+[a-z][a-z0-9_-]*/i.test(prompt) && !tools.has("actions__email_send")) queries.push("actions email send");
+      if (officeRe.test(prompt) && !tools.has("sandbox__render_deliverable"))
+        queries.push("sandbox render deliverable office");
+      if (diagramRe.test(prompt) && !tools.has("diagrams__create"))
+        queries.push("diagrams create whiteboard");
+      if (visualRe.test(prompt) && !tools.has("artifacts__create"))
+        queries.push("artifacts create chart diagram");
+      if (/\bemail\s+[a-z][a-z0-9_-]*/i.test(prompt) && !tools.has("actions__email_send"))
+        queries.push("actions email send");
     }
     if (queries.length > 0) {
-      return fauxAssistantMessage(queries.map((query) => fauxToolCall("tool_search", { query, limit: 8 })), { stopReason: "toolUse" });
+      return fauxAssistantMessage(
+        queries.map((query) => fauxToolCall("tool_search", { query, limit: 8 })),
+        { stopReason: "toolUse" },
+      );
     }
   }
 
@@ -242,11 +261,23 @@ export const planner: FauxResponseFactory = (context) => {
       calls.push(fauxToolCall("artifacts__read", { artifact_id: reviseMatch[1]! }));
       return fauxAssistantMessage(calls, { stopReason: "toolUse" });
     }
-    if (tools.has("store1__search")) calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
+    if (tools.has("store1__search"))
+      calls.push(fauxToolCall("store1__search", { query: words.join(" or "), limit: 8 }));
     if (tools.has("docs__search")) calls.push(fauxToolCall("docs__search", { query: prompt, k: 4 }));
-    if (tools.has("crm__search")) calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
-    if (tools.has("room_files__search") && (attachedMatch || /\b(upload|uploaded|attached|file|sheet|spreadsheet|cim|deck|csv|xlsx)\b/i.test(prompt))) {
-      calls.push(fauxToolCall("room_files__search", { query: words.join(" "), ...(attachedArtId ? { artifact_id: attachedArtId } : {}), k: 6 }));
+    if (tools.has("crm__search"))
+      calls.push(fauxToolCall("crm__search", { query: words.join(" "), limit: 5 }));
+    if (
+      tools.has("room_files__search") &&
+      (attachedMatch ||
+        /\b(upload|uploaded|attached|file|sheet|spreadsheet|cim|deck|csv|xlsx)\b/i.test(prompt))
+    ) {
+      calls.push(
+        fauxToolCall("room_files__search", {
+          query: words.join(" "),
+          ...(attachedArtId ? { artifact_id: attachedArtId } : {}),
+          k: 6,
+        }),
+      );
     }
     if (officeRe.test(prompt)) {
       const fmt = /\b(docx|word\s+(?:doc|document|memo|report|deliverable))\b/i.test(prompt)
@@ -310,11 +341,15 @@ export const planner: FauxResponseFactory = (context) => {
           fauxToolCall("artifacts__create", {
             render_mode: "mermaid",
             title: "DEMO: example diagram",
-            content: "flowchart LR\n  A[Room Query] --> B[Epoch & Barrier Check]\n  B --> C[Analyst Sandbox]\n  C --> D[DLP & Taint Gate]\n  D --> E[Split-Pane Artifact Drawer]",
+            content:
+              "flowchart LR\n  A[Room Query] --> B[Epoch & Barrier Check]\n  B --> C[Analyst Sandbox]\n  C --> D[DLP & Taint Gate]\n  D --> E[Split-Pane Artifact Drawer]",
             summary: "Example diagram made by the offline demo",
           }),
         );
-      } else if (/\b(html\s+brief|dashboard)\b/i.test(prompt) && !/\b(chart|waterfall|bar|line|donut)\b/i.test(prompt)) {
+      } else if (
+        /\b(html\s+brief|dashboard)\b/i.test(prompt) &&
+        !/\b(chart|waterfall|bar|line|donut)\b/i.test(prompt)
+      ) {
         calls.push(
           fauxToolCall("artifacts__create", {
             render_mode: "html",
@@ -340,11 +375,20 @@ export const planner: FauxResponseFactory = (context) => {
     if (calls.length) return fauxAssistantMessage(calls, { stopReason: "toolUse" });
   }
 
-  if (reviseMatch && used.has("artifacts__read") && !used.has("artifacts__revise") && tools.has("artifacts__revise")) {
+  if (
+    reviseMatch &&
+    used.has("artifacts__read") &&
+    !used.has("artifacts__revise") &&
+    tools.has("artifacts__revise")
+  ) {
     const readRes = results.find((r) => r.toolName === "artifacts__read");
     if (readRes) {
       try {
-        const parsed = JSON.parse(textOf(readRes.content)) as { artifact_id?: string; render_mode?: string; inline_content?: string | null };
+        const parsed = JSON.parse(textOf(readRes.content)) as {
+          artifact_id?: string;
+          render_mode?: string;
+          inline_content?: string | null;
+        };
         const raw = parsed.inline_content ?? "";
         if (parsed.artifact_id && raw) {
           let edit: { find: string; replace: string } | null = null;
@@ -361,21 +405,31 @@ export const planner: FauxResponseFactory = (context) => {
           }
           if (edit) {
             return fauxAssistantMessage(
-              [fauxToolCall("artifacts__revise", { artifact_id: parsed.artifact_id, summary: "Revised by the offline demo", edits: [edit] })],
+              [
+                fauxToolCall("artifacts__revise", {
+                  artifact_id: parsed.artifact_id,
+                  summary: "Revised by the offline demo",
+                  edits: [edit],
+                }),
+              ],
               { stopReason: "toolUse" },
             );
           }
         }
-      } catch {
-        /* fall through to summary */
-      }
+      } catch {}
     }
   }
 
   const email = /\bemail\s+([a-z][a-z0-9_-]*)/i.exec(prompt);
   if (email && tools.has("actions__email_send") && !used.has("actions__email_send")) {
     return fauxAssistantMessage(
-      [fauxToolCall("actions__email_send", { to: [email[1]!.toLowerCase()], subject: "Conclave summary", body: summarise(nonSearchResults) })],
+      [
+        fauxToolCall("actions__email_send", {
+          to: [email[1]!.toLowerCase()],
+          subject: "Conclave summary",
+          body: summarise(nonSearchResults),
+        }),
+      ],
       { stopReason: "toolUse" },
     );
   }

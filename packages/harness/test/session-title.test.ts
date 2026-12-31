@@ -13,24 +13,20 @@ import { FakeCore } from "./fakes.ts";
 
 describe("cleanGeneratedTitle", () => {
   it("strips quotes, markdown, prefixes, closed/unclosed think tags, preambles, and trailing punctuation", () => {
-    expect(cleanGeneratedTitle('  "Northwind Q4 Covenant Review."  ')).toBe(
-      "Northwind Q4 Covenant Review",
-    );
+    expect(cleanGeneratedTitle('  "Northwind Q4 Covenant Review."  ')).toBe("Northwind Q4 Covenant Review");
     expect(cleanGeneratedTitle("Title: **Credit Facility Maturity Wall**\nExtra explanation line")).toBe(
       "Credit Facility Maturity Wall",
     );
-    expect(cleanGeneratedTitle("<think>Let me summarize this prompt.</think>\n# Debt Coverage Analysis;")).toBe(
-      "Debt Coverage Analysis",
-    );
+    expect(
+      cleanGeneratedTitle("<think>Let me summarize this prompt.</think>\n# Debt Coverage Analysis;"),
+    ).toBe("Debt Coverage Analysis");
     expect(cleanGeneratedTitle("<think>Truncated reasoning without closing tag")).toBeUndefined();
     expect(cleanGeneratedTitle("Here is a title for your session:\n\nNorthwind Covenant Check")).toBe(
       "Northwind Covenant Check",
     );
     expect(cleanGeneratedTitle("Here is a title for your session:")).toBeUndefined();
     expect(cleanGeneratedTitle("I cannot help with that request")).toBeUndefined();
-    expect(cleanGeneratedTitle("“Q3 EBITDA Margin Comparison”")).toBe(
-      "Q3 EBITDA Margin Comparison",
-    );
+    expect(cleanGeneratedTitle("“Q3 EBITDA Margin Comparison”")).toBe("Q3 EBITDA Margin Comparison");
   });
 
   it("preserves leading signs, initialisms, and ZWNJ/ZWJ while stripping invisible fillers", () => {
@@ -105,9 +101,7 @@ describe("generateSessionTitle", () => {
 
   it("runs a solo LLM call and posts the cleaned title to core", async () => {
     const models = createConclaveModels("faux");
-    models.faux!.setResponses([
-      fauxAssistantMessage([fauxText('Title: "Northwind Q4 Covenant Check."')]),
-    ]);
+    models.faux!.setResponses([fauxAssistantMessage([fauxText('Title: "Northwind Q4 Covenant Check."')])]);
     const t = fakeCore.root("lead", "ps_solo_1");
     fakeCore.autoTitleCalls = [];
     fakeCore.autoTitleUpdated = true;
@@ -124,16 +118,12 @@ describe("generateSessionTitle", () => {
       status: "updated",
       title: "Northwind Q4 Covenant Check",
     });
-    expect(fakeCore.autoTitleCalls).toEqual([
-      { task: t.task_id, title: "Northwind Q4 Covenant Check" },
-    ]);
+    expect(fakeCore.autoTitleCalls).toEqual([{ task: t.task_id, title: "Northwind Q4 Covenant Check" }]);
   });
 
   it("returns unchanged when the user manually renamed the session first", async () => {
     const models = createConclaveModels("faux");
-    models.faux!.setResponses([
-      fauxAssistantMessage([fauxText("Northwind Leverage Analysis")]),
-    ]);
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("Northwind Leverage Analysis")])]);
     const t = fakeCore.root("lead", "ps_solo_2");
     fakeCore.autoTitleCalls = [];
     fakeCore.autoTitleUpdated = false;
@@ -180,13 +170,12 @@ describe("generateSessionTitle", () => {
     const t = fakeCore.root("lead", "ps_err");
     fakeCore.autoTitleCalls = [];
 
-    expect(
-      await generateSessionTitle({ rootTaskId: t.task_id, prompt: "   " }, { core, models }),
-    ).toEqual({ status: "skipped", reason: "empty_prompt" });
+    expect(await generateSessionTitle({ rootTaskId: t.task_id, prompt: "   " }, { core, models })).toEqual({
+      status: "skipped",
+      reason: "empty_prompt",
+    });
 
-    models.faux!.setResponses([
-      fauxAssistantMessage([fauxText("Truncated Mid")], { stopReason: "length" }),
-    ]);
+    models.faux!.setResponses([fauxAssistantMessage([fauxText("Truncated Mid")], { stopReason: "length" })]);
     expect(
       await generateSessionTitle(
         { rootTaskId: t.task_id, prompt: "Summarize credit memo" },

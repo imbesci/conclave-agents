@@ -1,7 +1,3 @@
-/**
- * The agent worker: registers agent definitions with core, then runs task workflows and harness activations.
- * Configuration comes from the environment (see the README).
- */
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -11,7 +7,14 @@ import {
   OpenTelemetryActivityInboundInterceptor,
   OpenTelemetryActivityOutboundInterceptor,
 } from "@temporalio/interceptors-opentelemetry/lib/worker";
-import { NativeConnection, Runtime, Worker, type Logger, type LogLevel, type LogMetadata } from "@temporalio/worker";
+import {
+  NativeConnection,
+  Runtime,
+  Worker,
+  type Logger,
+  type LogLevel,
+  type LogMetadata,
+} from "@temporalio/worker";
 import { registerAgents } from "@conclave/agent-defs/register";
 import {
   CoreClient,
@@ -27,11 +30,7 @@ import {
 import { configureActivities } from "./activities.ts";
 import * as activities from "./activities.ts";
 import { createDataConverter, destroyPayloadCodec } from "./codec.ts";
-import {
-  reconcilePlaybookSchedules,
-  TASK_QUEUE,
-  temporalClient,
-} from "./index.ts";
+import { reconcilePlaybookSchedules, TASK_QUEUE, temporalClient } from "./index.ts";
 
 const log = createLogger("conclave.agents.worker");
 const temporalRuntimeLog = createLogger("conclave.temporal.runtime");
@@ -77,14 +76,11 @@ function installTemporalRuntimeLogger(): void {
         logging: { forward: {} },
       },
     });
-  } catch {
-    // Runtime was already installed (e.g., by test harness).
-  }
+  } catch {}
 }
 const require = createRequire(import.meta.url);
-const WORKFLOW_OTEL_INTERCEPTORS = require.resolve(
-  "@temporalio/interceptors-opentelemetry/lib/workflow-interceptors",
-);
+const WORKFLOW_OTEL_INTERCEPTORS =
+  require.resolve("@temporalio/interceptors-opentelemetry/lib/workflow-interceptors");
 
 function startHealthServer(port: number) {
   let ready = false;
@@ -135,17 +131,12 @@ export async function startWorker(): Promise<Worker> {
   const connection = await NativeConnection.connect({
     address: process.env.TEMPORAL_ADDRESS ?? "localhost:7233",
   });
-  // Sync declarative playbook schedules from conclave-core into Temporal Schedules at startup.
-  // Serialized via a Postgres advisory lock across replicas and always closes the temporary gRPC connection (H6).
   let tClient: Awaited<ReturnType<typeof temporalClient>> | undefined;
   try {
-    tClient = await temporalClient(
-      process.env.TEMPORAL_ADDRESS ?? "localhost:7233",
-    );
+    tClient = await temporalClient(process.env.TEMPORAL_ADDRESS ?? "localhost:7233");
     const clientRef = tClient;
-    const synced = await state.withAdvisoryLock(
-      "conclave_agents_reconcile_schedules",
-      () => reconcilePlaybookSchedules(clientRef, core),
+    const synced = await state.withAdvisoryLock("conclave_agents_reconcile_schedules", () =>
+      reconcilePlaybookSchedules(clientRef, core),
     );
     log.info(`reconciled ${synced.length} playbook schedule(s)`, {
       event: "worker.schedules_reconciled",
@@ -181,9 +172,7 @@ export async function startWorker(): Promise<Worker> {
         telemetry.resource as unknown as Parameters<typeof makeWorkflowExporter>[1],
       ),
     },
-    maxConcurrentActivityTaskExecutions: Number(
-      process.env.CONCLAVE_MAX_ACTIVATIONS ?? 20,
-    ),
+    maxConcurrentActivityTaskExecutions: Number(process.env.CONCLAVE_MAX_ACTIVATIONS ?? 20),
   });
 }
 

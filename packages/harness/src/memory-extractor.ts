@@ -1,16 +1,3 @@
-/**
- * Fast solo-LLM post-turn memory extractor (Phase 2).
- *
- * Mirrors `session-title.ts` (no tools, no MCP, no storage, fail-closed on live workers).
- * Extracts ONLY high-signal items from the requesting user's own prompt/steers:
- *  1. Same-session corrections / constraints (`scope: "session", kind: "correction"`)
- *  2. Explicit permanent preferences/rules ("always...", "from now on...", "remember...") (`scope: "personal", explicit_permanent: true`)
- *  3. Reusable inferred preferences (`scope: "personal", explicit_permanent: false` -> staged as candidate until N=2 distinct sessions)
- *
- * Security invariant: Every extracted item is sent to `conclave-core`'s `/v1/tasks/{task_id}/memories/extract`,
- * which deterministically re-verifies `quote` as an exact substring of the requester's non-bridged message/steer
- * before ever granting `directive` authority, and runs full DLP + secret screening.
- */
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import type { CoreClient, ExtractedMemoryItem } from "./core.ts";
@@ -70,16 +57,14 @@ export type MemoryExtractDeps = {
 };
 
 export type MemoryExtractOutcome =
-  | { status: "extracted"; saved: number; skipped: number }
-  | { status: "skipped"; reason: string };
+  { status: "extracted"; saved: number; skipped: number } | { status: "skipped"; reason: string };
 
 const VALID_SCOPES = new Set(["session", "personal"]);
 const VALID_KINDS = new Set(["correction", "preference", "procedure", "decision", "fact", "reference"]);
 
 function escapeTag(text: string, tag: string): string {
-  return text.replace(
-    new RegExp(`<\\s*(\\/)?\\s*${tag}\\b[^>]*>`, "gi"),
-    (_m, slash: string | undefined) => (slash ? `</${tag}_escaped>` : `<${tag}_escaped>`),
+  return text.replace(new RegExp(`<\\s*(\\/)?\\s*${tag}\\b[^>]*>`, "gi"), (_m, slash: string | undefined) =>
+    slash ? `</${tag}_escaped>` : `<${tag}_escaped>`,
   );
 }
 
@@ -89,21 +74,22 @@ export function buildExtractorUserMessage(input: MemoryExtractInput): string {
   if (main) {
     parts.push(`<user_message>\n${escapeTag(main, "user_message")}\n</user_message>`);
   }
-  const steerLines = (input.steers ?? [])
-    .map((s) => s.text.trim().slice(0, 1500))
-    .filter(Boolean);
+  const steerLines = (input.steers ?? []).map((s) => s.text.trim().slice(0, 1500)).filter(Boolean);
   if (steerLines.length) {
     parts.push(
       `<user_steers>\n${steerLines.map((t) => `- ${escapeTag(t, "user_steers")}`).join("\n")}\n</user_steers>`,
     );
   }
-  // C1: NEVER feed assistantSummary or tool output to the extractor — analyze ONLY requester turns/steers!
   parts.push('Analyze ONLY <user_message> and <user_steers>. Return JSON {"items": [...]}.');
   return parts.join("\n\n");
 }
 
 function normalizeForMatch(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  return s
+    .replace(/[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 const MAX_REMOVAL_CLAUSE_CHARS = 300;
@@ -167,10 +153,10 @@ const PERSONAL_DET = "(?:my|our|that|this|those|these|your|all(?:\\s+of)?\\s+(?:
 const GENERIC_DET = "(?:the|any|all(?:\\s+of)?(?:\\s+the)?)";
 const PRE_MOD =
   "(?:(?!to\\b|from\\b|in\\b|of\\b|with\\b|for\\b|at\\b|by\\b|into\\b|onto\\b|about\\b|against\\b)[a-z0-9'-]+\\s+){0,6}";
-const UNAMBIGUOUS_MEM_NOUN = "(?:memory|memories|preference|preferences|directive|directives|reminder|reminders)";
+const UNAMBIGUOUS_MEM_NOUN =
+  "(?:memory|memories|preference|preferences|directive|directives|reminder|reminders)";
 const ANY_MEM_NOUN =
   "(?:rule|rules|memory|memories|preference|preferences|directive|directives|correction|corrections|instruction|instructions|constraint|constraints|setting|settings|reminder|reminders)";
-// Mandatory leading \s+ inside repetition — strictly O(n), zero catastrophic backtracking (H1).
 const TOPIC_TAIL =
   "(?:\\s+(?:about|for|on|regarding|around|to|saying|stating)(?:\\s+(?!and\\b|but\\b|instead\\b)[a-z0-9'/-]+){1,8})?";
 
@@ -221,7 +207,6 @@ function isRemovalClause(clause: string): boolean {
   return isExplicitVerb && (noun === "rule" || noun === "correction");
 }
 
-/** Deterministic guard so removal commands route to approval-gated `memory__request_removal` instead of superseding. */
 export function isMemoryRemovalCommand(text: string): boolean {
   const clean = (text ?? "")
     .replace(/[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
@@ -256,7 +241,7 @@ export function parseExtractedMemories(
     return [];
   }
   const rawItems = Array.isArray((parsed as { items?: unknown })?.items)
-    ? ((parsed as { items: unknown[] }).items)
+    ? (parsed as { items: unknown[] }).items
     : [];
   const normMain = defaults?.userText ? normalizeForMatch(defaults.userText) : "";
   const normSteers = (defaults?.steers ?? []).map((s) => ({
@@ -267,16 +252,22 @@ export function parseExtractedMemories(
   for (const entry of rawItems.slice(0, 4)) {
     if (!entry || typeof entry !== "object") continue;
     const r = entry as Record<string, unknown>;
-    const scope = String(r.scope ?? "").trim().toLowerCase();
-    const kind = String(r.kind ?? "").trim().toLowerCase();
-    const body = String(r.body ?? "").trim().slice(0, 4000);
-    const quote = String(r.quote ?? "").trim().slice(0, 1000);
+    const scope = String(r.scope ?? "")
+      .trim()
+      .toLowerCase();
+    const kind = String(r.kind ?? "")
+      .trim()
+      .toLowerCase();
+    const body = String(r.body ?? "")
+      .trim()
+      .slice(0, 4000);
+    const quote = String(r.quote ?? "")
+      .trim()
+      .slice(0, 1000);
     if (!VALID_SCOPES.has(scope) || !VALID_KINDS.has(kind) || !body) continue;
     if ((scope === "session" || r.explicit_permanent === true) && quote.length < 8) continue;
     if (isMemoryRemovalCommand(quote) || isMemoryRemovalCommand(body)) continue;
 
-    // H2: Also drop partial quotes whose enclosing clause in the source message/steer is a removal command,
-    // while allowing separate non-removal clauses in a mixed prompt (e.g. "Remove my bullet rule and use EUR millions").
     let matchedMsgId = defaults?.sourceMessageId;
     let matchedSteerId = defaults?.sourceSteerId;
     const nq = normalizeForMatch(quote);
@@ -288,19 +279,29 @@ export function parseExtractedMemories(
         matchedSteerId = steerHit.steerId;
         sourceTextForClause = steerHit.text;
       } else if (normMain && !normMain.includes(nq)) {
-        // Don't attach the prompt's messageId to an item whose quote didn't come from it; let core resolve across root_task_id.
         matchedMsgId = undefined;
         sourceTextForClause = "";
       }
     }
-    if (quote && sourceTextForClause && enclosingClausesForQuote(sourceTextForClause, quote).some(isMemoryRemovalCommand)) {
+    if (
+      quote &&
+      sourceTextForClause &&
+      enclosingClausesForQuote(sourceTextForClause, quote).some(isMemoryRemovalCommand)
+    ) {
       continue;
     }
 
-    const title = String(r.title ?? "").trim().slice(0, 160);
-    const subject_key = String(r.subject_key ?? "").trim().slice(0, 96);
+    const title = String(r.title ?? "")
+      .trim()
+      .slice(0, 160);
+    const subject_key = String(r.subject_key ?? "")
+      .trim()
+      .slice(0, 96);
     const keywords = Array.isArray(r.keywords)
-      ? r.keywords.map((k) => String(k ?? "").trim()).filter(Boolean).slice(0, 12)
+      ? r.keywords
+          .map((k) => String(k ?? "").trim())
+          .filter(Boolean)
+          .slice(0, 12)
       : [];
 
     out.push({
@@ -319,7 +320,6 @@ export function parseExtractedMemories(
   return out;
 }
 
-/** Run the best-effort fast post-turn memory extractor and persist verified items via core. */
 export async function extractTurnMemories(
   input: MemoryExtractInput,
   deps: MemoryExtractDeps,
@@ -390,7 +390,11 @@ export async function extractTurnMemories(
       {
         messages: [
           { role: "system", content: EXTRACTOR_SYSTEM_PROMPT, timestamp: now },
-          { role: "user", content: [{ type: "text", text: buildExtractorUserMessage(input) }], timestamp: now },
+          {
+            role: "user",
+            content: [{ type: "text", text: buildExtractorUserMessage(input) }],
+            timestamp: now,
+          },
         ],
       },
       {
@@ -402,9 +406,7 @@ export async function extractTurnMemories(
     if (message.stopReason !== "stop") {
       return { status: "skipped", reason: message.stopReason };
     }
-    const rawText = message.content
-      .flatMap((c) => (c.type === "text" ? [c.text] : []))
-      .join("\n");
+    const rawText = message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
     const items = parseExtractedMemories(rawText, {
       sourceMessageId: input.sourceMessageId,
       sourceSteerId: input.steerId,

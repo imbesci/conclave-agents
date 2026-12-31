@@ -1,4 +1,3 @@
-/** Questions to the people in the room: asked once, waited for without a process, and gone on from however they end. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +5,17 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ASK_PARAMETERS, CoreClient, createConclaveModels, McpBridge, MemoryState, piTaskOf, runHarness, type RunDeps, type RunInput } from "../src/index.ts";
+import {
+  ASK_PARAMETERS,
+  CoreClient,
+  createConclaveModels,
+  McpBridge,
+  MemoryState,
+  piTaskOf,
+  runHarness,
+  type RunDeps,
+  type RunInput,
+} from "../src/index.ts";
 import { FakeCore } from "./fakes.ts";
 
 const QUESTION = {
@@ -54,16 +63,24 @@ function asking(role = "lead") {
 }
 
 const ask = (question: object = QUESTION, more: ReturnType<typeof fauxToolCall>[] = []) =>
-  fauxAssistantMessage([fauxToolCall("questions__ask", question as never), ...more], { stopReason: "toolUse" });
+  fauxAssistantMessage([fauxToolCall("questions__ask", question as never), ...more], {
+    stopReason: "toolUse",
+  });
 const say = (s: string) => fauxAssistantMessage([fauxText(s)]);
 
 const run = (d: D, id: string, more: Partial<RunInput> = {}) =>
   runHarness({ rootTaskId: id, prompt: "Write the memo", workflowId: `wf-${id}`, ...more }, d);
-const answers = () => core.questionWakes.map((q) => ({ questionId: q.question_id, piTaskId: piTaskOf(q.call_id) }));
+const answers = () =>
+  core.questionWakes.map((q) => ({ questionId: q.question_id, piTaskId: piTaskOf(q.call_id) }));
 
-type Ctx = { messages: { role: string; content?: unknown; toolName?: string; toolsAdded?: { name: string }[] }[] };
+type Ctx = {
+  messages: { role: string; content?: unknown; toolName?: string; toolsAdded?: { name: string }[] }[];
+};
 const heard = (c: unknown) =>
-  JSON.stringify((c as Ctx).messages.filter((m) => m.role === "toolResult" && m.toolName === "questions__ask").at(-1)?.content ?? "");
+  JSON.stringify(
+    (c as Ctx).messages.filter((m) => m.role === "toolResult" && m.toolName === "questions__ask").at(-1)
+      ?.content ?? "",
+  );
 const offered = (c: unknown) => (c as Ctx).messages.flatMap((m) => m.toolsAdded ?? []).map((t) => t.name);
 
 describe("a question", () => {
@@ -74,12 +91,14 @@ describe("a question", () => {
     d.models.faux!.setResponses([ask(), (c: unknown) => ((got = heard(c)), say("In EUR."))] as never);
     const first = await run(d, task.task_id);
     expect(first).toMatchObject({ kind: "asleep", pendingApprovals: 0, pendingQuestions: 1 });
-    // It sleeps until core has surely closed the question, not on a poll.
     expect((first as { wakeAt: number }).wakeAt).toBeGreaterThan(Date.parse(core.questions[0]!.expires_at));
     expect(core.questions[0]).toMatchObject({ workflow_id: `wf-${task.task_id}`, question: QUESTION });
 
     core.settle(core.questions[0]!, "answered", { answered_by: "Ben", answer: "EUR" });
-    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({ kind: "done", text: "In EUR." });
+    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({
+      kind: "done",
+      text: "In EUR.",
+    });
     expect(got).toContain("EUR");
     expect(got).toContain("Ben");
     expect(core.questions).toHaveLength(1);
@@ -91,7 +110,9 @@ describe("a question", () => {
     d.models.faux!.setResponses([ask()]);
     await run(d, task.task_id);
     const steps = await d.state.listSteps(task.task_id);
-    expect(steps).toMatchObject([{ tool: "questions.ask", status: "waiting", detail: "Waiting for an answer" }]);
+    expect(steps).toMatchObject([
+      { tool: "questions.ask", status: "waiting", detail: "Waiting for an answer" },
+    ]);
     const shown = core.streamEvents.filter((e) => e.task === task.task_id && e.kind === "activity");
     expect(JSON.stringify([steps, shown])).not.toMatch(/currency|USD|two\./);
   });
@@ -106,7 +127,10 @@ describe("a question", () => {
     core.settle(core.questions[0]!, "answered", { answered_by: "Ana", answer: "USD" });
     const d3 = deps(d1);
     d3.models.faux!.setResponses([say("In USD.")]);
-    expect(await run(d3, task.task_id, { answers: [...answers(), ...answers()] })).toMatchObject({ kind: "done", text: "In USD." });
+    expect(await run(d3, task.task_id, { answers: [...answers(), ...answers()] })).toMatchObject({
+      kind: "done",
+      text: "In USD.",
+    });
     expect(core.questions).toHaveLength(1);
     expect(core.questionsAsked).toBe(1);
   });
@@ -123,7 +147,6 @@ describe("a question", () => {
     await new Promise((r) => setTimeout(r, wakeAt - Date.now() + 50));
     expect(await run(d, task.task_id)).toMatchObject({ kind: "asleep", pendingQuestions: 1 });
 
-    // The answer is there but core can't be read at that moment: the run looks again.
     core.settle(core.questions[0]!, "answered", { answered_by: "Ana", answer: "USD" });
     core.failNext.set("GET outcome", { status: 500, times: 1 });
     const third = await run(d, task.task_id, { answers: answers() });
@@ -140,7 +163,10 @@ describe("a question", () => {
     d.models.faux!.setResponses([ask(), (c: unknown) => ((got = heard(c)), say("Assumed USD."))] as never);
     await run(d, task.task_id);
     core.settle(core.questions[0]!, "expired", { answer: "USD", note: "Nobody answered within 3 days." });
-    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({ kind: "done", text: "Assumed USD." });
+    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({
+      kind: "done",
+      text: "Assumed USD.",
+    });
     expect(got).toContain("Nobody answered within 3 days");
 
     const d2 = deps();
@@ -149,7 +175,10 @@ describe("a question", () => {
     await run(d2, other.task_id);
     const note = "Nobody answered this question within 3 days: “Which currency should the memo use?”";
     core.settle(core.questions.at(-1)!, "expired", { go_on: false, note });
-    expect(await run(d2, other.task_id, { answers: answers() })).toMatchObject({ kind: "failed", reason: `n${note.slice(1)}` });
+    expect(await run(d2, other.task_id, { answers: answers() })).toMatchObject({
+      kind: "failed",
+      reason: `n${note.slice(1)}`,
+    });
   });
 
   it("still ends the run without an answer when another call of the same turn lets the model go on", async () => {
@@ -160,7 +189,10 @@ describe("a question", () => {
       say("I went on regardless."),
     ]);
     await run(d, task.task_id);
-    core.settle(core.questions[0]!, "expired", { go_on: false, note: "Nobody answered this question within 3 days: “?”" });
+    core.settle(core.questions[0]!, "expired", {
+      go_on: false,
+      note: "Nobody answered this question within 3 days: “?”",
+    });
     expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({ kind: "failed" });
   });
 
@@ -175,7 +207,11 @@ describe("a question", () => {
 
     const again = asking();
     const d2 = deps();
-    d2.models.faux!.setResponses([1, 2, 3, 4].map((n) => ask({ ...QUESTION, question: `Question ${n}?` })).concat(next(say("Assumed.")) as never));
+    d2.models.faux!.setResponses(
+      [1, 2, 3, 4]
+        .map((n) => ask({ ...QUESTION, question: `Question ${n}?` }))
+        .concat(next(say("Assumed.")) as never),
+    );
     let out = await run(d2, again.task_id);
     for (let n = 0; n < 3; n++) {
       expect(out.kind).toBe("asleep");
@@ -195,24 +231,39 @@ describe("a question", () => {
     task.can_ask = false;
     core.runtimeConfigOverride = { disabled_feature_tools: ["questions.*"] };
     core.settle(core.questions[0]!, "withdrawn");
-    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({ kind: "done", text: "Assumed USD." });
+    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({
+      kind: "done",
+      text: "Assumed USD.",
+    });
   });
 });
 
 describe("a message to the run", () => {
   const steer = (d: D, id: string, author: string, text: string, mode?: "steer" | "follow_up") =>
-    d.state.addSteer({ steerId: `st_${Math.random()}`, rootTaskId: id, author, text, ...(mode ? { mode } : {}) });
+    d.state.addSteer({
+      steerId: `st_${Math.random()}`,
+      rootTaskId: id,
+      author,
+      text,
+      ...(mode ? { mode } : {}),
+    });
 
   it("that reaches it while it waits is the answer, once", async () => {
     const d = deps();
     const task = asking();
     const seen: string[] = [];
-    d.models.faux!.setResponses([ask(), (c: unknown) => (seen.push(JSON.stringify(c)), say("In GBP."))] as never);
+    d.models.faux!.setResponses([
+      ask(),
+      (c: unknown) => (seen.push(JSON.stringify(c)), say("In GBP.")),
+    ] as never);
     await run(d, task.task_id);
     const s = await steer(d, task.task_id, "ben", "Use GBP throughout");
     expect(await run(d, task.task_id, { steers: [s] })).toMatchObject({ kind: "asleep" });
     expect((await d.state.listSteers(task.task_id))[0]).toMatchObject({ applied: true });
-    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({ kind: "done", text: "In GBP." });
+    expect(await run(d, task.task_id, { answers: answers() })).toMatchObject({
+      kind: "done",
+      text: "In GBP.",
+    });
     expect(seen[0]!.split("Use GBP throughout")).toHaveLength(2);
   });
 
@@ -224,7 +275,10 @@ describe("a message to the run", () => {
     d.models.faux!.setResponses([ask(), (c: unknown) => ((seen = JSON.stringify(c)), say("Done."))] as never);
     await run(d, task.task_id);
     const s = await steer(d, task.task_id, "eve", "Add a chart");
-    expect(await run(d, task.task_id, { steers: [s] })).toMatchObject({ kind: "asleep", pendingQuestions: 1 });
+    expect(await run(d, task.task_id, { steers: [s] })).toMatchObject({
+      kind: "asleep",
+      pendingQuestions: 1,
+    });
     expect(core.questions[0]!.status).toBe("pending");
     core.settle(core.questions[0]!, "answered", { answered_by: "Ana", answer: "USD" });
     await run(d, task.task_id, { answers: answers() });
@@ -238,7 +292,7 @@ describe("a message to the run", () => {
     d.models.faux!.setResponses([
       async () => {
         await steer(d, task.task_id, "ana", "Use EUR");
-        await new Promise((r) => setTimeout(r, 2_200)); // the run looks for messages every 1.5 s
+        await new Promise((r) => setTimeout(r, 2_200));
         return ask();
       },
       (c: unknown) => ((got = JSON.stringify(c)), say("In EUR.")),
@@ -306,7 +360,9 @@ describe("who can ask", () => {
     const task = asking();
     const seen: string[][] = [];
     d.models.faux!.setResponses([
-      fauxAssistantMessage([fauxToolCall("delegate", { title: "Look", task: "Look it up" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("delegate", { title: "Look", task: "Look it up" })], {
+        stopReason: "toolUse",
+      }),
       (c: unknown) => (seen.push(offered(c)), say("Found.")),
       say("Done."),
     ] as never);

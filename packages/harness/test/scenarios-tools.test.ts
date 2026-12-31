@@ -1,4 +1,3 @@
-/** Agent scenario calculator tools: role access, self-correction on validation errors, read/update, and taint propagation. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,11 +46,15 @@ describe("scenario agent tools", () => {
 
   it("refuses an empty calculator id instead of asking for the list of calculators", async () => {
     const asked: string[] = [];
-    const stub = { taskCall: async (_t: string, _m: string, path: string) => (asked.push(path), {}) } as unknown as CoreClient;
+    const stub = {
+      taskCall: async (_t: string, _m: string, path: string) => (asked.push(path), {}),
+    } as unknown as CoreClient;
     const task = { taskId: "t1", rootTaskId: "t1", role: "lead", spaceId: "sp1", requestedBy: "ana" };
     for (const name of ["scenarios.read", "scenarios.update"]) {
       const tool = FEATURE_TOOLS.find((t) => t.name === name)!;
-      await expect(tool.run({ core: stub, task, callId: "c1" }, { scenario_id: "  " })).rejects.toThrow("scenario_id is empty");
+      await expect(tool.run({ core: stub, task, callId: "c1" }, { scenario_id: "  " })).rejects.toThrow(
+        "scenario_id is empty",
+      );
     }
     expect(asked).toEqual([]);
   });
@@ -124,7 +127,6 @@ describe("scenario agent tools", () => {
     expect(disabledNames.has("scenarios__run")).toBe(false);
     expect(disabledNames.has("scenarios__create")).toBe(false);
 
-    // End-to-end scenarios__list and scenarios__run call via runHarness
     core.taskCalculators = [
       {
         source: "library",
@@ -146,7 +148,10 @@ describe("scenario agent tools", () => {
       fauxAssistantMessage([fauxText("Net LP return is 12.40% per Credit Fund Net IRR v1.")]),
     ]);
     const task = core.root("lead");
-    const res = await runHarness({ rootTaskId: task.task_id, prompt: "Calculate Fund IV net IRR", workflowId: "wf-run-1" }, d);
+    const res = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Calculate Fund IV net IRR", workflowId: "wf-run-1" },
+      d,
+    );
     expect(res.kind).toBe("done");
     expect(core.scenarioRuns.some((r) => r.slug === "fund-net-irr")).toBe(true);
     core.taskCalculators = [];
@@ -175,19 +180,29 @@ describe("scenario agent tools", () => {
       fauxAssistantMessage([fauxText("Built the Northwind Rate Shock calculator.")]),
     ]);
     const task = core.root("lead");
-    const out = await runHarness({ rootTaskId: task.task_id, prompt: "Build a rate shock model", workflowId: "wf-sc-1" }, d);
+    const out = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Build a rate shock model", workflowId: "wf-sc-1" },
+      d,
+    );
     expect(out.kind).toBe("done");
     if (out.kind === "done") {
       expect(out.artifacts.length).toBe(1);
       const scId = out.artifacts[0]!;
       expect(scId).toMatch(/^art_sc_/);
 
-      // Now read and update in a follow-up task
       const d2 = deps();
       d2.models.faux!.setResponses([
-        fauxAssistantMessage([fauxToolCall("scenarios__read", { scenario_id: scId })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("scenarios__read", { scenario_id: scId })], {
+          stopReason: "toolUse",
+        }),
         fauxAssistantMessage(
-          [fauxToolCall("scenarios__update", { scenario_id: scId, title: "Northwind Rate Shock v2", note: "Renamed" })],
+          [
+            fauxToolCall("scenarios__update", {
+              scenario_id: scId,
+              title: "Northwind Rate Shock v2",
+              note: "Renamed",
+            }),
+          ],
           { stopReason: "toolUse" },
         ),
         fauxAssistantMessage([fauxText("Updated to v2.")]),

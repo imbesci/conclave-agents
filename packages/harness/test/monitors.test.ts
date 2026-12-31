@@ -1,4 +1,3 @@
-/** Setting up a monitor from a conversation: what core is asked, what the model hears back, and who gets the tools. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +34,10 @@ function deps() {
 }
 
 const run = (d: ReturnType<typeof deps>, id: string) =>
-  runHarness({ rootTaskId: id, prompt: "Tell me if Northwind's headroom drops below 10%", workflowId: `wf-${id}` }, d);
+  runHarness(
+    { rootTaskId: id, prompt: "Tell me if Northwind's headroom drops below 10%", workflowId: `wf-${id}` },
+    d,
+  );
 
 const HEADROOM = {
   name: "Northwind headroom",
@@ -49,7 +51,13 @@ describe("monitor tools", () => {
     const d = deps();
     core.monitorReplies.push({
       status: 201,
-      data: { monitor_id: "mon_9", name: "Northwind headroom", state: "confirm", link: "/monitors/mon_9", needs_confirmation: true },
+      data: {
+        monitor_id: "mon_9",
+        name: "Northwind headroom",
+        state: "confirm",
+        link: "/monitors/mon_9",
+        needs_confirmation: true,
+      },
     });
     let heard = "";
     d.models.faux!.setResponses([
@@ -68,23 +76,34 @@ describe("monitor tools", () => {
       path: `/v1/tasks/${task.task_id}/monitors`,
       body: { ...HEADROOM, schedule: { every: "weekday" }, on_changes: ["files", "documents", "data"] },
     });
-    expect(call!.body.call_id).toBeTruthy(); // so a repeated call doesn't make a second monitor
+    expect(call!.body.call_id).toBeTruthy();
     expect(heard).toContain("/monitors/mon_9");
     expect(heard).toContain("needs_confirmation");
     expect(await d.steps.listSteps(task.task_id)).toMatchObject([
-      { tool: "monitors.create", label: "Set up monitor: Northwind headroom", status: "done", detail: "Waiting for the person to confirm" },
+      {
+        tool: "monitors.create",
+        label: "Set up monitor: Northwind headroom",
+        status: "done",
+        detail: "Waiting for the person to confirm",
+      },
     ]);
   });
 
   it("keeps the timing the person asked for, and lets the model correct a refused argument", async () => {
     const d = deps();
-    core.monitorReplies.push({ status: 400, data: { detail: "condition 1: “low” isn't a limit; write something like 10%" } });
+    core.monitorReplies.push({
+      status: 400,
+      data: { detail: "condition 1: “low” isn't a limit; write something like 10%" },
+    });
     let heard = "";
     const timed = { ...HEADROOM, schedule: { every: "week", day: 1, time: "09:00" } };
     d.models.faux!.setResponses([
-      fauxAssistantMessage([fauxToolCall("monitors__create", { ...timed, conditions: [{ type: "below", limit: "low" }] })], {
-        stopReason: "toolUse",
-      }),
+      fauxAssistantMessage(
+        [fauxToolCall("monitors__create", { ...timed, conditions: [{ type: "below", limit: "low" }] })],
+        {
+          stopReason: "toolUse",
+        },
+      ),
       (context) => {
         heard = JSON.stringify(context.messages.at(-1));
         return fauxAssistantMessage([fauxToolCall("monitors__create", timed)], { stopReason: "toolUse" });
@@ -102,12 +121,29 @@ describe("monitor tools", () => {
   it("lists and pauses", async () => {
     const d = deps();
     core.monitorReplies.push(
-      { status: 200, data: { monitors: [{ monitor_id: "mon_1", name: "N", state: "watching", link: "/monitors/mon_1", latest: [], breaches: 0 }], label_ids: [4] } },
+      {
+        status: 200,
+        data: {
+          monitors: [
+            {
+              monitor_id: "mon_1",
+              name: "N",
+              state: "watching",
+              link: "/monitors/mon_1",
+              latest: [],
+              breaches: 0,
+            },
+          ],
+          label_ids: [4],
+        },
+      },
       { status: 200, data: { monitor_id: "mon_1", name: "N", state: "paused", link: "/monitors/mon_1" } },
     );
     d.models.faux!.setResponses([
       fauxAssistantMessage([fauxToolCall("monitors__list", {})], { stopReason: "toolUse" }),
-      fauxAssistantMessage([fauxToolCall("monitors__pause", { monitor_id: "mon_1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("monitors__pause", { monitor_id: "mon_1" })], {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage([fauxText("Paused")]),
     ]);
     const task = core.root("lead");

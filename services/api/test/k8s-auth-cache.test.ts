@@ -48,11 +48,12 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
         if (callerToken.startsWith("boom-")) {
           throw new Error("k8s api unreachable");
         }
-        return { status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } } };
+        return {
+          status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } },
+        };
       },
     });
 
-    // 1. Valid long-lived JWT hits TokenReview once, then serves from cache until 30s TTL expires.
     const longJwt = fakeJwt({ exp: Math.floor((nowMs + 3_600_000) / 1000) });
     expect(await check(`Bearer ${longJwt}`)).toBe(true);
     expect(await check(`Bearer ${longJwt}`)).toBe(true);
@@ -65,21 +66,18 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     nowMs += 1;
     expect(await check(`Bearer ${longJwt}`)).toBe(true);
     expect(calls).toHaveLength(2);
-    // Same persistent keepAlive HttpsAgent reused when ca.crt has not changed.
     expect(calls[0]!.agent).toBe(calls[1]!.agent);
 
-    // 2. Short-lived JWT is strictly capped at exp - 1s (5s remaining -> cached for 4s, not 30s).
     const shortJwt = fakeJwt({ exp: Math.floor((nowMs + 5_000) / 1000) });
     expect(await check(`Bearer ${shortJwt}`)).toBe(true);
     expect(calls).toHaveLength(3);
     nowMs += 3_900;
     expect(await check(`Bearer ${shortJwt}`)).toBe(true);
     expect(calls).toHaveLength(3);
-    nowMs += 200; // past exp - 1s
+    nowMs += 200;
     expect(await check(`Bearer ${shortJwt}`)).toBe(true);
     expect(calls).toHaveLength(4);
 
-    // 3. Rejections (unauthenticated, wrong SA, network error) are NEVER cached.
     for (const bad of ["reject-1", "wrong-sa-1", "boom-1"]) {
       const before = calls.length;
       expect(await check(`Bearer ${bad}`)).toBe(false);
@@ -93,7 +91,9 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     let reviewCount = 0;
     const okReview = async () => {
       reviewCount += 1;
-      return { status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } } };
+      return {
+        status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } },
+      };
     };
 
     const uncached = createK8sCallerCheck({
@@ -116,12 +116,12 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     });
     expect(await bounded("Bearer tok-1")).toBe(true);
     expect(await bounded("Bearer tok-2")).toBe(true);
-    expect(await bounded("Bearer tok-3")).toBe(true); // evicts tok-1
+    expect(await bounded("Bearer tok-3")).toBe(true);
     expect(reviewCount).toBe(3);
-    expect(await bounded("Bearer tok-2")).toBe(true); // still cached
-    expect(await bounded("Bearer tok-3")).toBe(true); // still cached
+    expect(await bounded("Bearer tok-2")).toBe(true);
+    expect(await bounded("Bearer tok-3")).toBe(true);
     expect(reviewCount).toBe(3);
-    expect(await bounded("Bearer tok-1")).toBe(true); // evicted -> re-verified
+    expect(await bounded("Bearer tok-1")).toBe(true);
     expect(reviewCount).toBe(4);
   });
 
@@ -137,19 +137,19 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
       now: () => nowMs,
       reviewFn: async (_tok, own, agent) => {
         seen.push({ own, agent });
-        return { status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } } };
+        return {
+          status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } },
+        };
       },
     });
 
     await check("Bearer t1");
-    // Modify token within 5s TTL: cached SA token still returned without re-reading disk.
     writeFileSync(join(saDir, "token"), "own-v2-longer\n");
     await check("Bearer t2");
     expect(seen[0]!.own).toBe("own-v1");
     expect(seen[1]!.own).toBe("own-v1");
     expect(seen[0]!.agent).toBe(seen[1]!.agent);
 
-    // Advance past 5s SA token TTL and rotate ca.crt -> picks up both new token and new Agent without killing in-flight sockets immediately.
     let oldAgentDestroyed = false;
     const origDestroy = seen[0]!.agent.destroy.bind(seen[0]!.agent);
     seen[0]!.agent.destroy = () => {
@@ -161,7 +161,6 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     await check("Bearer t3");
     expect(seen[2]!.own).toBe("own-v2-longer");
     expect(seen[2]!.agent).not.toBe(seen[0]!.agent);
-    // In-flight requests on the rotated agent are allowed to drain instead of immediately aborted.
     expect(oldAgentDestroyed).toBe(false);
   });
 
@@ -172,11 +171,13 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     const check = createK8sCallerCheck({
       saDir,
       allowedCallers: ["edge:conclave-edge-api"],
-      cacheTtlMs: 300_000, // exceeds 60s max ceiling
+      cacheTtlMs: 300_000,
       now: () => nowMs,
       reviewFn: async () => {
         reviews += 1;
-        return { status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } } };
+        return {
+          status: { authenticated: true, user: { username: "system:serviceaccount:edge:conclave-edge-api" } },
+        };
       },
     });
 
@@ -186,7 +187,7 @@ describe("K8s TokenReview callerCheck caching and pooling", () => {
     nowMs += 59_999;
     expect(await check(`Bearer ${longJwt}`)).toBe(true);
     expect(reviews).toBe(1);
-    nowMs += 1; // 60_000ms elapsed -> must re-verify even though 300_000ms was requested
+    nowMs += 1;
     expect(await check(`Bearer ${longJwt}`)).toBe(true);
     expect(reviews).toBe(2);
   });

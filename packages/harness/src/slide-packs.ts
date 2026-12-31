@@ -1,4 +1,3 @@
-/** What a run is told about approved corporate PowerPoint slide packs: the catalog summary and the trusted rules. */
 import type { TaskSlidePackCatalogItem } from "./core.ts";
 
 type OneLine = (raw: string | undefined, maxLen: number) => string;
@@ -13,7 +12,6 @@ const SCOPE_RULE: Record<string, string> = {
   space: "space default",
 };
 
-/** Fenced untrusted catalog of corporate slide packs (names, descriptions, when_to_use, icon labels). */
 export function slidePacksSummary(items: TaskSlidePackCatalogItem[], oneLine: OneLine): string | undefined {
   if (!items.length) return undefined;
   let used = 0;
@@ -29,8 +27,14 @@ export function slidePacksSummary(items: TaskSlidePackCatalogItem[], oneLine: On
     if (p.layout_count) stats.push(`${p.layout_count} layouts`);
     if (p.sample_slide_count) stats.push(`${p.sample_slide_count} sample slides`);
     if (p.icon_count) {
-      const cats = (p.icon_categories ?? []).slice(0, 6).map((c) => oneLine(c, 32)).filter(Boolean);
-      const sampleIcons = (p.sample_icon_labels ?? []).slice(0, 8).map((c) => oneLine(c, 32)).filter(Boolean);
+      const cats = (p.icon_categories ?? [])
+        .slice(0, 6)
+        .map((c) => oneLine(c, 32))
+        .filter(Boolean);
+      const sampleIcons = (p.sample_icon_labels ?? [])
+        .slice(0, 8)
+        .map((c) => oneLine(c, 32))
+        .filter(Boolean);
       const icHint = cats.length
         ? ` (${cats.join(", ")})`
         : sampleIcons.length
@@ -53,10 +57,6 @@ export function slidePacksSummary(items: TaskSlidePackCatalogItem[], oneLine: On
   ].join("\n");
 }
 
-/**
- * Trusted firm rules for corporate slide packs (placed outside the untrusted fenced block).
- * Quotes ONLY validated slugs and scope labels — never arbitrary user/admin-authored description text.
- */
 export function slidePackRules(items: TaskSlidePackCatalogItem[], oneLine: OneLine): string | undefined {
   if (!items.length) return undefined;
   const effective = items.find((p) => p.is_effective_default);

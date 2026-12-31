@@ -1,4 +1,3 @@
-/** Agent collaborative diagram tools: role access, progressive tool_search discovery, self-correction, and CRUD. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,11 +53,15 @@ function offeredToolNames(ctx: { messages: readonly unknown[] }): string[] {
 describe("collaborative diagram agent tools", () => {
   it("refuses empty diagram_id on read and update", async () => {
     const asked: string[] = [];
-    const stub = { taskCall: async (_t: string, _m: string, path: string) => (asked.push(path), {}) } as unknown as CoreClient;
+    const stub = {
+      taskCall: async (_t: string, _m: string, path: string) => (asked.push(path), {}),
+    } as unknown as CoreClient;
     const task = { taskId: "t1", rootTaskId: "t1", role: "lead", spaceId: "sp1", requestedBy: "ana" };
     for (const name of ["diagrams.read", "diagrams.update"]) {
       const tool = FEATURE_TOOLS.find((t) => t.name === name)!;
-      await expect(tool.run({ core: stub, task, callId: "c1" }, { diagram_id: "  " })).rejects.toThrow("diagram_id is empty");
+      await expect(tool.run({ core: stub, task, callId: "c1" }, { diagram_id: "  " })).rejects.toThrow(
+        "diagram_id is empty",
+      );
     }
     expect(asked).toEqual([]);
   });
@@ -183,7 +186,10 @@ describe("collaborative diagram agent tools", () => {
     ]);
 
     const task = core.root("lead");
-    const out = await runHarness({ rootTaskId: task.task_id, prompt: "Draw service map", workflowId: "wf-dg-1" }, d);
+    const out = await runHarness(
+      { rootTaskId: task.task_id, prompt: "Draw service map", workflowId: "wf-dg-1" },
+      d,
+    );
     expect(out.kind).toBe("done");
     if (out.kind !== "done") return;
     const dgId = out.artifacts[0]!;
@@ -221,7 +227,9 @@ describe("collaborative diagram agent tools", () => {
     }
 
     const steps = await d.steps.listSteps(task.task_id);
-    expect(steps.some((s) => s.status === "failed" && s.error?.includes("unknown 'to' node id 'db2'"))).toBe(true);
+    expect(steps.some((s) => s.status === "failed" && s.error?.includes("unknown 'to' node id 'db2'"))).toBe(
+      true,
+    );
     expect(steps.some((s) => s.status === "done" && s.tool === "diagrams.create")).toBe(true);
   });
 
@@ -231,7 +239,11 @@ describe("collaborative diagram agent tools", () => {
       taskCall: async (_t: string, method: string, path: string, body?: unknown) => {
         calls.push({ method, path, body });
         if (method === "GET") {
-          return { diagrams: [{ diagram_id: "art_dg_1", title: "Secret Map" }], count: 1, label_ids: [13, 42] };
+          return {
+            diagrams: [{ diagram_id: "art_dg_1", title: "Secret Map" }],
+            count: 1,
+            label_ids: [13, 42],
+          };
         }
         return {
           diagram_id: "art_dg_2",
@@ -262,7 +274,11 @@ describe("collaborative diagram agent tools", () => {
     const state = new MemoryState();
     const task = core.root("lead");
     const out = await runHarness(
-      { rootTaskId: task.task_id, prompt: "Draw a diagram of the architecture", workflowId: "wf-dg-scripted" },
+      {
+        rootTaskId: task.task_id,
+        prompt: "Draw a diagram of the architecture",
+        workflowId: "wf-dg-scripted",
+      },
       {
         core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
         bridge: new McpBridge({}),
@@ -284,7 +300,6 @@ describe("collaborative diagram agent tools", () => {
   it("eagerly loads diagrams tools on turn 1 when revising an existing diagram scene", async () => {
     const d = deps({ toolDiscovery: "deferred" });
     const turnTools: string[][] = [];
-    // Seed a diagram in FakeCore so update succeeds directly on turn 1
     core.diagrams.set("art_dg_seed", {
       diagram_id: "art_dg_seed",
       artifact_id: "art_dg_seed",

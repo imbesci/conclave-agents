@@ -9,7 +9,9 @@ it("never asks OpenRouter to set aside credit for a million-token answer", () =>
 });
 
 it("says in plain words why the model stopped", () => {
-  expect(failureReason("model_error", '402: {"message":"This request requires more credits"}')).toContain("low on credit");
+  expect(failureReason("model_error", '402: {"message":"This request requires more credits"}')).toContain(
+    "low on credit",
+  );
   expect(failureReason("model_error", "429: slow down")).toContain("too many requests");
   expect(failureReason("model_error")).toBe("the model returned an error. Try again, or pick another model");
   expect(failureReason("cancelled", "402")).toBe("cancelled");

@@ -1,11 +1,3 @@
-/**
- * Harness tests for Autonomous Memory (Phases 0-4):
- * - Compaction verbatim preservation of Standing User Corrections
- * - Post-turn memory extractor strict JSON parsing & quote rules
- * - Pre-delivery correction check (deterministic + LLM judge, 1 sendBack retry, warning chip)
- * - Cache-friendly 4-lane prompt ordering & eager memory__* tool registration / replay-safety
- * - Phase 0 mode="follow_up" drain without harness shutdown race
- */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,7 +103,9 @@ describe("Autonomous Memory harness primitives", () => {
     const parsed = parseExtractedMemories(raw, {
       sourceMessageId: "msg_prompt",
       userText: "Please report everything in USD millions for Q4.",
-      steers: [{ steerId: "str_9", messageId: "msg_steer_9", text: "Also please stop using pie charts here." }],
+      steers: [
+        { steerId: "str_9", messageId: "msg_steer_9", text: "Also please stop using pie charts here." },
+      ],
     });
     expect(parsed).toHaveLength(2);
     expect(parsed[0]!.source_message_id).toBe("msg_prompt");
@@ -137,7 +131,6 @@ describe("Autonomous Memory harness primitives", () => {
     expect(det).toHaveLength(2);
     expect(det.map((v) => v.memory_id)).toEqual(["mem_1", "mem_2"]);
 
-    // Tight regex does NOT false-positive on generic prose rules.
     const cleanCheck = deterministicCorrectionCheck(
       [{ memory_id: "mem_gen", title: "Tone", body: "Never use overly complex jargon in client memos." }],
       "Revenue grew 12% YoY.",
@@ -148,7 +141,6 @@ describe("Autonomous Memory harness primitives", () => {
     expect(retryPrompt).toContain("mem_1");
     expect(retryPrompt).toContain("mem_2");
 
-    // Judge scans full draft > 8,000 chars and NEVER echoes untrusted judge free text into detail/retryPrompt!
     const longDraft = `${"Revenue was USD 42M. ".repeat(500)}Final line: EUR 42M.`;
     const models = createConclaveModels("faux");
     models.faux!.setResponses([
@@ -257,12 +249,10 @@ describe("Autonomous Memory harness integration", () => {
     const task = core.root("lead", "room_mem_1");
     task.scope = ["memory.*"];
 
-    // Capture the exact system messages & tools seen on the first model turn!
     let seenSystem = "";
     let seenTools: string[] = [];
     const models = createConclaveModels("faux");
     models.faux!.setResponses([
-      // Turn 1: agent calls memory__remember
       (ctx) => {
         seenSystem = JSON.stringify(ctx);
         seenTools = ((ctx as { tools?: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
@@ -279,9 +269,7 @@ describe("Autonomous Memory harness integration", () => {
           { stopReason: "toolUse" },
         );
       },
-      // Turn 2: Draft #1 VIOLATES "No bullets" standing correction -> harness must sendBack ONCE!
       fauxAssistantMessage([fauxText("- Bullet one\n- Bullet two\n- Bullet three")]),
-      // Turn 3 (after sendBack): Draft #2 ALSO violates -> delivered with correctionWarnings (never hard-blocked!)
       fauxAssistantMessage([fauxText("- Still bullet one\n- Still bullet two")]),
     ]);
 
@@ -298,7 +286,6 @@ describe("Autonomous Memory harness integration", () => {
     expect(core.memoriesAsked).toContain(task.task_id);
     expect(core.memoryToolCalls.some((c) => c.op === "remember")).toBe(true);
 
-    // 1. All 5 memory__* tools registered in context for lead
     for (const toolName of [
       "memory__search",
       "memory__read",
@@ -311,8 +298,6 @@ describe("Autonomous Memory harness integration", () => {
       );
     }
 
-    // 2. Cache-friendly prompt ordering: Lane 1 (<active_directives>) < Lane 2 (<eligible_memory_directory>)
-    //    < Lane 3 (<standing_corrections>) < Lane 4 (<recalled_memories>)
     const posDir = seenSystem.lastIndexOf("<active_directives>");
     const posIdx = seenSystem.lastIndexOf("<eligible_memory_directory>");
     const posCorr = seenSystem.lastIndexOf("<standing_corrections>");
@@ -322,7 +307,6 @@ describe("Autonomous Memory harness integration", () => {
     expect(posCorr).toBeGreaterThan(posIdx);
     expect(posRec).toBeGreaterThan(posCorr);
 
-    // 2b. N-H1: Trusted directive blocks render ONLY verified body (never title metadata)!
     const activeDirBlock = seenSystem.slice(posDir, posIdx);
     const standingBlock = seenSystem.slice(posCorr, posRec);
     expect(activeDirBlock).toContain("Always show adjusted EBITDA margin.");
@@ -330,7 +314,6 @@ describe("Autonomous Memory harness integration", () => {
     expect(standingBlock).toContain("Do not use bullet points; write concise prose paragraphs.");
     expect(standingBlock).not.toContain("No bullets");
 
-    // 3. Locked Decision #10: retried once via sendBack, then delivered with correctionWarnings!
     if (outcome.kind === "done") {
       expect(outcome.correctionWarnings).toBeDefined();
       expect(outcome.correctionWarnings!.length).toBeGreaterThan(0);
@@ -353,7 +336,9 @@ describe("Autonomous Memory harness integration", () => {
       fauxAssistantMessage([fauxText(longInitial)]),
       (ctx) => {
         seenFollowUpPrompt = JSON.stringify(ctx);
-        return fauxAssistantMessage([fauxText("TL;DR: Q4 revenue $142.5M (+14% YoY), EBITDA $38.2M (26.8%).")]);
+        return fauxAssistantMessage([
+          fauxText("TL;DR: Q4 revenue $142.5M (+14% YoY), EBITDA $38.2M (26.8%)."),
+        ]);
       },
     ]);
 
@@ -381,7 +366,6 @@ describe("Autonomous Memory harness integration", () => {
       expect(outcome.text).not.toContain("enterprise renewals");
     }
 
-    // R4-M2: Teammate follow_up keeps BOTH the untrusted fence AND the replacement-semantics reminder!
     const task2 = core.root("lead", "room_teammate_fu");
     task2.scope = ["memory.*"];
     const models2 = createConclaveModels("faux");
@@ -423,7 +407,6 @@ describe("Autonomous Memory harness integration", () => {
       eligible_count: 0,
       has_restricted_discoverable: false,
     };
-    // Simulate a correction captured mid-run AFTER initial context assembly!
     core.liveCorrections = [
       {
         memory_id: "mem_midrun_1",
@@ -500,7 +483,6 @@ describe("Autonomous Memory harness integration", () => {
   });
 
   it("blocks memory-removal meta-commands in parseExtractedMemories while preserving real corrections (H1, H2, M1)", () => {
-    // H1 ReDoS timing regression guard (must stay strictly linear / <50ms)
     for (const [adversarial, expected] of [
       ["Remove the rule about " + "a".repeat(80) + "@x", false],
       ["Remove the rule about " + "a".repeat(80) + "!x", true],
@@ -513,7 +495,6 @@ describe("Autonomous Memory harness integration", () => {
       expect(hit).toBe(expected);
     }
 
-    // H2: Removal commands & natural phrasings must route to approval-gated memory__request_removal, never supersede!
     for (const cmd of [
       "Actually remove my bullet point rule",
       "Actually remove my bullet point rule and redo the summary",
@@ -535,7 +516,6 @@ describe("Autonomous Memory harness integration", () => {
       expect(isMemoryRemovalCommand(cmd)).toBe(true);
     }
 
-    // M1: Genuine domain corrections & formatting/replacement rules must NOT be falsely rejected!
     for (const rule of [
       "Do not apply the old IFRS 16 rules",
       "Stop using the 2019 accounting rules",
@@ -553,7 +533,6 @@ describe("Autonomous Memory harness integration", () => {
       expect(isMemoryRemovalCommand(rule)).toBe(false);
     }
 
-    // H2: Partial quote inside a removal clause in a mixed prompt is dropped, while the non-removal clause survives!
     const parsed = parseExtractedMemories(
       JSON.stringify({
         items: [

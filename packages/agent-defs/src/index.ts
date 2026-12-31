@@ -1,22 +1,10 @@
-/**
- * Agents as code. Each role declares the tools its job needs; core stores the definition (versioned, so a running
- * task keeps the version it started with) and the broker mints tokens only for tools the role declares. A subagent's
- * tools are its role's tools intersected with its parent's, so delegation can only narrow. The generic `subagent` declares
- * `*`: whatever its lead has, connectors added at run time included.
- */
-
 export type AgentDefinition = {
   readonly role: string;
   readonly version: number;
   readonly description: string;
-  /** Namespaced MCP tools forming the permission ceiling registered with core (`server.*` = all tools of server, `*` = all the
-   * lead has, for roles only a lead can start). */
   readonly tools: readonly string[];
-  /** Optional subset exposed directly to this role's LLM (the rest are delegable-only, e.g. sandbox for analyst). */
   readonly directTools?: readonly string[];
-  /** Roles this agent may delegate to. */
   readonly delegates: readonly string[];
-  /** Which model tier this role uses: frontier for lead, faster/smaller for specialists. */
   readonly modelTier: "lead" | "specialist";
   readonly instructions: string;
   readonly maxTurns: number;
@@ -26,41 +14,117 @@ export const AGENTS = {
   lead: {
     role: "lead",
     version: 21,
-    description: "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, platform workspaces, review workflows, and actions.",
+    description:
+      "Primary assistant with direct access to firm data, persistent Python/Office sandbox, calculators, collaborative diagrams, monitors, platform workspaces, review workflows, and actions.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.query", "store1.export",
-      "docs.search", "docs.read", "docs.export", "docs.publish",
-      "room_files.search", "room_files.read",
-      "grids.list", "grids.read", "grids.export_excel", "grids.add_columns", "grids.add_files", "grids.rerun", "grids.stop",
-      "question_sets.list", "question_sets.save",
-      "skills.list", "skills.load", "skills.update_draft",
-      "artifacts.list", "artifacts.read", "artifacts.create", "artifacts.revise",
+      "store1.search",
+      "store1.get",
+      "store1.aggregate",
+      "store1.query",
+      "store1.export",
+      "docs.search",
+      "docs.read",
+      "docs.export",
+      "docs.publish",
+      "room_files.search",
+      "room_files.read",
+      "grids.list",
+      "grids.read",
+      "grids.export_excel",
+      "grids.add_columns",
+      "grids.add_files",
+      "grids.rerun",
+      "grids.stop",
+      "question_sets.list",
+      "question_sets.save",
+      "skills.list",
+      "skills.load",
+      "skills.update_draft",
+      "artifacts.list",
+      "artifacts.read",
+      "artifacts.create",
+      "artifacts.revise",
       "history.read",
-      "scenarios.list", "scenarios.run", "scenarios.create", "scenarios.read", "scenarios.update",
-      "scenarios.templates", "scenarios.export_excel",
-      "calculators.save_personal", "calculators.propose_promotion",
-      "diagrams.list", "diagrams.create", "diagrams.read", "diagrams.update",
-      "pages.list", "pages.publish", "pages.read",
-      "widgets.list", "widgets.add", "widgets.update",
-      "crm.search", "crm.get", "crm.create_note",
-      "actions.email_send", "actions.teams_send",
-      "monitors.create", "monitors.list", "monitors.pause", "monitors.read", "monitors.list_all",
-      "monitors.update", "monitors.resume", "monitors.check_now", "monitors.follow", "monitors.delete",
-      "workflows.list", "workflows.runs", "workflows.update_draft", "workflows.instantiate", "workflows.run",
-      "playbooks.list", "playbooks.diff",
-      "memory.list", "memory.pin", "memory.unpin",
-      "diffs.compare_files", "diffs.compare_artifacts",
-      "comments.list", "comments.add", "comments.resolve",
+      "scenarios.list",
+      "scenarios.run",
+      "scenarios.create",
+      "scenarios.read",
+      "scenarios.update",
+      "scenarios.templates",
+      "scenarios.export_excel",
+      "calculators.save_personal",
+      "calculators.propose_promotion",
+      "diagrams.list",
+      "diagrams.create",
+      "diagrams.read",
+      "diagrams.update",
+      "pages.list",
+      "pages.publish",
+      "pages.read",
+      "widgets.list",
+      "widgets.add",
+      "widgets.update",
+      "crm.search",
+      "crm.get",
+      "crm.create_note",
+      "actions.email_send",
+      "actions.teams_send",
+      "monitors.create",
+      "monitors.list",
+      "monitors.pause",
+      "monitors.read",
+      "monitors.list_all",
+      "monitors.update",
+      "monitors.resume",
+      "monitors.check_now",
+      "monitors.follow",
+      "monitors.delete",
+      "workflows.list",
+      "workflows.runs",
+      "workflows.update_draft",
+      "workflows.instantiate",
+      "workflows.run",
+      "playbooks.list",
+      "playbooks.diff",
+      "memory.list",
+      "memory.pin",
+      "memory.unpin",
+      "diffs.compare_files",
+      "diffs.compare_artifacts",
+      "comments.list",
+      "comments.add",
+      "comments.resolve",
       "reviews.apply_comments",
-      "verification.status", "verification.check_answer", "verification.check_workbook",
+      "verification.status",
+      "verification.check_answer",
+      "verification.check_workbook",
       "signoff.status",
-      "file_sources.list", "file_sources.browse", "file_sources.import",
-      "digest.list", "digest.mark",
-      "notifications.list", "notifications.manage",
-      "conclave.find_work", "conclave.needs_me", "conclave.morning_brief",
-      "conclave.list_rooms", "conclave.list_people", "conclave.list_groups", "conclave.list_channels", "conclave.read_item", "conclave.check_invite",
-      "conclave.start_session", "conclave.copy_to_room", "conclave.create_grid", "conclave.post_to_room", "conclave.save_draft",
-      "conclave.create_room", "conclave.invite_member", "conclave.fork_room", "conclave.update_room", "conclave.promote_item",
+      "file_sources.list",
+      "file_sources.browse",
+      "file_sources.import",
+      "digest.list",
+      "digest.mark",
+      "notifications.list",
+      "notifications.manage",
+      "conclave.find_work",
+      "conclave.needs_me",
+      "conclave.morning_brief",
+      "conclave.list_rooms",
+      "conclave.list_people",
+      "conclave.list_groups",
+      "conclave.list_channels",
+      "conclave.read_item",
+      "conclave.check_invite",
+      "conclave.start_session",
+      "conclave.copy_to_room",
+      "conclave.create_grid",
+      "conclave.post_to_room",
+      "conclave.save_draft",
+      "conclave.create_room",
+      "conclave.invite_member",
+      "conclave.fork_room",
+      "conclave.update_room",
+      "conclave.promote_item",
       "admin.*",
       "compliance.*",
       "sandbox.*",
@@ -73,7 +137,8 @@ export const AGENTS = {
   subagent: {
     role: "subagent",
     version: 2,
-    description: "Works on one focused piece of the lead's task on its own, with the lead's tools and a Python sandbox of its own.",
+    description:
+      "Works on one focused piece of the lead's task on its own, with the lead's tools and a Python sandbox of its own.",
     tools: ["*"],
     delegates: [],
     modelTier: "lead",
@@ -87,7 +152,6 @@ export const AGENTS = {
     ].join("\n"),
     maxTurns: 25,
   },
-  // Chats that ask for one of the next three get the lead in that mode (`chatRun`). Leads no longer start them.
   analyst: {
     role: "analyst",
     version: 13,
@@ -126,14 +190,23 @@ export const AGENTS = {
     version: 10,
     description: "Finds and summarises records, aggregates, and documents.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.query",
-      "docs.search", "docs.read",
-      "room_files.search", "room_files.read",
+      "store1.search",
+      "store1.get",
+      "store1.aggregate",
+      "store1.query",
+      "docs.search",
+      "docs.read",
+      "room_files.search",
+      "room_files.read",
       "artifacts.read",
-      "scenarios.list", "scenarios.read", "scenarios.run",
-      "diagrams.list", "diagrams.read",
+      "scenarios.list",
+      "scenarios.read",
+      "scenarios.run",
+      "diagrams.list",
+      "diagrams.read",
       "skills.load",
-      "crm.search", "crm.get",
+      "crm.search",
+      "crm.get",
     ],
     delegates: [],
     modelTier: "specialist",
@@ -143,15 +216,23 @@ export const AGENTS = {
   reviewer: {
     role: "reviewer",
     version: 8,
-    description: "Checks that every claim has a verified source across records, docs, CRM, uploaded room files, review grids, and artifacts.",
+    description:
+      "Checks that every claim has a verified source across records, docs, CRM, uploaded room files, review grids, and artifacts.",
     tools: [
-      "store1.get", "store1.aggregate", "store1.query",
+      "store1.get",
+      "store1.aggregate",
+      "store1.query",
       "docs.read",
-      "room_files.search", "room_files.read",
-      "grids.list", "grids.read",
+      "room_files.search",
+      "room_files.read",
+      "grids.list",
+      "grids.read",
       "artifacts.read",
-      "scenarios.list", "scenarios.read", "scenarios.run",
-      "diagrams.list", "diagrams.read",
+      "scenarios.list",
+      "scenarios.read",
+      "scenarios.run",
+      "diagrams.list",
+      "diagrams.read",
       "skills.load",
       "crm.get",
     ],
@@ -160,7 +241,6 @@ export const AGENTS = {
     instructions: "",
     maxTurns: 10,
   },
-  // The three below only ever run in the background: a feature asks, and the answer is structured, not a chat message.
   extractor: {
     role: "extractor",
     version: 3,
@@ -180,11 +260,17 @@ export const AGENTS = {
     version: 5,
     description: "Checks individual claims against the sources they cite and says which hold up.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.query",
-      "docs.search", "docs.read",
-      "room_files.search", "room_files.read",
+      "store1.search",
+      "store1.get",
+      "store1.aggregate",
+      "store1.query",
+      "docs.search",
+      "docs.read",
+      "room_files.search",
+      "room_files.read",
       "artifacts.read",
-      "crm.search", "crm.get",
+      "crm.search",
+      "crm.get",
     ],
     delegates: [],
     modelTier: "specialist",
@@ -201,12 +287,19 @@ export const AGENTS = {
   watcher: {
     role: "watcher",
     version: 4,
-    description: "Reads the current value of the figures a monitor follows and returns them with their sources.",
+    description:
+      "Reads the current value of the figures a monitor follows and returns them with their sources.",
     tools: [
-      "store1.search", "store1.get", "store1.aggregate", "store1.query",
-      "docs.search", "docs.read",
-      "room_files.search", "room_files.read",
-      "crm.search", "crm.get",
+      "store1.search",
+      "store1.get",
+      "store1.aggregate",
+      "store1.query",
+      "docs.search",
+      "docs.read",
+      "room_files.search",
+      "room_files.read",
+      "crm.search",
+      "crm.get",
     ],
     delegates: [],
     modelTier: "specialist",
@@ -225,8 +318,6 @@ export const AGENTS = {
 
 export type Role = keyof typeof AGENTS;
 
-/** What a person can ask the one chat agent to focus on. A mode adds instructions to a run and never takes a tool away.
- * An admin can replace the words under `mode_<id>` in the platform's system prompts. */
 export const MODES = {
   sandbox: {
     label: "Sandbox",
@@ -256,15 +347,17 @@ export const MODES = {
 
 export type Mode = keyof typeof MODES;
 
-const MODE_OF_ROLE: Readonly<Record<string, Mode>> = { analyst: "sandbox", researcher: "research", reviewer: "audit" };
+const MODE_OF_ROLE: Readonly<Record<string, Mode>> = {
+  analyst: "sandbox",
+  researcher: "research",
+  reviewer: "audit",
+};
 
-/** People talk to one agent. Asking for one of the older specialists means the same agent in that mode. */
 export function chatRun(role: string): { role: string; mode?: Mode } {
   const mode = Object.hasOwn(MODE_OF_ROLE, role) ? MODE_OF_ROLE[role] : undefined;
   return mode ? { role: "lead", mode } : { role };
 }
 
-/** The words a mode adds, an admin's in place of the built-in ones. */
 export function modeInstructions(mode: string | undefined, custom?: Record<string, string> | null): string {
   if (!mode || !Object.hasOwn(MODES, mode)) return "";
   return custom?.[`mode_${mode}`]?.trim() || MODES[mode as Mode].instructions;
@@ -281,12 +374,10 @@ export function toolMatches(pattern: string, tool: string): boolean {
   return pattern.endsWith(".*") ? tool.startsWith(pattern.slice(0, -1)) : pattern === tool;
 }
 
-/** The servers a definition names. `*` names none: its servers are those of the lead. */
 export function serversOf(def: AgentDefinition): string[] {
   return [...new Set(def.tools.filter((t) => t !== "*").map((t) => t.split(".")[0]!))];
 }
 
-/** Core's shape for /v1/agent-definitions. */
 export function coreDefinition(def: AgentDefinition) {
   return { role: def.role, version: def.version, tools: [...def.tools], description: def.description };
 }

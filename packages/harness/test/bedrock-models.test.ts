@@ -1,4 +1,3 @@
-/** What is sent to Amazon Bedrock for a model ID or an ARN. A local server stands in for AWS. */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -6,7 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 
 import { bedrockCatalog, bedrockGroup, bedrockModel } from "../src/bedrock-models.ts";
 import {
@@ -32,7 +41,6 @@ const PROVISIONED = `${ACCOUNT}provisioned-model/a1b2c3d4e5f6`;
 type Sent = { model: string; region: string; key: string; session?: string; body: Record<string, any> };
 let aws: Server;
 const sent: Sent[] = [];
-/** Set to be told of a request, which then gets no answer. */
 let onRequest: (() => void) | undefined;
 let refusal = { status: 403, type: "AccessDeniedException", message: "" };
 
@@ -43,7 +51,6 @@ beforeAll(async () => {
     req.on("end", () => {
       sent.push({
         model: decodeURIComponent(/^\/model\/([^/]+)\/converse-stream$/.exec(req.url ?? "")?.[1] ?? ""),
-        // The region a request is signed for.
         region: /Credential=[^/]+\/\d+\/([^/]+)\//.exec(req.headers.authorization ?? "")?.[1] ?? "",
         key: /Credential=([^/]+)\//.exec(req.headers.authorization ?? "")?.[1] ?? "",
         session: req.headers["x-amz-security-token"] as string | undefined,
@@ -62,11 +69,24 @@ afterAll(() => {
 });
 beforeEach(() => {
   sent.length = 0;
-  refusal = { status: 403, type: "AccessDeniedException", message: "User: arn:aws:sts::123456789012:assumed-role/agents is not authorized" };
+  refusal = {
+    status: 403,
+    type: "AccessDeniedException",
+    message: "User: arn:aws:sts::123456789012:assumed-role/agents is not authorized",
+  };
   vi.stubEnv("AWS_REGION", "us-east-1");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "test");
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "test");
-  for (const k of ["AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK", "AWS_SESSION_TOKEN", "HTTPS_PROXY", "https_proxy", "CONCLAVE_MODEL_ID", "CONCLAVE_SPECIALIST_MODEL_ID", "CONCLAVE_TITLE_MODEL_ID"])
+  for (const k of [
+    "AWS_PROFILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_SESSION_TOKEN",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "CONCLAVE_MODEL_ID",
+    "CONCLAVE_SPECIALIST_MODEL_ID",
+    "CONCLAVE_TITLE_MODEL_ID",
+  ])
     vi.stubEnv(k, undefined);
   vi.stubEnv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", `http://127.0.0.1:${(aws.address() as AddressInfo).port}`);
   vi.stubEnv("AWS_BEDROCK_FORCE_HTTP1", "1");
@@ -80,7 +100,12 @@ async function ask(id: string, base?: string): Promise<Sent> {
   const now = Date.now();
   await all.models.completeSimple(
     model,
-    { messages: [{ role: "system", content: "Be brief.", timestamp: now }, { role: "user", content: [{ type: "text", text: "Hi" }], timestamp: now }] },
+    {
+      messages: [
+        { role: "system", content: "Be brief.", timestamp: now },
+        { role: "user", content: [{ type: "text", text: "Hi" }], timestamp: now },
+      ],
+    },
     { reasoning: "high" },
   );
   return sent.at(-1)!;
@@ -92,7 +117,12 @@ describe("the request for a Bedrock model", () => {
     expect(plain).toMatchObject({ model: SONNET, region: "us-east-1" });
     expect(plain.body.additionalModelRequestFields.thinking).toBeTruthy();
     expect(JSON.stringify(plain.body.system)).toContain("cachePoint");
-    for (const [id, base] of [[FOUNDATION], [PROFILE], [APP, SONNET], [PROVISIONED, "anthropic.claude-sonnet-4-6"]] as const) {
+    for (const [id, base] of [
+      [FOUNDATION],
+      [PROFILE],
+      [APP, SONNET],
+      [PROVISIONED, "anthropic.claude-sonnet-4-6"],
+    ] as const) {
       const got = await ask(id!, base);
       expect(got).toMatchObject({ model: id, region: "eu-west-1" });
       expect(got.body.additionalModelRequestFields).toEqual(plain.body.additionalModelRequestFields);
@@ -102,7 +132,12 @@ describe("the request for a Bedrock model", () => {
   });
 
   it("asks for nothing special of a model nobody here knows", async () => {
-    for (const id of [APP, PROVISIONED, "newlab.thing-9-v1:0", "arn:aws:bedrock:eu-west-1::foundation-model/newlab.thing-9"]) {
+    for (const id of [
+      APP,
+      PROVISIONED,
+      "newlab.thing-9-v1:0",
+      "arn:aws:bedrock:eu-west-1::foundation-model/newlab.thing-9",
+    ]) {
       const { model, body } = await ask(id);
       expect(model).toBe(id);
       expect(body.additionalModelRequestFields).toBeUndefined();
@@ -132,13 +167,14 @@ describe("with a role from EKS Pod Identity and no keys", () => {
   let agent: Server;
   const asked: (string | undefined)[] = [];
   beforeAll(async () => {
-    // Stands in for the Pod Identity agent, which every pod with a role can ask for credentials.
     agent = createServer((req, res) => {
       asked.push(req.headers.authorization);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          AccessKeyId: "ASIAPODIDENTITY", SecretAccessKey: "from-the-agent", Token: "session-of-the-role",
+          AccessKeyId: "ASIAPODIDENTITY",
+          SecretAccessKey: "from-the-agent",
+          Token: "session-of-the-role",
           Expiration: new Date(Date.now() + 3_600_000).toISOString(),
         }),
       );
@@ -153,16 +189,28 @@ describe("with a role from EKS Pod Identity and no keys", () => {
   it("signs a request for an ARN with the role's credentials, for the ARN's region", async () => {
     const dir = mkdtempSync(join(tmpdir(), "conclave-pod-"));
     writeFileSync(join(dir, "token"), "pod-token");
-    for (const k of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN"])
+    for (const k of [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_WEB_IDENTITY_TOKEN_FILE",
+      "AWS_ROLE_ARN",
+      "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+      "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    ])
       vi.stubEnv(k, undefined);
-    // Nothing of the machine that runs this test may stand in for the role.
     vi.stubEnv("AWS_CONFIG_FILE", join(dir, "none"));
     vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(dir, "none"));
     vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
-    vi.stubEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI", `http://127.0.0.1:${(agent.address() as AddressInfo).port}/v1/credentials`);
+    vi.stubEnv(
+      "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+      `http://127.0.0.1:${(agent.address() as AddressInfo).port}/v1/credentials`,
+    );
     vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", join(dir, "token"));
     expect(await ask(APP, SONNET)).toMatchObject({
-      model: APP, region: "eu-west-1", key: "ASIAPODIDENTITY", session: "session-of-the-role",
+      model: APP,
+      region: "eu-west-1",
+      key: "ASIAPODIDENTITY",
+      session: "session-of-the-role",
     });
     expect(asked).toEqual(["pod-token"]);
   });
@@ -171,28 +219,49 @@ describe("with a role from EKS Pod Identity and no keys", () => {
 describe("a Bedrock model", () => {
   it("has the ARN's own endpoint for when no region is set", () => {
     expect(bedrockModel(FOUNDATION)?.baseUrl).toBe("https://bedrock-runtime.eu-west-1.amazonaws.com");
-    expect(bedrockModel("arn:aws-cn:bedrock:cn-north-1::foundation-model/amazon.nova-pro-v1:0")?.baseUrl).toBe(
-      "https://bedrock-runtime.cn-north-1.amazonaws.com.cn",
-    );
-    const gov = "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0";
-    expect(bedrockModel(gov)).toMatchObject({ id: gov, reasoning: true, baseUrl: "https://bedrock-runtime.us-gov-west-1.amazonaws.com" });
+    expect(
+      bedrockModel("arn:aws-cn:bedrock:cn-north-1::foundation-model/amazon.nova-pro-v1:0")?.baseUrl,
+    ).toBe("https://bedrock-runtime.cn-north-1.amazonaws.com.cn");
+    const gov =
+      "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0";
+    expect(bedrockModel(gov)).toMatchObject({
+      id: gov,
+      reasoning: true,
+      baseUrl: "https://bedrock-runtime.us-gov-west-1.amazonaws.com",
+    });
   });
 
   it("may be any well-formed ID or ARN that Converse takes", () => {
     for (const id of bedrockCatalog().keys()) expect(isBedrockModelId(id), id).toBe(true);
-    for (const id of [FOUNDATION, PROFILE, APP, PROVISIONED, `${ACCOUNT}custom-model-deployment/a1b2c3d4e5f6`, "anthropic.claude-next-9"])
+    for (const id of [
+      FOUNDATION,
+      PROFILE,
+      APP,
+      PROVISIONED,
+      `${ACCOUNT}custom-model-deployment/a1b2c3d4e5f6`,
+      "anthropic.claude-next-9",
+    ])
       expect(isBedrockModelId(id), id).toBe(true);
     for (const id of [
-      "", "claude", "Made.Up/v9", "anthropic/claude-sonnet-4.5", "arn:aws:s3:::bucket", `${ACCOUNT}imported-model/a1b2c3d4e5f6`,
-      `${ACCOUNT}custom-model/amazon.nova-pro-v1:0/a1b2c3d4e5f6`, `${ACCOUNT}prompt/ABCDEFGHIJ`, `${ACCOUNT}foundation-model/amazon.nova-pro-v1:0`,
-      `${APP}/more`, `${ACCOUNT}application-inference-profile/${"a".repeat(200)}`,
-    ]) expect(isBedrockModelId(id), id).toBe(false);
+      "",
+      "claude",
+      "Made.Up/v9",
+      "anthropic/claude-sonnet-4.5",
+      "arn:aws:s3:::bucket",
+      `${ACCOUNT}imported-model/a1b2c3d4e5f6`,
+      `${ACCOUNT}custom-model/amazon.nova-pro-v1:0/a1b2c3d4e5f6`,
+      `${ACCOUNT}prompt/ABCDEFGHIJ`,
+      `${ACCOUNT}foundation-model/amazon.nova-pro-v1:0`,
+      `${APP}/more`,
+      `${ACCOUNT}application-inference-profile/${"a".repeat(200)}`,
+    ])
+      expect(isBedrockModelId(id), id).toBe(false);
   });
 
   it("is grouped by who made it", () => {
-    expect([SONNET, PROFILE, "us.openai.gpt-9", "zai.glm-9", "newlab.thing", APP].map((id) => bedrockGroup(id))).toEqual([
-      "Anthropic", "Anthropic", "OpenAI", "Z.ai", "Newlab", "Amazon Bedrock",
-    ]);
+    expect(
+      [SONNET, PROFILE, "us.openai.gpt-9", "zai.glm-9", "newlab.thing", APP].map((id) => bedrockGroup(id)),
+    ).toEqual(["Anthropic", "Anthropic", "OpenAI", "Z.ai", "Newlab", "Amazon Bedrock"]);
     expect(bedrockGroup(APP, SONNET)).toBe("Anthropic");
   });
 });
@@ -232,7 +301,10 @@ describe("a run on an ARN", () => {
       core: new CoreClient({ sessionUrl: core.url, brokerUrl: core.url }),
       bridge: new McpBridge({}),
       models: createConclaveModels("scripted"),
-      leases: state, parks: state, steps: state, steers: state,
+      leases: state,
+      parks: state,
+      steps: state,
+      steers: state,
       harnessDir: mkdtempSync(join(tmpdir(), "conclave-arn-")),
     };
   };
@@ -242,8 +314,10 @@ describe("a run on an ARN", () => {
     const deps = workerDeps();
     const task = core.root("lead");
     const out = await runHarness({ rootTaskId: task.task_id, prompt: "Hi", workflowId: "wf-arn" }, deps);
-    expect(out).toMatchObject({ kind: "failed", reason: expect.stringContaining('refused the model "Team Sonnet"') });
-    // What AWS said has an account and a role in it, so only the log gets it.
+    expect(out).toMatchObject({
+      kind: "failed",
+      reason: expect.stringContaining('refused the model "Team Sonnet"'),
+    });
     expect(JSON.stringify(out)).not.toContain("assumed-role");
     const parsedLogs = logLines
       .flatMap((l) => l.split("\n"))
@@ -271,7 +345,10 @@ describe("a run on an ARN", () => {
     await expect(runHarness(input, { ...deps, interrupted: stopping.signal })).rejects.toThrow();
     onRequest = undefined;
     core.runtimeConfigOverride = {
-      ...cfg, lead_model: SONNET, enabled_models: cfg.enabled_models.slice(1), model_pools: { openrouter: [], bedrock: pool.slice(1) },
+      ...cfg,
+      lead_model: SONNET,
+      enabled_models: cfg.enabled_models.slice(1),
+      model_pools: { openrouter: [], bedrock: pool.slice(1) },
     };
     let out = await runHarness(input, { ...deps, models: createConclaveModels("scripted") });
     while (out.kind === "asleep") {
@@ -284,7 +361,12 @@ describe("a run on an ARN", () => {
   });
 
   it("gets its title from an enabled ARN too", () => {
-    const model = resolveTitleModel(createConclaveModels("scripted"), "amazon-bedrock", cfg, undefined) as Model<Api>;
+    const model = resolveTitleModel(
+      createConclaveModels("scripted"),
+      "amazon-bedrock",
+      cfg,
+      undefined,
+    ) as Model<Api>;
     expect(model).toMatchObject({ id: APP, name: bedrockCatalog().get(SONNET)!.name });
   });
 });
@@ -296,8 +378,13 @@ it("says which model AWS refused, and what else may be wrong", () => {
     "Validation error: Invocation of model ID x with on-demand throughput isn’t supported.",
     "ResourceNotFoundException: Could not resolve the foundation model from the provided model identifier.",
     "AccessDeniedException: You don't have access to the model with the specified model ID.",
-  ]) expect(failureReason("model_error", said, model)).toContain('refused the model "Team Sonnet"');
-  expect(failureReason("model_error", "UnrecognizedClientException: The security token is invalid", model)).toContain("AWS credentials");
-  expect(failureReason("model_error", "Throttling error: Too many tokens", model)).toContain("too many requests");
+  ])
+    expect(failureReason("model_error", said, model)).toContain('refused the model "Team Sonnet"');
+  expect(
+    failureReason("model_error", "UnrecognizedClientException: The security token is invalid", model),
+  ).toContain("AWS credentials");
+  expect(failureReason("model_error", "Throttling error: Too many tokens", model)).toContain(
+    "too many requests",
+  );
   expect(failureReason("model_error", "Internal server error: x", model)).toContain("returned an error");
 });

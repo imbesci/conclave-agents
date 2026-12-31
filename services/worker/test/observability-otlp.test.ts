@@ -36,7 +36,6 @@ describe("worker Temporal v1 workflow span -> OTel v2 OTLP export (C1)", () => {
         otlpHandle.resource as unknown as Parameters<typeof makeWorkflowExporter>[1],
       );
 
-      // 1. Temporal v1 workflow-shaped span (instrumentationLibrary + parentSpanId, NO instrumentationScope)
       const traceId = "6952be24aa11bb22cc33dd44ee55ff66";
       const parentSpanId = "1122334455667788";
       const wfSpanId = "aabbccddeeff0011";
@@ -64,7 +63,6 @@ describe("worker Temporal v1 workflow span -> OTel v2 OTLP export (C1)", () => {
         ],
       );
 
-      // 2. OTel SDK v2 activity-shaped span in the exact same BatchSpanProcessor batch
       otlpHandle.spanProcessor.onEnd({
         name: "RunActivity:activateTask",
         kind: SpanKind.INTERNAL,
@@ -74,8 +72,15 @@ describe("worker Temporal v1 workflow span -> OTel v2 OTLP export (C1)", () => {
         endTime: [1700000001, 0],
         duration: [0, 500000000],
         ended: true,
-        status: { code: SpanStatusCode.ERROR, message: "HTTPStatusError: Client error '403' for url 'https://crm.test/search?q=PROJECT-FALCON'" },
-        attributes: { "conclave.task_id": "t_1", "gen_ai.tool.name": "crm.search", "gen_ai.prompt": "SECRET PROMPT" },
+        status: {
+          code: SpanStatusCode.ERROR,
+          message: "HTTPStatusError: Client error '403' for url 'https://crm.test/search?q=PROJECT-FALCON'",
+        },
+        attributes: {
+          "conclave.task_id": "t_1",
+          "gen_ai.tool.name": "crm.search",
+          "gen_ai.prompt": "SECRET PROMPT",
+        },
         links: [],
         events: [
           {

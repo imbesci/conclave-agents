@@ -1,4 +1,3 @@
-/** Background runs: a feature asks, the agent answers with JSON, and the room never hears about it. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +7,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { obj, str } from "@earendil-works/pi-schema";
 
-import { CoreClient, createConclaveModels, FEATURE_TOOLS, McpBridge, MemoryState, runHarness } from "../src/index.ts";
+import {
+  CoreClient,
+  createConclaveModels,
+  FEATURE_TOOLS,
+  McpBridge,
+  MemoryState,
+  runHarness,
+} from "../src/index.ts";
 import { sampleFor } from "../src/models.ts";
 import { FakeCore } from "./fakes.ts";
 
@@ -53,7 +59,9 @@ describe("background runs", () => {
   it("ends when the agent submits, and returns exactly what it submitted", async () => {
     const d = deps();
     d.models.faux!.setResponses([
-      fauxAssistantMessage([fauxToolCall("submit_result", { value: 9.5, note: "p. 4" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxToolCall("submit_result", { value: 9.5, note: "p. 4" })], {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage([fauxText("this turn must never run")]),
     ]);
     const task = background();
@@ -125,7 +133,6 @@ describe("background runs", () => {
     core.roomFiles = [{ artifact_id: "art_1", name: "deal.pdf", kind: "pdf" }];
 
     try {
-      // Extractor-style background task scoped only to room_files.*
       const bg = background();
       bg.purpose = "grid.row";
       bg.scope = ["room_files.search", "room_files.read"];
@@ -138,7 +145,6 @@ describe("background runs", () => {
       expect(core.skillsAsked).not.toContain(bg.task_id);
       expect(core.roomFilesAsked).toContain(bg.task_id);
 
-      // Verifier-style background task with empty scope fetches none of memories/skills/room-files
       const bgEmpty = background();
       bgEmpty.purpose = "verification";
       bgEmpty.scope = [];
@@ -151,7 +157,6 @@ describe("background runs", () => {
       expect(core.skillsAsked).not.toContain(bgEmpty.task_id);
       expect(core.roomFilesAsked).not.toContain(bgEmpty.task_id);
 
-      // Chat run still fetches memories, skills, and room files
       const chat = core.root("researcher");
       const d3 = deps();
       d3.models.faux!.setResponses([fauxAssistantMessage([fauxText("Done")])]);
@@ -174,7 +179,11 @@ describe("background runs", () => {
         properties: {
           rating: { enum: ["low", "high"] },
           ok: { type: "boolean" },
-          cells: { type: "array", minItems: 1, items: { type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 2 } } } },
+          cells: {
+            type: "array",
+            minItems: 1,
+            items: { type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 2 } } },
+          },
         },
       }),
     ).toEqual({ rating: "low", ok: false, cells: [{ n: 2 }] });
@@ -205,7 +214,9 @@ describe("feature tools", () => {
       expect(await run(d, task.task_id)).toMatchObject({ kind: "done", artifacts: ["art_1"] });
       expect(calls).toEqual([[task.task_id, "researcher", { id: "c1" }]]);
       const steps = await d.steps.listSteps(task.task_id);
-      expect(steps).toMatchObject([{ tool: "crm.get", label: "Look up c1", status: "done", detail: "1 client" }]);
+      expect(steps).toMatchObject([
+        { tool: "crm.get", label: "Look up c1", status: "done", detail: "1 client" },
+      ]);
     } finally {
       FEATURE_TOOLS.pop();
     }

@@ -1,10 +1,3 @@
-/**
- * The MCP side of the bridge: one short connection per call, carrying a token minted for that call (or a stored
- * write-only bearer secret for external third-party MCP servers after broker authorization succeeds).
- *
- * Connections are never pooled across calls. Tool lists are cached per server with a short TTL and keyed on URL and
- * `catalogVersion` so remote connector edits/refreshes take effect immediately without restarting workers.
- */
 import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -13,13 +6,7 @@ import { createLogger, currentTraceHeaders, injectTraceHeaders } from "./observa
 
 const mcpLog = createLogger("conclave.harness.mcp");
 
-export const BUILTIN_MCP_SERVERS = new Set([
-  "store1",
-  "docs",
-  "crm",
-  "actions",
-  "sandbox",
-]);
+export const BUILTIN_MCP_SERVERS = new Set(["store1", "docs", "crm", "actions", "sandbox"]);
 
 export type McpTool = {
   server: string;
@@ -33,10 +20,8 @@ export type DynamicServerConfig = {
   timeoutMs?: number;
   authType?: "broker_jwt" | "bearer_secret" | "user_oauth" | "none";
   accessMode?: "read_only" | "read_write";
-  /** Admin-approved read tool allowlist (required for multi-member shared OAuth; enforced on read_only connectors). */
   readOnlyTools?: string[];
   bearerToken?: string;
-  /** Per-member OAuth tokens for multi-member private rooms; every call runs across all members and intersects. */
   tokensByMember?: Record<string, string>;
   catalogVersion?: number;
 };
@@ -66,7 +51,10 @@ export type McpResult = {
 
 export function parseServers(spec: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const part of spec.split(",").map((p) => p.trim()).filter(Boolean)) {
+  for (const part of spec
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)) {
     const [name, url] = part.split("=", 2);
     if (name && url) out[name.trim()] = url.trim();
   }
@@ -81,7 +69,6 @@ const BLOCKED_METADATA_HOSTS = new Set([
 ]);
 const OBFUSCATED_IPV4_PART = /^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)$/i;
 
-/** Reject cloud metadata, link-local, obfuscated numeric/hex IPs, embedded credentials, and non-HTTP schemes (F6). */
 export function assertSafeConnectorUrl(rawUrl: string): URL {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -93,7 +80,10 @@ export function assertSafeConnectorUrl(rawUrl: string): URL {
   if (parsed.hash) {
     throw new Error("connector URL must not contain a fragment");
   }
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/\.+$/, "")
+    .replace(/^\[|\]$/g, "");
   if (!host) throw new Error("connector URL must include a hostname");
   if (BLOCKED_METADATA_HOSTS.has(host)) {
     throw new Error(`connector host ${host} is blocked`);
@@ -109,10 +99,8 @@ export function assertSafeConnectorUrl(rawUrl: string): URL {
   }
   const parts = host.split(".");
   if (parts.length >= 1 && parts.length <= 4 && parts.every((p) => OBFUSCATED_IPV4_PART.test(p))) {
-    // Only allow canonical dotted-quad decimal IPv4 (no decimal-int, hex, or leading-zero octal forms).
     const canonical =
-      parts.length === 4 &&
-      parts.every((p) => /^(?:0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
+      parts.length === 4 && parts.every((p) => /^(?:0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
     if (!canonical) {
       throw new Error(`connector host ${host} uses non-canonical IP notation`);
     }
@@ -120,7 +108,6 @@ export function assertSafeConnectorUrl(rawUrl: string): URL {
   return parsed;
 }
 
-/** Compute the effective timeout for an MCP tool call; built-in servers never drop below their default (F1). */
 export function resolveMcpCallTimeout(
   server: string,
   timeoutMs?: number,
@@ -131,9 +118,7 @@ export function resolveMcpCallTimeout(
   const baseDefault = envTimeout > 0 ? envTimeout : defaultTimeout;
   if (timeoutMs !== undefined) return timeoutMs;
   if (override?.timeoutMs) {
-    return BUILTIN_MCP_SERVERS.has(server)
-      ? Math.max(baseDefault, override.timeoutMs)
-      : override.timeoutMs;
+    return BUILTIN_MCP_SERVERS.has(server) ? Math.max(baseDefault, override.timeoutMs) : override.timeoutMs;
   }
   return baseDefault;
 }
@@ -154,9 +139,7 @@ type FailureEntry = {
 
 const DEFAULT_CATALOG_TTL_MS = Number(process.env.CONCLAVE_MCP_CATALOG_TTL_MS ?? 60_000);
 const DEFAULT_BUILTIN_CATALOG_TTL_MS = Number(
-  process.env.CONCLAVE_MCP_BUILTIN_CATALOG_TTL_MS ??
-    process.env.CONCLAVE_MCP_CATALOG_TTL_MS ??
-    300_000,
+  process.env.CONCLAVE_MCP_BUILTIN_CATALOG_TTL_MS ?? process.env.CONCLAVE_MCP_CATALOG_TTL_MS ?? 300_000,
 );
 const DEFAULT_NEGATIVE_TTL_MS = Number(process.env.CONCLAVE_MCP_NEGATIVE_TTL_MS ?? 30_000);
 const DEFAULT_SESSION_REQUIRED_TTL_MS = Number(
@@ -182,11 +165,9 @@ function pruneMap<T>(
   }
 }
 
-/** Most tools taken from one server, and most pages asked for. */
 const MAX_SERVER_TOOLS = 500;
 const MAX_LIST_PAGES = 50;
 
-/** Every tool a server has: it may list them in pages. `timeoutMs` is for all pages together. */
 async function listAllTools(client: Client, server: string, timeoutMs?: number) {
   type Tools = Awaited<ReturnType<Client["listTools"]>>["tools"];
   const tools: Tools = [];
@@ -201,10 +182,13 @@ async function listAllTools(client: Client, server: string, timeoutMs?: number) 
     if (!cursor || asked.has(cursor)) return tools.slice(0, MAX_SERVER_TOOLS);
     asked.add(cursor);
   }
-  mcpLog.warn(`conclave-harness: ${server} lists more than ${MAX_SERVER_TOOLS} tools or ${MAX_LIST_PAGES} pages; the rest are left out`, {
-    event: "mcp.tools_truncated",
-    fields: { server },
-  });
+  mcpLog.warn(
+    `conclave-harness: ${server} lists more than ${MAX_SERVER_TOOLS} tools or ${MAX_LIST_PAGES} pages; the rest are left out`,
+    {
+      event: "mcp.tools_truncated",
+      fields: { server },
+    },
+  );
   return tools.slice(0, MAX_SERVER_TOOLS);
 }
 
@@ -243,7 +227,6 @@ function itemKey(item: unknown): string | null {
 function intersectArray(arrays: unknown[][]): unknown[] | null {
   if (arrays.length === 0) return [];
   const first = arrays[0]!;
-  // Objects with stable IDs: keep items present in EVERY member's response with identical canonical content.
   const firstKeys = first.map(itemKey);
   if (first.length === 0 || firstKeys.every((k) => k !== null)) {
     const memberMaps = arrays.slice(1).map((arr) => {
@@ -269,7 +252,6 @@ function intersectArray(arrays: unknown[][]): unknown[] | null {
     }
     return kept;
   }
-  // Primitive arrays: exact canonical intersection preserving order.
   if (arrays.every((arr) => arr.every((el) => el === null || typeof el !== "object"))) {
     const otherSets = arrays.slice(1).map((arr) => new Set(arr.map(canonicalJson)));
     const seen = new Set<string>();
@@ -323,7 +305,6 @@ function normalizeReadOnlyAllowlist(server: string, raw?: string[]): Set<string>
   return out;
 }
 
-/** Fail-closed check enforcing admin read-only allowlists on shared OAuth and custom read_only connectors (P2-C1, P2-N3). */
 export function isCustomToolAllowed(
   server: string,
   toolName: string,
@@ -333,26 +314,30 @@ export function isCustomToolAllowed(
   if (BUILTIN_MCP_SERVERS.has(server)) return true;
   const allowlist = normalizeReadOnlyAllowlist(server, override?.readOnlyTools);
   if (isMultiOAuth) {
-    // Multi-member OAuth ALWAYS requires an explicit, non-empty admin allowlist; never trust server readOnlyHint.
     if (!allowlist || allowlist.size === 0) return false;
     return allowlist.has(toolName);
   }
-  // For non-shared read_only connectors (bearer_secret, broker_jwt, none, personal OAuth), an empty allowlist
-  // matches broker-svc ("no extra per-tool filter"); when populated, only listed tools are allowed (P2-N3).
   if (override?.accessMode === "read_only" && allowlist !== null && allowlist.size > 0) {
     return allowlist.has(toolName);
   }
   return true;
 }
 
-/** Fail-closed intersection of per-member OAuth tool results for multi-member private rooms. */
 export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   if (results.length === 0) {
-    return { text: "Not everyone in this room could access that external resource.", isError: true, conclave: undefined };
+    return {
+      text: "Not everyone in this room could access that external resource.",
+      isError: true,
+      conclave: undefined,
+    };
   }
   if (results.length === 1) return results[0]!;
   if (results.some((r) => r.isError)) {
-    return { text: "Not everyone in this room could access that external resource.", isError: true, conclave: undefined };
+    return {
+      text: "Not everyone in this room could access that external resource.",
+      isError: true,
+      conclave: undefined,
+    };
   }
   const texts = results.map((r) => r.text);
   if (texts.every((t) => t === texts[0])) {
@@ -376,19 +361,24 @@ export function intersectSharedOAuthResults(results: McpResult[]): McpResult {
   } else if (parsed.every((v) => v !== null && typeof v === "object" && !Array.isArray(v))) {
     const objs = parsed as Record<string, unknown>[];
     const first = objs[0]!;
-    const listKeys = Object.keys(first).filter((k) => SHARED_OAUTH_LIST_KEYS.has(k) && Array.isArray(first[k]));
+    const listKeys = Object.keys(first).filter(
+      (k) => SHARED_OAUTH_LIST_KEYS.has(k) && Array.isArray(first[k]),
+    );
     if (listKeys.length === 1) {
       const lk = listKeys[0]!;
       if (objs.every((o) => Array.isArray(o[lk]))) {
         const intersected = intersectArray(objs.map((o) => o[lk] as unknown[]));
         const metaMatches = objs.slice(1).every((o) => {
-          const k1 = Object.keys(first).filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k)).sort();
-          const k2 = Object.keys(o).filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k)).sort();
+          const k1 = Object.keys(first)
+            .filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k))
+            .sort();
+          const k2 = Object.keys(o)
+            .filter((k) => k !== lk && !SHARED_OAUTH_STRIP_META_KEYS.has(k))
+            .sort();
           if (k1.length !== k2.length || k1.some((k, i) => k !== k2[i])) return false;
           return k1.every((k) => canonicalJson(first[k]) === canonicalJson(o[k]));
         });
         if (intersected !== null && metaMatches) {
-          // Strip member-0 pagination cursors and totals (numeric or non-numeric) to prevent metadata leaks (P2-M10).
           const out: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(first)) {
             if (k === lk || SHARED_OAUTH_STRIP_META_KEYS.has(k)) continue;
@@ -447,7 +437,6 @@ function parseMcpToolResult(
     }
   }
   const text = textParts.join("\n");
-  // Never trust _meta.conclave from non-builtin external MCP servers (P2-M3).
   const meta = isBuiltin
     ? ((result._meta as Record<string, unknown> | undefined)?.conclave as ConclaveMeta | undefined)
     : undefined;
@@ -485,9 +474,7 @@ function parseSseJsonRpc(raw: string, expectedId: number): JsonRpcResponse | und
         if (parsed.id === expectedId) return parsed;
         fallback ??= parsed;
       }
-    } catch {
-      // Ignore non-JSON SSE keepalive/event frames.
-    }
+    } catch {}
   }
   return fallback;
 }
@@ -519,8 +506,7 @@ export class McpBridge {
             "actions=http://localhost:8204/mcp,sandbox=http://localhost:8301/mcp",
       );
     this.ttlMs = opts?.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS;
-    this.builtinTtlMs =
-      opts?.builtinCatalogTtlMs ?? opts?.catalogTtlMs ?? DEFAULT_BUILTIN_CATALOG_TTL_MS;
+    this.builtinTtlMs = opts?.builtinCatalogTtlMs ?? opts?.catalogTtlMs ?? DEFAULT_BUILTIN_CATALOG_TTL_MS;
     this.negativeTtlMs = opts?.negativeTtlMs ?? DEFAULT_NEGATIVE_TTL_MS;
     this.sessionRequiredTtlMs = opts?.sessionRequiredTtlMs ?? DEFAULT_SESSION_REQUIRED_TTL_MS;
   }
@@ -573,16 +559,14 @@ export class McpBridge {
     override?: DynamicServerConfig,
     connectTimeoutMs?: number,
   ): Promise<Client> {
-    const { parsedUrl, headers, isBuiltin: isBuiltinServer } = this.resolveRequestTarget(
-      server,
-      token,
-      override,
-    );
+    const {
+      parsedUrl,
+      headers,
+      isBuiltin: isBuiltinServer,
+    } = this.resolveRequestTarget(server, token, override);
     const noRedirectFetch: typeof fetch = async (input, init) => {
       const mergedSignal =
-        connectTimeoutMs && !init?.signal
-          ? AbortSignal.timeout(connectTimeoutMs)
-          : init?.signal;
+        connectTimeoutMs && !init?.signal ? AbortSignal.timeout(connectTimeoutMs) : init?.signal;
       const mergedHeaders = new Headers(init?.headers);
       if (isBuiltinServer) {
         const traceHdrs = currentTraceHeaders();
@@ -606,12 +590,6 @@ export class McpBridge {
     return client;
   }
 
-  /**
-   * Direct stateless JSON-RPC `tools/call` fast path: 1 HTTP POST instead of 4 requests
-   * (`initialize`, `notifications/initialized`, spurious `GET /mcp` SSE probe, `tools/call`).
-   * Returns `undefined` ONLY when the server rejected the call pre-execution because it requires a session
-   * or protocol handshake, allowing transparent fallback to the full SDK transport.
-   */
   private async callDirectStateless(
     server: string,
     tool: string,
@@ -620,11 +598,7 @@ export class McpBridge {
     effectiveTimeout: number,
     override?: DynamicServerConfig,
   ): Promise<McpResult | undefined> {
-    const { rawUrl, parsedUrl, headers, isBuiltin } = this.resolveRequestTarget(
-      server,
-      token,
-      override,
-    );
+    const { rawUrl, parsedUrl, headers, isBuiltin } = this.resolveRequestTarget(server, token, override);
     if (!isBuiltin || this.isSessionRequired(rawUrl)) return undefined;
 
     const reqHeaders: Record<string, string> = {
@@ -677,8 +651,6 @@ export class McpBridge {
       throw new Error(`MCP HTTP ${res.status} from ${server}: ${rawBody.slice(0, 300)}`);
     }
 
-    // Once the server returned 2xx, NEVER fall back to the SDK transport (the tool call may have already executed
-    // side effects); always parse or throw a clear error.
     let rpc: JsonRpcResponse | undefined;
     if (contentType.includes("text/event-stream")) {
       rpc = parseSseJsonRpc(rawBody, requestId);
@@ -707,7 +679,6 @@ export class McpBridge {
     return parseMcpToolResult(rpc.result, isBuiltin);
   }
 
-  /** Tool declarations for a server. Listing still invokes `token()` so broker policy is checked first. */
   async list(
     server: string,
     token: () => Promise<string>,
@@ -721,18 +692,21 @@ export class McpBridge {
         ? Object.entries(override.tokensByMember).sort(([a], [b]) => a.localeCompare(b))
         : [];
     const isMultiOAuth = memberEntries.length > 1;
-    // Isolate per-user OAuth catalog & negative-failure caches by a one-way digest of the user token(s)
-    // so one user's 401 or per-user tool catalog can never poison another user's run.
-    // Policy filtering (accessMode + readOnlyTools) is applied after lookup so policy tightening takes effect immediately.
     const cacheKey =
       override?.authType === "user_oauth"
         ? `${server}:user:${createHash("sha256")
-            .update(isMultiOAuth ? memberEntries.map(([m, t]) => `${m}:${t}`).join("|") : (override.bearerToken ?? ""))
+            .update(
+              isMultiOAuth
+                ? memberEntries.map(([m, t]) => `${m}:${t}`).join("|")
+                : (override.bearerToken ?? ""),
+            )
             .digest("hex")
             .slice(0, 16)}`
         : server;
-    // Fail closed immediately without even contacting external servers if multi-member OAuth lacks an admin allowlist.
-    if (isMultiOAuth && (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)) {
+    if (
+      isMultiOAuth &&
+      (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)
+    ) {
       return [];
     }
     const catalogTtlMs = this.catalogTtlFor(server);
@@ -765,7 +739,12 @@ export class McpBridge {
       if (isMultiOAuth) {
         const perMemberLists = await Promise.all(
           memberEntries.map(async ([, memberTok]) => {
-            const client = await this.connect(server, jwt, { ...override!, bearerToken: memberTok }, listTimeout);
+            const client = await this.connect(
+              server,
+              jwt,
+              { ...override!, bearerToken: memberTok },
+              listTimeout,
+            );
             try {
               const tools = await listAllTools(client, server, listTimeout);
               return tools.map((t) => ({
@@ -779,14 +758,13 @@ export class McpBridge {
             }
           }),
         );
-        // Require identical canonical (name, description, inputSchema) across ALL room members (P2-M10).
         const toolFingerprint = (t: McpTool) =>
           canonicalJson({ name: t.name, description: t.description, inputSchema: t.inputSchema });
-        const otherToolMaps = perMemberLists.slice(1).map(
-          (list) => new Map(list.map((t) => [t.name, toolFingerprint(t)])),
-        );
-        rawTools = perMemberLists[0]!.filter(
-          (t) => otherToolMaps.every((m) => m.get(t.name) === toolFingerprint(t)),
+        const otherToolMaps = perMemberLists
+          .slice(1)
+          .map((list) => new Map(list.map((t) => [t.name, toolFingerprint(t)])));
+        rawTools = perMemberLists[0]!.filter((t) =>
+          otherToolMaps.every((m) => m.get(t.name) === toolFingerprint(t)),
         );
       } else {
         const client = await this.connect(server, jwt, override, listTimeout);
@@ -858,14 +836,7 @@ export class McpBridge {
   ): Promise<McpResult> {
     const isBuiltin = BUILTIN_MCP_SERVERS.has(server);
     if (isBuiltin) {
-      const direct = await this.callDirectStateless(
-        server,
-        tool,
-        args,
-        token,
-        effectiveTimeout,
-        override,
-      );
+      const direct = await this.callDirectStateless(server, tool, args, token, effectiveTimeout, override);
       if (direct !== undefined) return direct;
     }
     const client = await this.connect(server, token, override, Math.min(effectiveTimeout, 30_000));
@@ -900,7 +871,6 @@ export class McpBridge {
         ? Object.entries(override.tokensByMember).sort(([a], [b]) => a.localeCompare(b))
         : [];
     const isMultiOAuth = memberEntries.length > 1;
-    // Enforce admin read-only allowlists BEFORE contacting any external server or member token (P2-C1).
     if (!isCustomToolAllowed(server, tool, override, isMultiOAuth)) {
       return {
         text: isMultiOAuth
@@ -911,7 +881,6 @@ export class McpBridge {
       };
     }
     if (isMultiOAuth) {
-      // Use allSettled with one generic error so a single member's thrown error can never leak into logs/context (P2-H7).
       const settled = await Promise.allSettled(
         memberEntries.map(([, memberTok]) =>
           this.callSingle(server, tool, args, token, effectiveTimeout, {

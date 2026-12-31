@@ -1,4 +1,3 @@
-/** Checking answers: the per-run flag reaches core, and a checker run returns its findings claim by claim. */
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -36,16 +35,24 @@ it("asks core for a check only when the person did", async () => {
 
 it("the checker only reads, and its nested findings come back as submitted", async () => {
   const checker = agent("checker");
-  expect(checker.tools.filter((t) => /\.(\*|create|revise|send|export|exec|python|email_send)$/.test(t))).toEqual([]);
+  expect(
+    checker.tools.filter((t) => /\.(\*|create|revise|send|export|exec|python|email_send)$/.test(t)),
+  ).toEqual([]);
 
-  const source = { type: "object", required: ["server", "quote"], properties: { server: { type: "string" }, quote: { type: "string" } } };
+  const source = {
+    type: "object",
+    required: ["server", "quote"],
+    properties: { server: { type: "string" }, quote: { type: "string" } },
+  };
   const core = await new FakeCore().start();
   const state = new MemoryState();
   const models = createConclaveModels("faux");
   const found = {
     claims: [{ n: 2, verdict: "supported", sources: [{ server: "docs", quote: "net leverage to 4.1x" }] }],
   };
-  models.faux!.setResponses([fauxAssistantMessage([fauxToolCall("submit_result", found)], { stopReason: "toolUse" })]);
+  models.faux!.setResponses([
+    fauxAssistantMessage([fauxToolCall("submit_result", found)], { stopReason: "toolUse" }),
+  ]);
   const task = core.root("checker");
   task.purpose = "verify.message";
   task.purpose_ref = "chk_1";

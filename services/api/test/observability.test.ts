@@ -146,7 +146,6 @@ describe("conclave-agents W3C observability", () => {
     expect(rec.msg).not.toContain("supersecretTOKEN999999");
     expect(rec.msg).not.toContain("AKIAIOSFODNN7EXAMPLE");
 
-    // Verify suppressTracing prevents idle poll CoreClient requests from creating/injecting root spans
     seenHeaders.length = 0;
     const core = new CoreClient({
       sessionUrl: `http://127.0.0.1:${corePort}`,

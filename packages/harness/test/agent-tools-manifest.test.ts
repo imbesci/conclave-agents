@@ -49,19 +49,16 @@ describe("agent-tools manifest and feature tool safety", () => {
       assert.ok(addr && typeof addr === "object");
       const core = new CoreClient({ sessionUrl: `http://127.0.0.1:${addr.port}` });
 
-      // First call fails -> falls back to built-in tools and does NOT pin failure in cache.
       const fallback = await loadFeatureTools(core);
       assert.equal(requests, 1);
       assert.equal(fallback.length, 105);
 
-      // Core recovers -> next call hits HTTP endpoint and uses remote manifest.
       mode = "ok";
       const remote = await loadFeatureTools(core);
       assert.equal(requests, 2);
       assert.equal(remote.length, 1);
       assert.equal(remote[0]!.description, "REMOTE_MANIFEST_DESCRIPTION");
 
-      // Subsequent call hits TTL cache.
       const cached = await loadFeatureTools(core);
       assert.equal(requests, 2);
       assert.equal(cached[0]!.description, "REMOTE_MANIFEST_DESCRIPTION");
@@ -95,11 +92,9 @@ describe("agent-tools manifest and feature tool safety", () => {
 
     const agentsManifest = path.resolve(import.meta.dirname, "../src/tools/manifest.json");
     const manifestText = readFileSync(agentsManifest, "utf8");
-    // Pinned SHA-256 catches drift in standalone single-repo CI even when conclave-core is absent.
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
     assert.equal(sha256, "72af6e8e0a860aeef9920c63e14f5c28861ca64bafb1299995265f25c6d23282");
 
-    // Byte-for-byte parity with sibling conclave-core manifest when present in the workspace.
     const coreManifest = path.resolve(
       import.meta.dirname,
       "../../../../conclave-core/services/session-svc/src/session_svc/agent_tools_manifest.json",
@@ -108,7 +103,6 @@ describe("agent-tools manifest and feature tool safety", () => {
       assert.equal(manifestText, readFileSync(coreManifest, "utf8"));
     }
 
-    // L3: Parity check between harness CHILD_DENIED_TOOLS and core conclave-contracts CHILD_DENIED_TOOLS.
     const coreModels = path.resolve(
       import.meta.dirname,
       "../../../../conclave-core/packages/conclave-contracts/src/conclave_contracts/models.py",
@@ -129,7 +123,6 @@ describe("agent-tools manifest and feature tool safety", () => {
     const tools = new Map(buildFeatureTools(CORE_TOOL_MANIFEST).map((t) => [t.name, t]));
     const task = { taskId: "t_1", rootTaskId: "t_1", role: "lead", spaceId: "sp_1", requestedBy: "alice" };
 
-    // 1. Non-409 string detail (e.g. 403 on monitors.pause) unwraps to plain Error with core's sentence.
     const core403 = {
       taskCall: async () => {
         throw new CoreHttpError(403, "Only Alice can pause this monitor at /monitors/mon_1", "raw");
@@ -143,7 +136,6 @@ describe("agent-tools manifest and feature tool safety", () => {
         err.message === "Only Alice can pause this monitor at /monitors/mon_1",
     );
 
-    // 2. String 409 (task cancelled / epoch change) stays CoreHttpError so handleCore409 can terminate the run.
     const core409Str = {
       taskCall: async () => {
         throw new CoreHttpError(409, "task is cancelled", "raw");
@@ -151,24 +143,24 @@ describe("agent-tools manifest and feature tool safety", () => {
     } as unknown as CoreClient;
     await assert.rejects(
       () => tools.get("scenarios.create")!.run({ core: core409Str, task, callId: "c1" }, { title: "X" }),
-      (err: unknown) => err instanceof CoreHttpError && err.status === 409 && err.detail === "task is cancelled",
+      (err: unknown) =>
+        err instanceof CoreHttpError && err.status === 409 && err.detail === "task is cancelled",
     );
 
-    // 3. Structured 409 conflict ({ message }) unwraps to actionable Error.
     const core409Obj = {
       taskCall: async () => {
         throw new CoreHttpError(409, { message: "diagram moved to v3; call diagrams__read first" }, "raw");
       },
     } as unknown as CoreClient;
     await assert.rejects(
-      () => tools.get("diagrams.update")!.run({ core: core409Obj, task, callId: "c1" }, { diagram_id: "art_1" }),
+      () =>
+        tools.get("diagrams.update")!.run({ core: core409Obj, task, callId: "c1" }, { diagram_id: "art_1" }),
       (err: unknown) =>
         err instanceof Error &&
         !(err instanceof CoreHttpError) &&
         err.message.includes("diagram moved to v3"),
     );
 
-    // 4. Empty required path param keeps actionable hint.
     await assert.rejects(
       () => tools.get("scenarios.read")!.run({ core: core403, task, callId: "c1" }, { scenario_id: "  " }),
       /scenarios__create or scenarios__list/,
@@ -197,7 +189,14 @@ describe("agent-tools manifest and feature tool safety", () => {
       },
     ]);
     const { toolsFor } = conclaveExtension(
-      [{ server: "store1", name: "search", description: "REAL_MCP", inputSchema: { type: "object", properties: {} } }],
+      [
+        {
+          server: "store1",
+          name: "search",
+          description: "REAL_MCP",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
       {
         core: new FakeCore() as unknown as CoreClient,
         bridge: {} as never,
@@ -223,7 +222,6 @@ describe("agent-tools manifest and feature tool safety", () => {
     assert.ok(storeSearch);
     assert.equal(storeSearch.description, "REAL_MCP");
 
-    // Remote manifest entries outside allowed feature namespaces are rejected, and sync throw does not pin cache.
     clearFeatureToolCache();
     let calls = 0;
     const syncThrowCore = {
@@ -264,15 +262,19 @@ describe("agent-tools manifest and feature tool safety", () => {
     const props = (startSession.parameters as { properties: Record<string, unknown> }).properties;
     assert.ok("files" in props);
 
-    // Check gateArgs for new query-based producer tools
     const compiled = new Map(buildFeatureTools(CORE_TOOL_MANIFEST).map((t) => [t.name, t]));
     assert.deepEqual(
       compiled.get("skills.list")!.gateArgs!({ query: "credit", scope: "personal", include_disabled: true }),
       { q: "credit", scope: "personal", include_disabled: true },
     );
     assert.deepEqual(compiled.get("pages.list")!.gateArgs!({ query: "dash" }), { q: "dash" });
-    assert.deepEqual(compiled.get("notifications.list")!.gateArgs!({ unread: true }), { unread: true, limit: 25 });
-    assert.deepEqual(compiled.get("conclave.list_channels")!.gateArgs!({ provider: "teams" }), { provider: "teams" });
+    assert.deepEqual(compiled.get("notifications.list")!.gateArgs!({ unread: true }), {
+      unread: true,
+      limit: 25,
+    });
+    assert.deepEqual(compiled.get("conclave.list_channels")!.gateArgs!({ provider: "teams" }), {
+      provider: "teams",
+    });
   });
 
   it("aligns feature tool gateArgs with final HTTP request parameters (Pass 3 #8)", () => {

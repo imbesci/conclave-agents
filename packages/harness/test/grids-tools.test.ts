@@ -1,4 +1,3 @@
-/** Review grid feature tools (`grids.list`, `grids.read`) and windowed `room_files.read` for big documents. */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,14 +45,25 @@ describe("review grids tools and role scope", () => {
     d.models.faux!.setResponses([
       fauxAssistantMessage([fauxToolCall("grids__list", { query: "Loan" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
-        [fauxToolCall("grids__read", { grid_id: "grd_1", questions: ["Leverage"], only: "flagged", from_file: 0 })],
+        [
+          fauxToolCall("grids__read", {
+            grid_id: "grd_1",
+            questions: ["Leverage"],
+            only: "flagged",
+            from_file: 0,
+          }),
+        ],
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage([fauxText("Loan A has 4.5x leverage (grd_1#abc1234567).")]),
     ]);
     const task = core.root("lead");
     const out = await runHarness(
-      { rootTaskId: task.task_id, prompt: "Check flagged leverage terms in our loan grid", workflowId: `wf-${task.task_id}` },
+      {
+        rootTaskId: task.task_id,
+        prompt: "Check flagged leverage terms in our loan grid",
+        workflowId: `wf-${task.task_id}`,
+      },
       d,
     );
     expect(out).toMatchObject({ kind: "done" });
