@@ -167,8 +167,8 @@ export type KmsCodecOptions = {
   now?: () => number;
 };
 
-export class KmsPayloadCodec implements PayloadCodec {
-  private readonly kms: KMSClient;
+export class KmsDataKeys {
+  protected readonly kms: KMSClient;
   private readonly keyId: string;
   private readonly dekCacheMax: number;
   private readonly dekTtlMs: number;
@@ -197,7 +197,7 @@ export class KmsPayloadCodec implements PayloadCodec {
     this.now = opts?.now ?? Date.now;
   }
 
-  private assertAlive(): void {
+  protected assertAlive(): void {
     if (this.destroyed) {
       throw new Error("KmsPayloadCodec has been destroyed");
     }
@@ -215,7 +215,7 @@ export class KmsPayloadCodec implements PayloadCodec {
     return true;
   }
 
-  private getCachedDek(cacheKey: string): Buffer | undefined {
+  protected getCachedDek(cacheKey: string): Buffer | undefined {
     if (this.destroyed || this.dekTtlMs <= 0) return undefined;
     const hit = this.dekCache.get(cacheKey);
     if (!hit) return undefined;
@@ -229,7 +229,7 @@ export class KmsPayloadCodec implements PayloadCodec {
     return Buffer.from(hit.plain);
   }
 
-  private setCachedDek(cacheKey: string, plain: Buffer): void {
+  protected setCachedDek(cacheKey: string, plain: Buffer): void {
     if (this.destroyed || this.dekTtlMs <= 0) return;
     const now = this.now();
     for (const [k, v] of this.dekCache) {
@@ -286,7 +286,7 @@ export class KmsPayloadCodec implements PayloadCodec {
     this.encodeDekCache.set(ctxJson, entry);
   }
 
-  private async resolveEncodeDek(
+  protected async resolveEncodeDek(
     encCtx: Record<string, string>,
     ctxJson: string,
     payloadCount: number,
@@ -385,7 +385,9 @@ export class KmsPayloadCodec implements PayloadCodec {
     this.encodeDekCache.clear();
     this.encodeDekInflight.clear();
   }
+}
 
+export class KmsPayloadCodec extends KmsDataKeys implements PayloadCodec {
   async encode(payloads: Payload[], context?: SerializationContext): Promise<Payload[]> {
     this.assertAlive();
     if (payloads.length === 0) return [];

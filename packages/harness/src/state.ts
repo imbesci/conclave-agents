@@ -204,7 +204,7 @@ const CONCURRENT_INDEXES: ReadonlyArray<{ name: string; ddl: string }> = [
   },
 ];
 
-export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
+export class PgConnection {
   readonly pool: pg.Pool;
 
   constructor(
@@ -303,6 +303,12 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     }
   }
 
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+export class PgLeases extends PgConnection {
   async acquire(rootTaskId: string, holder: string): Promise<Lease> {
     const startedAt = Date.now();
     const { rows } = await this.pool.query(
@@ -334,7 +340,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       startedAt,
     );
   }
+}
 
+export class PgWakes extends PgLeases {
   async record(approvalId: string, workflowId: string, piTaskId: string): Promise<void> {
     await this.pool.query(
       `insert into parked_call (approval_id, workflow_id, pi_task_id) values ($1, $2, $3)
@@ -370,7 +378,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     );
     return rows.map((r) => ({ kind: r.kind, key: r.key, piTaskId: r.pi_task_id, status: r.status }));
   }
+}
 
+export class PgSteps extends PgWakes {
   async upsertStep(step: TaskStep): Promise<void> {
     await this.pool.query(
       `insert into task_step (step_id, root_task_id, task_id, role, tool, label, replay_safe, status, args_preview, detail, error, child_task_id,
@@ -463,6 +473,30 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
     );
   }
 
+  async stepsSince(
+    since: Date,
+  ): Promise<
+    Pick<TaskStep, "rootTaskId" | "taskId" | "role" | "tool" | "status" | "argsPreview" | "detail">[]
+  > {
+    const { rows } = await this.pool.query(
+      `select root_task_id, task_id, role, tool, status,
+              case when tool = 'tool_search' then args_preview end as args_preview, case when tool = 'tool_search' then detail end as detail
+         from task_step where created_at >= $1 order by created_at`,
+      [since],
+    );
+    return rows.map((r) => ({
+      rootTaskId: r.root_task_id,
+      taskId: r.task_id,
+      role: r.role,
+      tool: r.tool,
+      status: r.status,
+      argsPreview: r.args_preview ?? undefined,
+      detail: r.detail ?? undefined,
+    }));
+  }
+}
+
+export class PgSteers extends PgSteps {
   async addSteer(steer: NewSteer): Promise<TaskSteer> {
     const mode = steer.mode === "follow_up" ? "follow_up" : "steer";
     const { rows } = await this.pool.query(
@@ -513,33 +547,9 @@ export class PgState implements LeaseStore, ParkStore, StepStore, SteerStore {
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     }));
   }
-
-  async stepsSince(
-    since: Date,
-  ): Promise<
-    Pick<TaskStep, "rootTaskId" | "taskId" | "role" | "tool" | "status" | "argsPreview" | "detail">[]
-  > {
-    const { rows } = await this.pool.query(
-      `select root_task_id, task_id, role, tool, status,
-              case when tool = 'tool_search' then args_preview end as args_preview, case when tool = 'tool_search' then detail end as detail
-         from task_step where created_at >= $1 order by created_at`,
-      [since],
-    );
-    return rows.map((r) => ({
-      rootTaskId: r.root_task_id,
-      taskId: r.task_id,
-      role: r.role,
-      tool: r.tool,
-      status: r.status,
-      argsPreview: r.args_preview ?? undefined,
-      detail: r.detail ?? undefined,
-    }));
-  }
-
-  async close(): Promise<void> {
-    await this.pool.end();
-  }
 }
+
+export class PgState extends PgSteers implements LeaseStore, ParkStore, StepStore, SteerStore {}
 
 export class MemoryState implements LeaseStore, ParkStore, StepStore, SteerStore {
   private readonly leases = new Map<string, { holder: string; token: number; expiresAt: number }>();

@@ -25,14 +25,14 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Client } from "@modelcontextprotocol/sdk/client";
 import { injectTraceHeaders, currentTraceHeaders } from "../observability.ts";
 
-export class McpBridge {
+export class McpConnections {
   readonly servers: Record<string, string>;
-  private readonly tools = new Map<string, CacheEntry>();
-  private readonly failures = new Map<string, FailureEntry>();
-  private readonly sessionRequiredUrls = new Map<string, number>();
-  private readonly ttlMs: number;
-  private readonly builtinTtlMs: number;
-  private readonly negativeTtlMs: number;
+  protected readonly tools = new Map<string, CacheEntry>();
+  protected readonly failures = new Map<string, FailureEntry>();
+  protected readonly sessionRequiredUrls = new Map<string, number>();
+  protected readonly ttlMs: number;
+  protected readonly builtinTtlMs: number;
+  protected readonly negativeTtlMs: number;
   private readonly sessionRequiredTtlMs: number;
 
   constructor(
@@ -57,7 +57,7 @@ export class McpBridge {
     this.sessionRequiredTtlMs = opts?.sessionRequiredTtlMs ?? DEFAULT_SESSION_REQUIRED_TTL_MS;
   }
 
-  private catalogTtlFor(server: string): number {
+  protected catalogTtlFor(server: string): number {
     return BUILTIN_MCP_SERVERS.has(server) ? this.builtinTtlMs : this.ttlMs;
   }
 
@@ -99,7 +99,7 @@ export class McpBridge {
     return { rawUrl, parsedUrl, headers, isBuiltin };
   }
 
-  private async connect(
+  protected async connect(
     server: string,
     token: string | undefined,
     override?: DynamicServerConfig,
@@ -136,7 +136,7 @@ export class McpBridge {
     return client;
   }
 
-  private async callDirectStateless(
+  protected async callDirectStateless(
     server: string,
     tool: string,
     args: Record<string, unknown>,
@@ -224,7 +224,9 @@ export class McpBridge {
     }
     return parseMcpToolResult(rpc.result, isBuiltin);
   }
+}
 
+export class McpBridge extends McpConnections {
   async list(
     server: string,
     token: () => Promise<string>,

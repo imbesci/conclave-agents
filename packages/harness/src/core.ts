@@ -450,21 +450,21 @@ export type RuntimeConfigSnapshot = {
   connectors?: RuntimeConnectorConfig[];
 };
 
-export class CoreClient {
+export class CoreConnection {
   readonly sessionUrl: string;
   readonly brokerUrl: string;
   readonly service: string;
-  private runtimeConfigCache?: { value: RuntimeConfigSnapshot; fetchedAt: number };
-  private runtimeConfigInflight?: Promise<RuntimeConfigSnapshot | undefined>;
-  private readonly providerSecretCache = new Map<
+  protected runtimeConfigCache?: { value: RuntimeConfigSnapshot; fetchedAt: number };
+  protected runtimeConfigInflight?: Promise<RuntimeConfigSnapshot | undefined>;
+  protected readonly providerSecretCache = new Map<
     string,
     { value: { configured: boolean; api_key: string }; fetchedAt: number }
   >();
-  private readonly providerSecretInflight = new Map<
+  protected readonly providerSecretInflight = new Map<
     string,
     Promise<{ configured: boolean; api_key: string }>
   >();
-  private readonly providerSecretGen = new Map<string, number>();
+  protected readonly providerSecretGen = new Map<string, number>();
 
   constructor(options: CoreOptions = {}) {
     this.sessionUrl = (
@@ -480,29 +480,11 @@ export class CoreClient {
     this.service = options.service ?? "agents";
   }
 
-  clearCache(): void {
-    this.runtimeConfigCache = undefined;
-    for (const provider of new Set([
-      ...this.providerSecretCache.keys(),
-      ...this.providerSecretInflight.keys(),
-    ])) {
-      this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
-    }
-    this.providerSecretCache.clear();
-    this.providerSecretInflight.clear();
-  }
-
-  invalidateProviderSecret(provider: string): void {
-    this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
-    this.providerSecretCache.delete(provider);
-    this.providerSecretInflight.delete(provider);
-  }
-
   headers(): Record<string, string> {
     return injectTraceHeaders(serviceHeaders(this.service));
   }
 
-  private async request<T>(
+  protected async request<T>(
     method: string,
     url: string,
     body?: unknown,
@@ -560,7 +542,7 @@ export class CoreClient {
     );
   }
 
-  private async ok<T>(method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
+  protected async ok<T>(method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
     const { status, data } = await this.request<T>(method, `${this.sessionUrl}${path}`, body, timeoutMs);
     if (status >= 300) {
       const detail = (data as { detail?: unknown } | undefined)?.detail ?? data;
@@ -573,6 +555,17 @@ export class CoreClient {
     return data;
   }
 
+  taskCall<T = unknown>(
+    taskId: string,
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    return this.ok<T>(method, `/v1/tasks/${encodeURIComponent(taskId)}${path}`, body);
+  }
+}
+
+export class CoreTaskCalls extends CoreConnection {
   createTask(
     spaceId: string,
     requestedBy: string,
@@ -600,6 +593,159 @@ export class CoreClient {
     return this.ok("POST", "/v1/tasks", body);
   }
 
+  async screenSteer(
+    taskId: string,
+    author: string,
+    text: string,
+    mode: "steer" | "follow_up" = "steer",
+    steerId?: string,
+  ): Promise<{ allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean }> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/steer:screen`, {
+      author,
+      text,
+      mode,
+      ...(steerId ? { steer_id: steerId } : {}),
+    });
+  }
+
+  async emitBusEvent(body: {
+    task_id: string;
+    event_type: string;
+    subject_ref?: string;
+    payload?: Record<string, unknown>;
+    idempotency_key?: string;
+  }): Promise<{ ok: boolean; duplicate?: boolean; bus_event_id?: string; event_type: string }> {
+    return this.ok("POST", "/v1/bus-events/emit", body);
+  }
+
+  async recordExternalRead(taskId: string, server: string, toolName: string): Promise<void> {
+    await this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/reads`, {
+      server,
+      items: [
+        {
+          object_ref: `${server}.${toolName}`,
+          evidence: {
+            untrusted: true,
+            kind: "external_mcp",
+            tool: `${server}.${toolName}`,
+          },
+        },
+      ],
+    });
+  }
+
+  createChildTask(
+    parentTaskId: string,
+    role: string,
+    opts: { title?: string; allowedTools?: string[] } = {},
+  ): Promise<TaskRecord> {
+    return this.ok("POST", "/v1/tasks", {
+      parent_task_id: parentTaskId,
+      agent_role: role,
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.allowedTools ? { allowed_tools: opts.allowedTools } : {}),
+    });
+  }
+
+  getTask(taskId: string): Promise<TaskRecord> {
+    return this.ok("GET", `/v1/tasks/${taskId}`);
+  }
+
+  reopenTask(taskId: string): Promise<TaskRecord> {
+    return this.ok("POST", `/v1/tasks/${taskId}/reopen`, {});
+  }
+
+  submitResult(
+    taskId: string,
+    end: { result: unknown } | { error: string },
+    usage?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: string; error?: string | null }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/result`, {
+      ...end,
+      ...(usage ? { usage } : {}),
+    });
+  }
+
+  setStatus(
+    taskId: string,
+    status: "done" | "cancelled" | "failed",
+    usage?: Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.ok("POST", `/v1/tasks/${taskId}/status`, {
+      status,
+      ...(usage ? { usage } : {}),
+    });
+  }
+
+  setAutoTitle(
+    taskId: string,
+    title: string,
+    timeoutMs = 30_000,
+  ): Promise<{ updated: boolean; space_id: string; name: string }> {
+    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/auto-title`, { title }, timeoutMs);
+  }
+
+  deliver(
+    taskId: string,
+    body: Record<string, unknown>,
+    author: string,
+    failed = false,
+    usage?: Record<string, unknown>,
+  ): Promise<{ delivered_to: string; space_id: string; message_id: string }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/deliver`, {
+      body,
+      author,
+      ...(failed ? { failed: true } : {}),
+      ...(usage ? { usage } : {}),
+    });
+  }
+
+  labelSet(taskId: string): Promise<{ label_ids: number[] }> {
+    return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
+  }
+
+  async pushStream(
+    taskId: string,
+    event: {
+      kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
+      seq?: number;
+      role?: string;
+      child_task_id?: string;
+      title?: string;
+      started_at?: string;
+      ended_at?: string;
+      text?: string;
+      delta?: string;
+      thinking?: string;
+      reset?: boolean;
+      step_id?: string;
+      tool?: string;
+      label?: string;
+      status?: string;
+      args_preview?: string;
+      detail?: string;
+      error?: string;
+      steer_id?: string;
+      author?: string;
+      applied?: boolean;
+      mode?: "steer" | "follow_up";
+      lines?: number;
+      chars?: number;
+      preview?: string;
+    },
+  ): Promise<void> {
+    try {
+      await fetch(`${this.sessionUrl}/v1/tasks/${taskId}/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...this.headers() },
+        body: JSON.stringify(event),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {}
+  }
+}
+
+export class CoreApprovalCalls extends CoreTaskCalls {
   async checkToolApproval(
     taskId: string,
     tool: string,
@@ -634,71 +780,6 @@ export class CoreClient {
       approval_id: data.approval_id,
       reason: data.reason,
     };
-  }
-
-  async runtimeConfig(
-    timeoutMs = 30_000,
-    maxAgeMs = DEFAULT_RUNTIME_CONFIG_TTL_MS,
-  ): Promise<RuntimeConfigSnapshot | undefined> {
-    if (
-      maxAgeMs > 0 &&
-      this.runtimeConfigCache &&
-      Date.now() - this.runtimeConfigCache.fetchedAt < maxAgeMs
-    ) {
-      return this.runtimeConfigCache.value;
-    }
-    if (maxAgeMs > 0) {
-      let load = this.runtimeConfigInflight;
-      if (!load) {
-        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
-        const created = (async (): Promise<RuntimeConfigSnapshot | undefined> => {
-          const { status, data } = await this.request<RuntimeConfigSnapshot>(
-            "GET",
-            `${this.sessionUrl}/v1/config/runtime`,
-            undefined,
-            sharedTimeoutMs,
-          );
-          if (status === 200 && data) {
-            this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
-            return data;
-          }
-          return undefined;
-        })();
-        const tracked = created.finally(() => {
-          if (this.runtimeConfigInflight === tracked) {
-            this.runtimeConfigInflight = undefined;
-          }
-        });
-        tracked.catch(() => undefined);
-        this.runtimeConfigInflight = tracked;
-        load = tracked;
-      }
-      const joined = load;
-      return withCallerTimeout(joined, timeoutMs, "core GET /v1/config/runtime", () => {
-        if (this.runtimeConfigInflight === joined) {
-          this.runtimeConfigInflight = undefined;
-        }
-      });
-    }
-    const { status, data } = await this.request<RuntimeConfigSnapshot>(
-      "GET",
-      `${this.sessionUrl}/v1/config/runtime`,
-      undefined,
-      timeoutMs,
-    );
-    if (status === 200 && data) {
-      this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
-      return data;
-    }
-    return undefined;
-  }
-
-  supervised(): Promise<SupervisedWork[]> {
-    return this.ok("GET", "/v1/supervised");
-  }
-
-  tend(kind: string, id: string): Promise<{ again_in: number | null }> {
-    return this.ok("POST", `/v1/supervised/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tend`, {});
   }
 
   async getFeatureRequest(requestId: string): Promise<FeatureRequestRecord> {
@@ -759,6 +840,256 @@ export class CoreClient {
     return this.ok("POST", `/v1/internal/memory-change-requests/${encodeURIComponent(requestId)}/expire`, {});
   }
 
+  getApproval(approvalId: string): Promise<{
+    approval_id: string;
+    task_id: string;
+    status: string;
+    approver: string;
+    traceparent?: string | null;
+  }> {
+    return this.ok("GET", `/v1/approvals/${approvalId}`);
+  }
+}
+
+export class CoreSettingsCalls extends CoreApprovalCalls {
+  clearCache(): void {
+    this.runtimeConfigCache = undefined;
+    for (const provider of new Set([
+      ...this.providerSecretCache.keys(),
+      ...this.providerSecretInflight.keys(),
+    ])) {
+      this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
+    }
+    this.providerSecretCache.clear();
+    this.providerSecretInflight.clear();
+  }
+
+  invalidateProviderSecret(provider: string): void {
+    this.providerSecretGen.set(provider, (this.providerSecretGen.get(provider) ?? 0) + 1);
+    this.providerSecretCache.delete(provider);
+    this.providerSecretInflight.delete(provider);
+  }
+
+  async runtimeConfig(
+    timeoutMs = 30_000,
+    maxAgeMs = DEFAULT_RUNTIME_CONFIG_TTL_MS,
+  ): Promise<RuntimeConfigSnapshot | undefined> {
+    if (
+      maxAgeMs > 0 &&
+      this.runtimeConfigCache &&
+      Date.now() - this.runtimeConfigCache.fetchedAt < maxAgeMs
+    ) {
+      return this.runtimeConfigCache.value;
+    }
+    if (maxAgeMs > 0) {
+      let load = this.runtimeConfigInflight;
+      if (!load) {
+        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
+        const created = (async (): Promise<RuntimeConfigSnapshot | undefined> => {
+          const { status, data } = await this.request<RuntimeConfigSnapshot>(
+            "GET",
+            `${this.sessionUrl}/v1/config/runtime`,
+            undefined,
+            sharedTimeoutMs,
+          );
+          if (status === 200 && data) {
+            this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
+            return data;
+          }
+          return undefined;
+        })();
+        const tracked = created.finally(() => {
+          if (this.runtimeConfigInflight === tracked) {
+            this.runtimeConfigInflight = undefined;
+          }
+        });
+        tracked.catch(() => undefined);
+        this.runtimeConfigInflight = tracked;
+        load = tracked;
+      }
+      const joined = load;
+      return withCallerTimeout(joined, timeoutMs, "core GET /v1/config/runtime", () => {
+        if (this.runtimeConfigInflight === joined) {
+          this.runtimeConfigInflight = undefined;
+        }
+      });
+    }
+    const { status, data } = await this.request<RuntimeConfigSnapshot>(
+      "GET",
+      `${this.sessionUrl}/v1/config/runtime`,
+      undefined,
+      timeoutMs,
+    );
+    if (status === 200 && data) {
+      this.runtimeConfigCache = { value: data, fetchedAt: Date.now() };
+      return data;
+    }
+    return undefined;
+  }
+
+  async getInternalProviderSecret(
+    provider: "openrouter",
+    timeoutMs = 30_000,
+    maxAgeMs = DEFAULT_PROVIDER_SECRET_TTL_MS,
+  ): Promise<{ configured: boolean; api_key: string }> {
+    if (maxAgeMs > 0) {
+      const hit = this.providerSecretCache.get(provider);
+      if (hit && Date.now() - hit.fetchedAt < maxAgeMs) {
+        return hit.value;
+      }
+      let load = this.providerSecretInflight.get(provider);
+      if (!load) {
+        const gen = this.providerSecretGen.get(provider) ?? 0;
+        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
+        const created = (async () => {
+          const res = await this.ok<{ configured: boolean; api_key: string }>(
+            "GET",
+            `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+            undefined,
+            sharedTimeoutMs,
+          );
+          if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
+            if (res.configured && res.api_key) {
+              this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
+            } else {
+              this.providerSecretCache.delete(provider);
+            }
+          }
+          return res;
+        })();
+        const tracked = created.finally(() => {
+          if (this.providerSecretInflight.get(provider) === tracked) {
+            this.providerSecretInflight.delete(provider);
+          }
+        });
+        tracked.catch(() => undefined);
+        this.providerSecretInflight.set(provider, tracked);
+        load = tracked;
+      }
+      const joined = load;
+      return withCallerTimeout(
+        joined,
+        timeoutMs,
+        `core GET /v1/internal/provider-secrets/${provider}`,
+        () => {
+          if (this.providerSecretInflight.get(provider) === joined) {
+            this.providerSecretInflight.delete(provider);
+          }
+        },
+      );
+    }
+    const gen = this.providerSecretGen.get(provider) ?? 0;
+    const res = await this.ok<{ configured: boolean; api_key: string }>(
+      "GET",
+      `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
+      undefined,
+      timeoutMs,
+    );
+    if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
+      if (res.configured && res.api_key) {
+        this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
+      } else {
+        this.providerSecretCache.delete(provider);
+      }
+    }
+    return res;
+  }
+
+  async getInternalConnectorSecret(
+    serverId: string,
+    taskId: string,
+  ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
+    return this.ok(
+      "GET",
+      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}`,
+    );
+  }
+
+  async getInternalConnectorUserSecret(
+    serverId: string,
+    taskId: string,
+    principalId: string,
+  ): Promise<{
+    configured: boolean;
+    token: string;
+    tokens_by_member?: Record<string, string>;
+    blocked_reason?: string;
+  }> {
+    return this.ok(
+      "GET",
+      `/v1/internal/connector-user-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}&principal_id=${encodeURIComponent(principalId)}`,
+    );
+  }
+}
+
+export class CoreLaunchCalls extends CoreSettingsCalls {
+  supervised(): Promise<SupervisedWork[]> {
+    return this.ok("GET", "/v1/supervised");
+  }
+
+  tend(kind: string, id: string): Promise<{ again_in: number | null }> {
+    return this.ok("POST", `/v1/supervised/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tend`, {});
+  }
+
+  claimLaunches(limit: number, queued = true): Promise<LaunchSpec[]> {
+    return this.ok("POST", "/v1/launches/claim", { limit, queued });
+  }
+
+  launchStarted(launchId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/launches/${launchId}/started`, {});
+  }
+
+  launchFailed(launchId: string, error: string, refused = false): Promise<unknown> {
+    return this.ok("POST", `/v1/launches/${launchId}/failed`, { error, refused });
+  }
+
+  claimApprovalWakes(): Promise<string[]> {
+    return this.ok("POST", "/v1/approval-wakes/claim", {});
+  }
+
+  approvalWakeDone(approvalId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/approval-wakes/${approvalId}/done`, {});
+  }
+
+  async tasksAtWork(after: string, limit: number): Promise<string[]> {
+    return (await this.ok<{ task_ids: string[] }>("POST", "/v1/tasks/at-work", { after, limit })).task_ids;
+  }
+
+  async endLostTasks(taskIds: string[]): Promise<string[]> {
+    return (await this.ok<{ ended: string[] }>("POST", "/v1/tasks/lost", { task_ids: taskIds })).ended;
+  }
+
+  async stoppedTasks(taskIds: string[]): Promise<Record<string, number>> {
+    return (
+      await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })
+    ).stopped;
+  }
+
+  listPlaybooks(): Promise<PlaybookRecord[]> {
+    return this.ok("GET", "/v1/playbooks");
+  }
+
+  triggerPlaybook(
+    playbookId: string,
+    opts: {
+      triggerKind?: "scheduled" | "manual";
+      triggeredBy?: string;
+      spaceId?: string;
+      input?: string;
+      idempotencyKey?: string;
+    } = {},
+  ): Promise<PlaybookTriggerResult> {
+    return this.ok("POST", `/v1/playbooks/${playbookId}/trigger`, {
+      trigger_kind: opts.triggerKind ?? "scheduled",
+      triggered_by: opts.triggeredBy,
+      space_id: opts.spaceId,
+      input: opts.input ?? "",
+      ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+    });
+  }
+}
+
+export class CoreMemoryCalls extends CoreLaunchCalls {
   getTaskMemoryContext(taskId: string, prompt: string): Promise<TaskMemoryContextPack> {
     return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/memories/context`, { prompt });
   }
@@ -872,371 +1203,6 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/memories/corrections`);
   }
 
-  listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
-    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
-  }
-
-  listTaskSlidePacks(taskId: string): Promise<TaskSlidePackCatalogItem[]> {
-    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs?for_prompt=true`);
-  }
-
-  async checkHouseFigures(taskId: string, text: string): Promise<MissingHouseFigure[]> {
-    const res = await this.ok<{ missing?: MissingHouseFigure[] }>(
-      "POST",
-      `/v1/tasks/${encodeURIComponent(taskId)}/calculators/check`,
-      { text },
-    );
-    return res.missing ?? [];
-  }
-
-  async getInternalProviderSecret(
-    provider: "openrouter",
-    timeoutMs = 30_000,
-    maxAgeMs = DEFAULT_PROVIDER_SECRET_TTL_MS,
-  ): Promise<{ configured: boolean; api_key: string }> {
-    if (maxAgeMs > 0) {
-      const hit = this.providerSecretCache.get(provider);
-      if (hit && Date.now() - hit.fetchedAt < maxAgeMs) {
-        return hit.value;
-      }
-      let load = this.providerSecretInflight.get(provider);
-      if (!load) {
-        const gen = this.providerSecretGen.get(provider) ?? 0;
-        const sharedTimeoutMs = Math.max(timeoutMs, SINGLEFLIGHT_MIN_TIMEOUT_MS);
-        const created = (async () => {
-          const res = await this.ok<{ configured: boolean; api_key: string }>(
-            "GET",
-            `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
-            undefined,
-            sharedTimeoutMs,
-          );
-          if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
-            if (res.configured && res.api_key) {
-              this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
-            } else {
-              this.providerSecretCache.delete(provider);
-            }
-          }
-          return res;
-        })();
-        const tracked = created.finally(() => {
-          if (this.providerSecretInflight.get(provider) === tracked) {
-            this.providerSecretInflight.delete(provider);
-          }
-        });
-        tracked.catch(() => undefined);
-        this.providerSecretInflight.set(provider, tracked);
-        load = tracked;
-      }
-      const joined = load;
-      return withCallerTimeout(
-        joined,
-        timeoutMs,
-        `core GET /v1/internal/provider-secrets/${provider}`,
-        () => {
-          if (this.providerSecretInflight.get(provider) === joined) {
-            this.providerSecretInflight.delete(provider);
-          }
-        },
-      );
-    }
-    const gen = this.providerSecretGen.get(provider) ?? 0;
-    const res = await this.ok<{ configured: boolean; api_key: string }>(
-      "GET",
-      `/v1/internal/provider-secrets/${encodeURIComponent(provider)}`,
-      undefined,
-      timeoutMs,
-    );
-    if ((this.providerSecretGen.get(provider) ?? 0) === gen) {
-      if (res.configured && res.api_key) {
-        this.providerSecretCache.set(provider, { value: res, fetchedAt: Date.now() });
-      } else {
-        this.providerSecretCache.delete(provider);
-      }
-    }
-    return res;
-  }
-
-  async getInternalConnectorSecret(
-    serverId: string,
-    taskId: string,
-  ): Promise<{ configured: boolean; token: string; blocked_reason?: string }> {
-    return this.ok(
-      "GET",
-      `/v1/internal/connector-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}`,
-    );
-  }
-
-  async screenSteer(
-    taskId: string,
-    author: string,
-    text: string,
-    mode: "steer" | "follow_up" = "steer",
-    steerId?: string,
-  ): Promise<{ allowed: boolean; label_ids?: number[]; message_id?: string; untrusted?: boolean }> {
-    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/steer:screen`, {
-      author,
-      text,
-      mode,
-      ...(steerId ? { steer_id: steerId } : {}),
-    });
-  }
-
-  async getInternalConnectorUserSecret(
-    serverId: string,
-    taskId: string,
-    principalId: string,
-  ): Promise<{
-    configured: boolean;
-    token: string;
-    tokens_by_member?: Record<string, string>;
-    blocked_reason?: string;
-  }> {
-    return this.ok(
-      "GET",
-      `/v1/internal/connector-user-secrets/${encodeURIComponent(serverId)}?task_id=${encodeURIComponent(taskId)}&principal_id=${encodeURIComponent(principalId)}`,
-    );
-  }
-
-  async emitBusEvent(body: {
-    task_id: string;
-    event_type: string;
-    subject_ref?: string;
-    payload?: Record<string, unknown>;
-    idempotency_key?: string;
-  }): Promise<{ ok: boolean; duplicate?: boolean; bus_event_id?: string; event_type: string }> {
-    return this.ok("POST", "/v1/bus-events/emit", body);
-  }
-
-  async recordExternalRead(taskId: string, server: string, toolName: string): Promise<void> {
-    await this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/reads`, {
-      server,
-      items: [
-        {
-          object_ref: `${server}.${toolName}`,
-          evidence: {
-            untrusted: true,
-            kind: "external_mcp",
-            tool: `${server}.${toolName}`,
-          },
-        },
-      ],
-    });
-  }
-
-  createChildTask(
-    parentTaskId: string,
-    role: string,
-    opts: { title?: string; allowedTools?: string[] } = {},
-  ): Promise<TaskRecord> {
-    return this.ok("POST", "/v1/tasks", {
-      parent_task_id: parentTaskId,
-      agent_role: role,
-      ...(opts.title ? { title: opts.title } : {}),
-      ...(opts.allowedTools ? { allowed_tools: opts.allowedTools } : {}),
-    });
-  }
-
-  getTask(taskId: string): Promise<TaskRecord> {
-    return this.ok("GET", `/v1/tasks/${taskId}`);
-  }
-
-  reopenTask(taskId: string): Promise<TaskRecord> {
-    return this.ok("POST", `/v1/tasks/${taskId}/reopen`, {});
-  }
-
-  submitResult(
-    taskId: string,
-    end: { result: unknown } | { error: string },
-    usage?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; status: string; error?: string | null }> {
-    return this.ok("POST", `/v1/tasks/${taskId}/result`, {
-      ...end,
-      ...(usage ? { usage } : {}),
-    });
-  }
-
-  claimLaunches(limit: number, queued = true): Promise<LaunchSpec[]> {
-    return this.ok("POST", "/v1/launches/claim", { limit, queued });
-  }
-
-  launchStarted(launchId: string): Promise<unknown> {
-    return this.ok("POST", `/v1/launches/${launchId}/started`, {});
-  }
-
-  launchFailed(launchId: string, error: string, refused = false): Promise<unknown> {
-    return this.ok("POST", `/v1/launches/${launchId}/failed`, { error, refused });
-  }
-
-  claimApprovalWakes(): Promise<string[]> {
-    return this.ok("POST", "/v1/approval-wakes/claim", {});
-  }
-
-  approvalWakeDone(approvalId: string): Promise<unknown> {
-    return this.ok("POST", `/v1/approval-wakes/${approvalId}/done`, {});
-  }
-
-  askQuestion(
-    taskId: string,
-    callId: string,
-    workflowId: string,
-    question: unknown,
-  ): Promise<QuestionOutcome> {
-    return this.ok("POST", `/v1/tasks/${taskId}/questions`, {
-      call_id: callId,
-      workflow_id: workflowId,
-      question,
-    });
-  }
-
-  questionOutcome(questionId: string): Promise<QuestionOutcome> {
-    return this.ok("GET", `/v1/questions/${questionId}/outcome`);
-  }
-
-  questionMessage(
-    taskId: string,
-    author: string,
-    text: string,
-  ): Promise<{ closed: boolean; question_id?: string }> {
-    return this.ok("POST", `/v1/tasks/${taskId}/question-message`, { author, text });
-  }
-
-  claimQuestionWakes(): Promise<QuestionWake[]> {
-    return this.ok("POST", "/v1/question-wakes/claim", {});
-  }
-
-  questionWakeDone(questionId: string): Promise<unknown> {
-    return this.ok("POST", `/v1/question-wakes/${questionId}/done`, {});
-  }
-
-  async tasksAtWork(after: string, limit: number): Promise<string[]> {
-    return (await this.ok<{ task_ids: string[] }>("POST", "/v1/tasks/at-work", { after, limit })).task_ids;
-  }
-
-  async endLostTasks(taskIds: string[]): Promise<string[]> {
-    return (await this.ok<{ ended: string[] }>("POST", "/v1/tasks/lost", { task_ids: taskIds })).ended;
-  }
-
-  async stoppedTasks(taskIds: string[]): Promise<Record<string, number>> {
-    return (
-      await this.ok<{ stopped: Record<string, number> }>("POST", "/v1/tasks/stopped", { task_ids: taskIds })
-    ).stopped;
-  }
-
-  setStatus(
-    taskId: string,
-    status: "done" | "cancelled" | "failed",
-    usage?: Record<string, unknown>,
-  ): Promise<unknown> {
-    return this.ok("POST", `/v1/tasks/${taskId}/status`, {
-      status,
-      ...(usage ? { usage } : {}),
-    });
-  }
-
-  setAutoTitle(
-    taskId: string,
-    title: string,
-    timeoutMs = 30_000,
-  ): Promise<{ updated: boolean; space_id: string; name: string }> {
-    return this.ok("POST", `/v1/tasks/${encodeURIComponent(taskId)}/auto-title`, { title }, timeoutMs);
-  }
-
-  deliver(
-    taskId: string,
-    body: Record<string, unknown>,
-    author: string,
-    failed = false,
-    usage?: Record<string, unknown>,
-  ): Promise<{ delivered_to: string; space_id: string; message_id: string }> {
-    return this.ok("POST", `/v1/tasks/${taskId}/deliver`, {
-      body,
-      author,
-      ...(failed ? { failed: true } : {}),
-      ...(usage ? { usage } : {}),
-    });
-  }
-
-  labelSet(taskId: string): Promise<{ label_ids: number[] }> {
-    return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
-  }
-
-  async pushStream(
-    taskId: string,
-    event: {
-      kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
-      seq?: number;
-      role?: string;
-      child_task_id?: string;
-      title?: string;
-      started_at?: string;
-      ended_at?: string;
-      text?: string;
-      delta?: string;
-      thinking?: string;
-      reset?: boolean;
-      step_id?: string;
-      tool?: string;
-      label?: string;
-      status?: string;
-      args_preview?: string;
-      detail?: string;
-      error?: string;
-      steer_id?: string;
-      author?: string;
-      applied?: boolean;
-      mode?: "steer" | "follow_up";
-      lines?: number;
-      chars?: number;
-      preview?: string;
-    },
-  ): Promise<void> {
-    try {
-      await fetch(`${this.sessionUrl}/v1/tasks/${taskId}/stream`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...this.headers() },
-        body: JSON.stringify(event),
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch {}
-  }
-
-  listRoomFiles(taskId: string): Promise<
-    {
-      artifact_id: string;
-      name: string;
-      kind: string;
-      size_bytes: number | null;
-      page_count: number | null;
-      uploaded_by: string | null;
-      meta?: Record<string, unknown>;
-      text_state?: string;
-      notice?: string;
-    }[]
-  > {
-    return this.ok("GET", `/v1/tasks/${taskId}/room-files`);
-  }
-
-  searchRoomFiles(
-    taskId: string,
-    body: { query?: string; artifact_id?: string; k?: number },
-  ): Promise<{ items: Record<string, unknown>[]; text_state?: string; notice?: string }> {
-    return this.ok("POST", `/v1/tasks/${taskId}/room-files/search`, body);
-  }
-
-  readRoomFile(
-    taskId: string,
-    body: {
-      artifact_id: string;
-      page?: number;
-      to_page?: number;
-      sheet?: string;
-      from_section?: number;
-    },
-  ): Promise<Record<string, unknown>> {
-    return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
-  }
-
   async listTaskMemories(
     taskId: string,
     limit = 10,
@@ -1297,6 +1263,61 @@ export class CoreClient {
   }> {
     return this.ok("GET", `/v1/tasks/${taskId}/memories/${encodeURIComponent(memoryId)}`);
   }
+}
+
+export class CoreRoomCalls extends CoreMemoryCalls {
+  listTaskCalculators(taskId: string): Promise<TaskCalculatorCatalogItem[]> {
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/calculators`);
+  }
+
+  listTaskSlidePacks(taskId: string): Promise<TaskSlidePackCatalogItem[]> {
+    return this.ok("GET", `/v1/tasks/${encodeURIComponent(taskId)}/slide-packs?for_prompt=true`);
+  }
+
+  async checkHouseFigures(taskId: string, text: string): Promise<MissingHouseFigure[]> {
+    const res = await this.ok<{ missing?: MissingHouseFigure[] }>(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/calculators/check`,
+      { text },
+    );
+    return res.missing ?? [];
+  }
+
+  listRoomFiles(taskId: string): Promise<
+    {
+      artifact_id: string;
+      name: string;
+      kind: string;
+      size_bytes: number | null;
+      page_count: number | null;
+      uploaded_by: string | null;
+      meta?: Record<string, unknown>;
+      text_state?: string;
+      notice?: string;
+    }[]
+  > {
+    return this.ok("GET", `/v1/tasks/${taskId}/room-files`);
+  }
+
+  searchRoomFiles(
+    taskId: string,
+    body: { query?: string; artifact_id?: string; k?: number },
+  ): Promise<{ items: Record<string, unknown>[]; text_state?: string; notice?: string }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/room-files/search`, body);
+  }
+
+  readRoomFile(
+    taskId: string,
+    body: {
+      artifact_id: string;
+      page?: number;
+      to_page?: number;
+      sheet?: string;
+      from_section?: number;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.ok("POST", `/v1/tasks/${taskId}/room-files/read`, body);
+  }
 
   listTaskSkills(taskId: string): Promise<
     {
@@ -1326,15 +1347,6 @@ export class CoreClient {
     preferred_role: string;
   }> {
     return this.ok("POST", `/v1/tasks/${taskId}/skills/load`, body);
-  }
-
-  taskCall<T = unknown>(
-    taskId: string,
-    method: "GET" | "POST" | "PUT" | "DELETE",
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
-    return this.ok<T>(method, `/v1/tasks/${encodeURIComponent(taskId)}${path}`, body);
   }
 
   readTaskArtifact(
@@ -1443,16 +1455,6 @@ export class CoreClient {
     return this.ok("GET", `/v1/tasks/${taskId}/history?limit=${Math.max(1, Math.min(limit, 32))}`);
   }
 
-  getApproval(approvalId: string): Promise<{
-    approval_id: string;
-    task_id: string;
-    status: string;
-    approver: string;
-    traceparent?: string | null;
-  }> {
-    return this.ok("GET", `/v1/approvals/${approvalId}`);
-  }
-
   postMessage(
     spaceId: string,
     body: Record<string, unknown>,
@@ -1467,30 +1469,44 @@ export class CoreClient {
       task_id: taskId,
     });
   }
+}
 
-  listPlaybooks(): Promise<PlaybookRecord[]> {
-    return this.ok("GET", "/v1/playbooks");
-  }
-
-  triggerPlaybook(
-    playbookId: string,
-    opts: {
-      triggerKind?: "scheduled" | "manual";
-      triggeredBy?: string;
-      spaceId?: string;
-      input?: string;
-      idempotencyKey?: string;
-    } = {},
-  ): Promise<PlaybookTriggerResult> {
-    return this.ok("POST", `/v1/playbooks/${playbookId}/trigger`, {
-      trigger_kind: opts.triggerKind ?? "scheduled",
-      triggered_by: opts.triggeredBy,
-      space_id: opts.spaceId,
-      input: opts.input ?? "",
-      ...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+export class CoreQuestionCalls extends CoreRoomCalls {
+  askQuestion(
+    taskId: string,
+    callId: string,
+    workflowId: string,
+    question: unknown,
+  ): Promise<QuestionOutcome> {
+    return this.ok("POST", `/v1/tasks/${taskId}/questions`, {
+      call_id: callId,
+      workflow_id: workflowId,
+      question,
     });
   }
 
+  questionOutcome(questionId: string): Promise<QuestionOutcome> {
+    return this.ok("GET", `/v1/questions/${questionId}/outcome`);
+  }
+
+  questionMessage(
+    taskId: string,
+    author: string,
+    text: string,
+  ): Promise<{ closed: boolean; question_id?: string }> {
+    return this.ok("POST", `/v1/tasks/${taskId}/question-message`, { author, text });
+  }
+
+  claimQuestionWakes(): Promise<QuestionWake[]> {
+    return this.ok("POST", "/v1/question-wakes/claim", {});
+  }
+
+  questionWakeDone(questionId: string): Promise<unknown> {
+    return this.ok("POST", `/v1/question-wakes/${questionId}/done`, {});
+  }
+}
+
+export class CoreWidgetCalls extends CoreQuestionCalls {
   async getAgentToolsManifest(): Promise<{ version: number; tools: Record<string, unknown>[] }> {
     return this.ok("GET", "/v1/agent-tools/manifest", undefined, 5_000);
   }
@@ -1507,7 +1523,9 @@ export class CoreClient {
       results,
     });
   }
+}
 
+export class CoreClient extends CoreWidgetCalls {
   async mint(
     taskId: string,
     tool: string,
