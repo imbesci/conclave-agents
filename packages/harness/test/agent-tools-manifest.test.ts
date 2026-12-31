@@ -97,7 +97,7 @@ describe("agent-tools manifest and feature tool safety", () => {
 
     const coreManifest = path.resolve(
       import.meta.dirname,
-      "../../../../conclave-core/services/session-svc/src/session_svc/agent_tools_manifest.json",
+      "../../../../conclave-core/services/session-svc/src/session_svc/agents/agent_tools_manifest.json",
     );
     if (existsSync(coreManifest)) {
       assert.equal(manifestText, readFileSync(coreManifest, "utf8"));
