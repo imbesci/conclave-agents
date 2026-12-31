@@ -38,15 +38,15 @@ conversation; core's read log is the record delivery and flow checks trust. Call
 writes are idempotent at the server.
 
 **Tools are found by need, name or domain.** A conversation starts with the common tools, the ways into the firm's data
-among them (`EAGER_LEAD_TOOLS`). The others are named in its prompt, by domain, and `tool_search` (`discovery.ts`) loads
+among them (`EAGER_LEAD_TOOLS`). The others are named in its prompt, by domain, and `tool_search` (`packages/harness/src/tool-search`) loads
 them: by what the work is, by exact names, or a domain at a time. It ranks by a tool's name, description and parameters
 and by the description an admin wrote of its connector (their guidance, if they wrote no description), so a vendor's "List records" is found by "vendor invoices" if the
 connector's description says invoices. It also says when the right tool is there already, and lists the domains when
 nothing matches. A tool that a skill's instructions name (`store1.get`, `store1__get` or `store1.*`) loads with the skill,
 and one that a subagent's brief names is there when it starts. A connector that needs the person's own account and has
 none is named in the prompt with what to do about it. Each search is a step of the run, with its words and what it loaded.
-`test/tool-discovery.test.ts` holds requests and the tools they must find, over what the real servers say of their tools:
-run `test/catalog/export.py` after a description changed in conclave-data or conclave-sandbox. The search matches words, in
+`packages/harness/test/tools/tool-discovery` holds requests and the tools they must find, over what the real servers say of their tools:
+run `packages/harness/test/catalog/export.py` after a description changed in conclave-data or conclave-sandbox. The search matches words, in
 English as the descriptions are, not meanings: what it can't match, the model picks from the names in its prompt.
 `pnpm tool-report [days]` prints which searches missed and which loaded tools were used, in people's own words.
 `pnpm eval:tools` asks a real model a set of requests and checks which tools it calls; it costs money.
@@ -83,7 +83,7 @@ once in a run; the others wait their turn, and one that has nothing to do but wa
 The count is part of the stored history, so it survives a restart.
 
 **A lead suggests, the harness decides.** Everything else a lead may ask for is optional and held to what the run allows
-(`delegation.ts`); a value that isn't allowed is replaced and noted, never an error:
+(`packages/harness/src/delegation`); a value that isn't allowed is replaced and noted, never an error:
 
 | Parameter | Default | Held to |
 |---|---|---|
@@ -147,7 +147,7 @@ and a default or a queued run's model that is off or malformed gives way to an e
 when there is none, or when the provider refuses the model. `unavailable` in `GET /v1/models` names the malformed ids.
 
 On Bedrock a model is an ID, also one pi-ai's catalog doesn't have, or the ARN of a foundation model, inference profile,
-application inference profile, provisioned model or custom model deployment (`bedrock-models.ts`). An ARN is called in its
+application inference profile, provisioned model or custom model deployment (`packages/harness/src/models/bedrock/ids.ts`). An ARN is called in its
 own region. For an ARN that doesn't say its model, an admin can add the base model. Without that, and for a model the
 catalog doesn't have, there is no thinking, no images, at most 4,096 tokens an answer, and no price, so its spend shows as 0.
 
