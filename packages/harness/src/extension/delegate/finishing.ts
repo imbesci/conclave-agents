@@ -1,6 +1,5 @@
-import type { Context } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
-import { type ToolExecutionApi, AgentDoc } from "@earendil-works/pi-durable";
+import type { DelegateCall } from "./delegation.ts";
+import { AgentDoc } from "@earendil-works/pi-durable";
 import {
   ConclaveSubagents,
   turnsTaken,
@@ -8,34 +7,19 @@ import {
   withStatus,
 } from "../../delegation/subagents.ts";
 import { missingDeliverables } from "../../delegation/deliverables.ts";
-import type { Deps } from "../dependencies.ts";
-import type { StepStatus } from "../steps/gates.ts";
-import { type StepLogInfo, text } from "../steps/summaries.ts";
+import { text } from "../steps/summaries.ts";
 import { ConclaveTask, ConclaveSeen, addSeen } from "../task-documents.ts";
 import { exportForSubagent } from "./exporting.ts";
 import { CUT_OFF } from "./prompt.ts";
 import { type DelegateCheckpoint, assistantText } from "./types.ts";
 
-export async function finishDelegation({
-  deps,
-  api,
-  context,
-  delegateId,
-  started,
-  recordStep,
-  settled,
-}: {
-  deps: Deps;
-  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
-  context: Context;
-  delegateId: string;
-  started: { childTaskId: string; conversationId: string; startedAt?: string; notes?: string[] };
-  recordStep: (
-    status: StepStatus,
-    info?: StepLogInfo,
-  ) => { pushed: Promise<void> | undefined; saved: Promise<void> | undefined } | undefined;
-  settled: { readonly value: unknown };
-}) {
+type StartedSubagent = Extract<DelegateCheckpoint, { childTaskId: string }>;
+
+export async function finishDelegation(
+  { deps, api, context, delegateId, recordStep }: DelegateCall,
+  started: StartedSubagent,
+  settled: { readonly value: unknown },
+) {
   const record = settled.value as {
     status: string;
     answer?: unknown;

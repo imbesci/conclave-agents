@@ -1,8 +1,8 @@
 import { defineDoc, type Tx, type ConversationId } from "@earendil-works/pi-durable";
 
-export const ConclaveSubagents = defineDoc<{
-  byTask: Record<string, { conversationId: string; delegateId: string; withheld?: boolean }>;
-}>({
+export type FinishedSubagent = { conversationId: string; delegateId: string; withheld?: boolean };
+
+export const ConclaveSubagents = defineDoc<{ byTask: Record<string, FinishedSubagent> }>({
   kind: "conclave.subagents",
   version: 1,
   scope: "conversation",

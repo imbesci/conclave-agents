@@ -1,40 +1,24 @@
+import type { FinishedSubagent } from "../../delegation/subagents.ts";
+import type { Delegation } from "./delegation.ts";
+import type { AgentStates } from "./tools.ts";
 import type { AgentDefinition } from "@conclave/agent-defs";
-import type { Context } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
 import {
-  type ToolExecutionApi,
   type AgentState,
   type ModelRef,
   type ToolRegistration,
   type ConversationId,
   configure,
 } from "@earendil-works/pi-durable";
-import { type PoolModel, resolveEffort, turnsFor } from "../../delegation/effort.ts";
+import { resolveEffort, turnsFor } from "../../delegation/effort.ts";
 import type { ThinkingLevel } from "../../models/thinking.ts";
-import type { Deps } from "../dependencies.ts";
 import { clipLog } from "../steps/summaries.ts";
-import { type ConclaveTaskDoc, ConclaveTask, ConclaveSeen, addSeen } from "../task-documents.ts";
-import { type DelegateArgs, type DelegateCheckpoint, SUBAGENT, type DelegateProgress } from "./types.ts";
+import { ConclaveTask, ConclaveSeen, addSeen } from "../task-documents.ts";
+import { SUBAGENT } from "./types.ts";
 
-export function chooseChildModel({
-  deps,
-  pool,
-  args,
-  api,
-  followUp,
-  notes,
-  lead,
-  previous,
-}: {
-  deps: Deps;
-  pool: PoolModel[];
-  args: DelegateArgs;
-  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
-  followUp: string | undefined;
-  notes: string[];
-  lead: Readonly<AgentState> | undefined;
-  previous: Readonly<AgentState> | undefined;
-}): { childModel: ModelRef | undefined; childThinking: ThinkingLevel | undefined } {
+export function chooseChildModel(
+  { deps, pool, args, api, followUp, notes }: Delegation,
+  { lead, previous }: AgentStates,
+): { childModel: ModelRef | undefined; childThinking: ThinkingLevel | undefined } {
   let childModel: ModelRef | undefined;
   const wantedModel = args.model?.trim();
   if (wantedModel) {
@@ -62,40 +46,8 @@ export function chooseChildModel({
   }
   return { childModel, childThinking };
 }
-export async function openChildConversation({
-  deps,
-  search,
-  args,
-  api,
-  context,
-  parent,
-  delegateId,
-  progress,
-  title,
-  argsPreview,
-  deliverables,
-  before,
-  def,
-  earlier,
-  previous,
-  childModel,
-  childThinking,
-  childTools,
-  loadedTools,
-  searches,
-}: {
-  deps: Deps;
-  search: ToolRegistration;
-  args: DelegateArgs;
-  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
-  context: Context;
-  parent: Readonly<ConclaveTaskDoc>;
-  delegateId: string;
-  progress: DelegateProgress;
-  title: string;
-  argsPreview: string;
-  deliverables: string[];
-  before: { conversationId: string; delegateId: string; withheld?: boolean } | undefined;
+type ChildSetup = {
+  before: FinishedSubagent | undefined;
   def: AgentDefinition;
   earlier: ConversationId | undefined;
   previous: Readonly<AgentState> | undefined;
@@ -104,7 +56,34 @@ export async function openChildConversation({
   childTools: ToolRegistration[];
   loadedTools: ToolRegistration[];
   searches: boolean | undefined;
-}) {
+};
+
+export async function openChildConversation(
+  {
+    deps,
+    search,
+    args,
+    api,
+    context,
+    parent,
+    delegateId,
+    progress,
+    title,
+    argsPreview,
+    deliverables,
+  }: Delegation,
+  {
+    before,
+    def,
+    earlier,
+    previous,
+    childModel,
+    childThinking,
+    childTools,
+    loadedTools,
+    searches,
+  }: ChildSetup,
+) {
   const conversationId = await api.commit(async (tx) => {
     const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
     if (existing !== undefined) return existing.id;
