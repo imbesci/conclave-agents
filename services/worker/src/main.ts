@@ -109,7 +109,12 @@ function startHealthServer(port: number) {
   };
 }
 
-export async function startWorker(): Promise<Worker> {
+export interface StartedWorker {
+  worker: Worker;
+  close: () => Promise<void>;
+}
+
+export async function startWorker(): Promise<StartedWorker> {
   const telemetry = initTelemetry("conclave-agents-worker");
   installTemporalRuntimeLogger();
   const core = new CoreClient();
@@ -152,7 +157,7 @@ export async function startWorker(): Promise<Worker> {
   } finally {
     await tClient?.connection.close().catch(() => undefined);
   }
-  return Worker.create({
+  const worker = await Worker.create({
     connection,
     namespace: process.env.TEMPORAL_NAMESPACE ?? "default",
     taskQueue: TASK_QUEUE,
@@ -176,6 +181,12 @@ export async function startWorker(): Promise<Worker> {
     },
     maxConcurrentActivityTaskExecutions: Number(process.env.CONCLAVE_MAX_ACTIVATIONS ?? 20),
   });
+  return {
+    worker,
+    close: async () => {
+      await Promise.allSettled([connection.close(), state.close()]);
+    },
+  };
 }
 
 if (import.meta.main) {
@@ -183,7 +194,7 @@ if (import.meta.main) {
     ? Number(process.env.CONCLAVE_WORKER_HEALTH_PORT)
     : undefined;
   const health = healthPort ? startHealthServer(healthPort) : undefined;
-  const worker = await startWorker();
+  const { worker, close } = await startWorker();
   health?.markReady();
   log.info(`conclave worker started on task queue ${TASK_QUEUE}`, {
     event: "worker.started",
@@ -194,6 +205,7 @@ if (import.meta.main) {
   } finally {
     destroyPayloadCodec();
     health?.close();
+    await close();
     await shutdownTelemetry();
   }
 }
