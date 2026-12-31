@@ -47,7 +47,7 @@ connector's description says invoices. It also says when the right tool is there
 nothing matches. A tool that a skill's instructions name (`store1.get`, `store1__get` or `store1.*`) loads with the skill,
 and one that a subagent's brief names is there when it starts. A connector that needs the person's own account and has
 none is named in the prompt with what to do about it. Each search is a step of the run, with its words and what it loaded.
-`packages/harness/test/tools/tool-discovery` holds requests and the tools they must find, over what the real servers say of their tools:
+`packages/harness/test/tool-choice/tool-discovery.test.ts` holds requests and the tools they must find, over what the real servers say of their tools:
 run `packages/harness/test/catalog/export.py` after a description changed in conclave-data or conclave-sandbox. The search matches words, in
 English as the descriptions are, not meanings: what it can't match, the model picks from the names in its prompt.
 `pnpm tool-report [days]` prints which searches missed and which loaded tools were used, in people's own words.

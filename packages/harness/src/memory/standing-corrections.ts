@@ -151,6 +151,26 @@ function splitDraftChunks(draft: string): string[] {
   return chunks;
 }
 
+function readViolatedIds(raw: string): string[] {
+  const s = raw.indexOf("{");
+  const e = raw.lastIndexOf("}");
+  if (s < 0 || e <= s) return [];
+  const parsed = JSON.parse(raw.slice(s, e + 1)) as {
+    violated_ids?: unknown;
+    violations?: unknown;
+  };
+  const rawIds: string[] = [];
+  if (Array.isArray(parsed.violated_ids)) {
+    for (const id of parsed.violated_ids) rawIds.push(String(id ?? "").trim());
+  } else if (Array.isArray(parsed.violations)) {
+    for (const v of parsed.violations) {
+      if (v && typeof v === "object")
+        rawIds.push(String((v as Record<string, unknown>).memory_id ?? "").trim());
+    }
+  }
+  return rawIds;
+}
+
 export async function checkStandingCorrections(
   corrections: readonly StandingCorrectionItem[],
   draft: string,
@@ -223,23 +243,7 @@ export async function checkStandingCorrections(
         .replace(/<think>[\s\S]*?<\/think>/gi, " ")
         .replace(/<think>[\s\S]*$/gi, " ")
         .trim();
-      const s = raw.indexOf("{");
-      const e = raw.lastIndexOf("}");
-      if (s < 0 || e <= s) continue;
-      const parsed = JSON.parse(raw.slice(s, e + 1)) as {
-        violated_ids?: unknown;
-        violations?: unknown;
-      };
-      const rawIds: string[] = [];
-      if (Array.isArray(parsed.violated_ids)) {
-        for (const id of parsed.violated_ids) rawIds.push(String(id ?? "").trim());
-      } else if (Array.isArray(parsed.violations)) {
-        for (const v of parsed.violations) {
-          if (v && typeof v === "object")
-            rawIds.push(String((v as Record<string, unknown>).memory_id ?? "").trim());
-        }
-      }
-      for (const mid of rawIds) {
+      for (const mid of readViolatedIds(raw)) {
         if (byId.has(mid)) hitIds.add(mid);
       }
     }

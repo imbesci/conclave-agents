@@ -1,16 +1,21 @@
 import type { StreamEvent } from "../../core/records/stream-events.ts";
-import type { OpenRun } from "../state.ts";
+import type { OpenRun, RunFlags, WritingState } from "../state.ts";
 import type { Conversation } from "@earendil-works/pi-durable";
 import type { StreamProgress } from "../state.ts";
 import { WRITING_EVERY_MS, writingOf } from "./writing-preview.ts";
+import type { TaskRecord } from "../../core/records/tasks.ts";
+import type { RunDeps } from "../types.ts";
+import type { AgentDefinition } from "@conclave/agent-defs";
 
-function createStreamWriter({
-  task,
-  progress,
-  deps,
-  def,
-  run,
-}: Pick<OpenRun, "task" | "progress" | "deps" | "def" | "run">) {
+type CreateStreamQueueOptions = {
+  task: TaskRecord;
+  progress: WritingState;
+  deps: RunDeps;
+  def: AgentDefinition;
+  run: RunFlags;
+};
+
+function createStreamQueue({ task, progress, deps, def, run }: CreateStreamQueueOptions) {
   const stream: StreamProgress = {
     lastSeq: 0,
     lastSentText: "",
@@ -76,6 +81,23 @@ function createStreamWriter({
       run.streamFlushTimer = setTimeout(flushStream, 45);
     }
   };
+  return { stream, nextSeq, enqueueStream, scheduleFlush };
+}
+
+function createStreamWriter({
+  task,
+  progress,
+  deps,
+  def,
+  run,
+}: Pick<OpenRun, "task" | "progress" | "deps" | "def" | "run">) {
+  const { stream, nextSeq, enqueueStream, scheduleFlush } = createStreamQueue({
+    task,
+    progress,
+    deps,
+    def,
+    run,
+  });
   const handleView = (view: { docs: Readonly<Record<string, unknown>> }) => {
     const liveDoc = view.docs["pi.live"] as
       | {

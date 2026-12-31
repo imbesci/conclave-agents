@@ -1,5 +1,6 @@
 import { createConclaveModels } from "../src/index.ts";
-import { CASES, evaluate, passes } from "./tool-choice.ts";
+import { CASES } from "./cases.ts";
+import { evaluate, passes } from "./tool-choice.ts";
 
 const provider = process.env.CONCLAVE_MODEL_PROVIDER?.trim();
 if (provider !== "openrouter" && provider !== "bedrock")

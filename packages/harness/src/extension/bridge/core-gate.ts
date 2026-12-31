@@ -15,17 +15,7 @@ import { type StepLogInfo, text, clipLog } from "../steps/summaries.ts";
 import { type ConclaveTaskDoc, ApprovalDecided } from "../task-documents.ts";
 import { SERVER_GATED_TOOLS } from "../tool-rules/replay.ts";
 
-export async function passCoreGate({
-  deps,
-  full,
-  args,
-  api,
-  context,
-  task,
-  startedAt,
-  recordStep,
-  span,
-}: {
+type AskForApprovalOptions = {
   deps: Deps;
   full: string;
   args: unknown;
@@ -34,8 +24,18 @@ export async function passCoreGate({
   task: Readonly<ConclaveTaskDoc>;
   startedAt: string;
   recordStep: (status: StepStatus, info?: StepLogInfo) => Promise<void>;
-  span: Span;
-}) {
+};
+
+async function askForApproval({
+  deps,
+  full,
+  args,
+  api,
+  context,
+  task,
+  startedAt,
+  recordStep,
+}: AskForApprovalOptions) {
   let approvedId: string | undefined = api.checkpoint?.approvalId;
   if (!SERVER_GATED_TOOLS.has(full)) {
     let gate: Awaited<ReturnType<CoreClient["checkToolApproval"]>>;
@@ -97,6 +97,42 @@ export async function passCoreGate({
       approvedId = gate.approval_id;
     }
   }
+  return { approvedId };
+}
+
+export async function passCoreGate({
+  deps,
+  full,
+  args,
+  api,
+  context,
+  task,
+  startedAt,
+  recordStep,
+  span,
+}: {
+  deps: Deps;
+  full: string;
+  args: unknown;
+  api: ToolExecutionApi<JsonValue, GateCheckpoint>;
+  context: Context;
+  task: Readonly<ConclaveTaskDoc>;
+  startedAt: string;
+  recordStep: (status: StepStatus, info?: StepLogInfo) => Promise<void>;
+  span: Span;
+}) {
+  const approval = await askForApproval({
+    deps,
+    full,
+    args,
+    api,
+    context,
+    task,
+    startedAt,
+    recordStep,
+  });
+  if (approval.outcome) return approval;
+  const { approvedId } = approval;
   let token: string;
   try {
     token = await deps.core.mint(

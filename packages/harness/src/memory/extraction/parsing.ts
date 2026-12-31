@@ -11,34 +11,18 @@ export const VALID_KINDS = new Set([
   "fact",
   "reference",
 ]);
-export function parseExtractedMemories(
-  raw: string,
-  defaults?: {
-    sourceMessageId?: string;
-    sourceSteerId?: string;
-    userText?: string;
-    steers?: readonly MemoryExtractSteer[];
-  },
+function readMemoryItems(
+  defaults:
+    | {
+        sourceMessageId?: string;
+        sourceSteerId?: string;
+        userText?: string;
+        steers?: readonly MemoryExtractSteer[];
+      }
+    | undefined,
+  rawItems: unknown[],
+  normMain: string,
 ): ExtractedMemoryItem[] {
-  const stripped = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
-    .replace(/<think>[\s\S]*$/gi, " ")
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  const start = stripped.indexOf("{");
-  const end = stripped.lastIndexOf("}");
-  if (start < 0 || end <= start) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripped.slice(start, end + 1));
-  } catch {
-    return [];
-  }
-  const rawItems = Array.isArray((parsed as { items?: unknown })?.items)
-    ? (parsed as { items: unknown[] }).items
-    : [];
-  const normMain = defaults?.userText ? normalizeForMatch(defaults.userText) : "";
   const normSteers = (defaults?.steers ?? []).map((s) => ({
     ...s,
     norm: normalizeForMatch(s.text),
@@ -113,4 +97,35 @@ export function parseExtractedMemories(
     });
   }
   return out;
+}
+
+export function parseExtractedMemories(
+  raw: string,
+  defaults?: {
+    sourceMessageId?: string;
+    sourceSteerId?: string;
+    userText?: string;
+    steers?: readonly MemoryExtractSteer[];
+  },
+): ExtractedMemoryItem[] {
+  const stripped = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+    .replace(/<think>[\s\S]*$/gi, " ")
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  if (start < 0 || end <= start) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripped.slice(start, end + 1));
+  } catch {
+    return [];
+  }
+  const rawItems = Array.isArray((parsed as { items?: unknown })?.items)
+    ? (parsed as { items: unknown[] }).items
+    : [];
+  const normMain = defaults?.userText ? normalizeForMatch(defaults.userText) : "";
+  return readMemoryItems(defaults, rawItems, normMain);
 }

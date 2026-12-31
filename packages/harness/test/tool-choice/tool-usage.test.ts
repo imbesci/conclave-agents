@@ -1,7 +1,8 @@
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { describe, expect, it } from "vitest";
 
-import { CASES, evaluate, passes } from "../../eval/tool-choice.ts";
+import { CASES } from "../../eval/cases.ts";
+import { evaluate, passes } from "../../eval/tool-choice.ts";
 import { createConclaveModels, toolUsage, type ToolStep } from "../../src/index.ts";
 
 describe("the report on tools", () => {

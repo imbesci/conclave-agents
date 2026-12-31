@@ -57,15 +57,7 @@ export async function readTaskStart(
   }
   return { b, role, mode, modelId, thinkingLevel };
 }
-export async function startNewTask({
-  deps,
-  res,
-  b,
-  role,
-  mode,
-  modelId,
-  thinkingLevel,
-}: {
+type CreateAndStartTaskOptions = {
   deps: Deps;
   res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
   b: any;
@@ -73,20 +65,17 @@ export async function startNewTask({
   mode: "sandbox" | "research" | "audit" | undefined;
   modelId: string | undefined;
   thinkingLevel: ThinkingLevel | undefined;
-}) {
-  if (modelId) {
-    const rtCfg = await deps.core.runtimeConfig(30000, 0).catch(() => undefined);
-    if (!rtCfg) {
-      return send(res, 503, {
-        detail: "Couldn't check which models are enabled. Try again in a moment.",
-      });
-    }
-    if (!isEnabledModel(modelId, rtCfg)) {
-      return send(res, 400, {
-        detail: `The model "${modelId}" isn't enabled here. Pick one of the models in the list, or use the default.`,
-      });
-    }
-  }
+};
+
+async function createAndStartTask({
+  deps,
+  res,
+  b,
+  role,
+  mode,
+  modelId,
+  thinkingLevel,
+}: CreateAndStartTaskOptions) {
   let sourceTaintLabelIds: number[] | undefined;
   if (b.source_taint_label_ids !== undefined && b.source_taint_label_ids !== null) {
     if (
@@ -161,4 +150,37 @@ export async function startNewTask({
     ...(modelId ? { model_id: modelId } : {}),
     ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
   });
+}
+
+export async function startNewTask({
+  deps,
+  res,
+  b,
+  role,
+  mode,
+  modelId,
+  thinkingLevel,
+}: {
+  deps: Deps;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  b: any;
+  role: string;
+  mode: "sandbox" | "research" | "audit" | undefined;
+  modelId: string | undefined;
+  thinkingLevel: ThinkingLevel | undefined;
+}) {
+  if (modelId) {
+    const rtCfg = await deps.core.runtimeConfig(30000, 0).catch(() => undefined);
+    if (!rtCfg) {
+      return send(res, 503, {
+        detail: "Couldn't check which models are enabled. Try again in a moment.",
+      });
+    }
+    if (!isEnabledModel(modelId, rtCfg)) {
+      return send(res, 400, {
+        detail: `The model "${modelId}" isn't enabled here. Pick one of the models in the list, or use the default.`,
+      });
+    }
+  }
+  return createAndStartTask({ deps, res, b, role, mode, modelId, thinkingLevel });
 }

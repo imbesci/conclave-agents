@@ -20,20 +20,18 @@ const loose = (s: string) =>
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
 
-export function findTools(
-  query: string,
-  deferred: readonly Described[],
-  offered: readonly Described[],
-  domainOf: (tool: string) => string | undefined,
-  domains: (domain: string) => ToolDomain | undefined,
-  wanted?: number,
-): SearchOutcome {
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(wanted ?? DEFAULT_LIMIT) || DEFAULT_LIMIT));
-  const isOffered = new Set(offered.map((t) => t.name));
-  const all = [...offered, ...deferred.filter((t) => !isOffered.has(t.name))].filter((t) => domainOf(t.name));
-  const present = (names: readonly string[]) => names.filter((n) => isOffered.has(n));
-  const absent = (names: readonly string[]) => names.filter((n) => !isOffered.has(n));
+type RankCatalogOptions = {
+  query: string;
+  domainOf: (tool: string) => string | undefined;
+  domains: (domain: string) => ToolDomain | undefined;
+  wanted: number | undefined;
+  limit: number;
+  all: Described[];
+  present: (names: readonly string[]) => string[];
+  absent: (names: readonly string[]) => string[];
+};
 
+function rankCatalog({ query, domainOf, domains, wanted, limit, all, present, absent }: RankCatalogOptions) {
   const byName = new Map(all.map((t) => [loose(t.name), t.name]));
   const named = (w: string) => byName.get(loose(w)) ?? byName.get(loose(w.replace(/^mcp__/i, "")));
   const words = query.split(/[\s,;`"']+/).filter(Boolean);
@@ -50,13 +48,25 @@ export function findTools(
   const whole = exact.length ? [] : inTurn(domainsNamed(query, all, domainOf, domains));
   if (whole.length) {
     const max = Math.max(wanted ? limit : 0, WHOLE_DOMAIN);
-    return { load: absent(whole).slice(0, max), present: present(whole), more: absent(whole).slice(max) };
+    return {
+      outcome: {
+        load: absent(whole).slice(0, max),
+        present: present(whole),
+        more: absent(whole).slice(max),
+      } satisfies SearchOutcome,
+    };
   }
   const local = exact.length
     ? []
     : all.map((t) => t.name).filter((n) => loose(n.slice(n.indexOf("__") + 2)) === loose(said));
   if (local.length)
-    return { load: absent(local).slice(0, limit), present: present(local), more: absent(local).slice(limit) };
+    return {
+      outcome: {
+        load: absent(local).slice(0, limit),
+        present: present(local),
+        more: absent(local).slice(limit),
+      } satisfies SearchOutcome,
+    };
 
   const names = [...new Set(all.map((t) => domainOf(t.name)!))];
   const catalog = {
@@ -87,21 +97,43 @@ export function findTools(
   const ranked = search(plain.join(" "), limit + EXTRA_MATCHES);
   if (exact.length || unknown.length) {
     return {
-      load: absent(exact).slice(0, MAX_LIMIT),
-      present: present(exact),
-      more: [
-        ...absent(exact).slice(MAX_LIMIT),
-        ...(words.length > likeNames.length || !exact.length
-          ? absent(ranked).filter((n) => !exact.includes(n))
-          : []),
-      ],
-      ...(unknown.length ? { unknown } : {}),
+      outcome: {
+        load: absent(exact).slice(0, MAX_LIMIT),
+        present: present(exact),
+        more: [
+          ...absent(exact).slice(MAX_LIMIT),
+          ...(words.length > likeNames.length || !exact.length
+            ? absent(ranked).filter((n) => !exact.includes(n))
+            : []),
+        ],
+        ...(unknown.length ? { unknown } : {}),
+      } satisfies SearchOutcome,
     };
   }
 
   const has = new Map<string, number>();
   for (const term of plain)
     for (const name of search(term, all.length)) has.set(name, (has.get(name) ?? 0) + 1);
+  return { catalog, plain, ranked, has };
+}
+
+export function findTools(
+  query: string,
+  deferred: readonly Described[],
+  offered: readonly Described[],
+  domainOf: (tool: string) => string | undefined,
+  domains: (domain: string) => ToolDomain | undefined,
+  wanted?: number,
+): SearchOutcome {
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(wanted ?? DEFAULT_LIMIT) || DEFAULT_LIMIT));
+  const isOffered = new Set(offered.map((t) => t.name));
+  const all = [...offered, ...deferred.filter((t) => !isOffered.has(t.name))].filter((t) => domainOf(t.name));
+  const present = (names: readonly string[]) => names.filter((n) => isOffered.has(n));
+  const absent = (names: readonly string[]) => names.filter((n) => !isOffered.has(n));
+
+  const ranking = rankCatalog({ query, domainOf, domains, wanted, limit, all, present, absent });
+  if (ranking.outcome) return ranking.outcome;
+  const { catalog, plain, ranked, has } = ranking;
   const best = has.get(ranked[0] ?? "") ?? 0;
   const atLeast = (n: number) => ranked.filter((name) => (has.get(name) ?? 0) >= n);
   let good: string[] = [];

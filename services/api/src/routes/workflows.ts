@@ -10,40 +10,21 @@ import type { Deps } from "../http/dependencies.ts";
 import { send, json } from "../http/json.ts";
 import { routeDecision, wakeAnswered } from "../loops/waking.ts";
 
-export async function answerWorkflowRoutes({
-  deps,
-  req,
-  res,
-  url,
-  parts,
-}: {
+type AnswerScheduleRoutesOptions = {
   deps: Deps;
   req: IncomingMessage;
   res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
   url: URL;
   parts: string[];
-}): Promise<boolean> {
-  if (req.method === "POST" && parts[1] === "approvals" && parts[3] === "decided") {
-    const approvalId = parts[2]!;
-    const told = await routeDecision(deps.core, deps.temporal, deps.parks, approvalId);
-    if (told === "pending") {
-      send(res, 409, { detail: "not decided yet" });
-      return true;
-    }
-    if (!told.length) {
-      send(res, 404, {
-        detail: "nothing is waiting on this approval",
-      });
-      return true;
-    }
-    send(res, 202, { routed: true, workflow_id: told[0] });
-    return true;
-  }
-  if (req.method === "POST" && parts[1] === "questions" && parts[3] === "answered" && parts.length === 4) {
-    await wakeAnswered(deps.core, deps.temporal, deps.parks);
-    send(res, 202, { routed: true });
-    return true;
-  }
+};
+
+async function answerScheduleRoutes({
+  deps,
+  req,
+  res,
+  url,
+  parts,
+}: AnswerScheduleRoutesOptions): Promise<boolean> {
   if (req.method === "GET" && url.pathname === "/v1/schedules") {
     const idsParam = url.searchParams.get("ids");
     const filterIds = idsParam
@@ -117,4 +98,41 @@ export async function answerWorkflowRoutes({
   }
   send(res, 404, { detail: "not found" });
   return false;
+}
+
+export async function answerWorkflowRoutes({
+  deps,
+  req,
+  res,
+  url,
+  parts,
+}: {
+  deps: Deps;
+  req: IncomingMessage;
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage };
+  url: URL;
+  parts: string[];
+}): Promise<boolean> {
+  if (req.method === "POST" && parts[1] === "approvals" && parts[3] === "decided") {
+    const approvalId = parts[2]!;
+    const told = await routeDecision(deps.core, deps.temporal, deps.parks, approvalId);
+    if (told === "pending") {
+      send(res, 409, { detail: "not decided yet" });
+      return true;
+    }
+    if (!told.length) {
+      send(res, 404, {
+        detail: "nothing is waiting on this approval",
+      });
+      return true;
+    }
+    send(res, 202, { routed: true, workflow_id: told[0] });
+    return true;
+  }
+  if (req.method === "POST" && parts[1] === "questions" && parts[3] === "answered" && parts.length === 4) {
+    await wakeAnswered(deps.core, deps.temporal, deps.parks);
+    send(res, 202, { routed: true });
+    return true;
+  }
+  return answerScheduleRoutes({ deps, req, res, url, parts });
 }

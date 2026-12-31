@@ -9,46 +9,27 @@ import { injectTraceHeaders } from "../observability/trace-headers.ts";
 import { McpConnections } from "./connections.ts";
 
 export class McpBridge extends McpConnections {
-  async list(
-    server: string,
-    token: () => Promise<string>,
-    override?: DynamicServerConfig,
-  ): Promise<McpTool[]> {
-    const url = (override?.url || this.servers[server] || "").trim();
-    const version = override?.catalogVersion ?? 0;
-    const isCustom = !BUILTIN_MCP_SERVERS.has(server);
-    const memberEntries =
-      override?.authType === "user_oauth" && override.tokensByMember
-        ? Object.entries(override.tokensByMember).sort(([a], [b]) => a.localeCompare(b))
-        : [];
-    const isMultiOAuth = memberEntries.length > 1;
-    const cacheKey =
-      override?.authType === "user_oauth"
-        ? `${server}:user:${createHash("sha256")
-            .update(
-              isMultiOAuth
-                ? memberEntries.map(([m, t]) => `${m}:${t}`).join("|")
-                : (override.bearerToken ?? ""),
-            )
-            .digest("hex")
-            .slice(0, 16)}`
-        : server;
-    if (
-      isMultiOAuth &&
-      (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)
-    ) {
-      return [];
-    }
-    const catalogTtlMs = this.catalogTtlFor(server);
-    const cached = this.tools.get(cacheKey);
-    if (
-      cached &&
-      cached.url === url &&
-      cached.version === version &&
-      Date.now() - cached.fetchedAt < catalogTtlMs
-    ) {
-      return cached.tools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
-    }
+  private async fetchToolList({
+    server,
+    token,
+    override,
+    url,
+    version,
+    isCustom,
+    memberEntries,
+    isMultiOAuth,
+    cacheKey,
+  }: {
+    server: string;
+    token: () => Promise<string>;
+    override: DynamicServerConfig | undefined;
+    url: string;
+    version: number;
+    isCustom: boolean;
+    memberEntries: [string, string][];
+    isMultiOAuth: boolean;
+    cacheKey: string;
+  }): Promise<McpTool[]> {
     if (isCustom) {
       const failed = this.failures.get(cacheKey);
       if (
@@ -126,6 +107,59 @@ export class McpBridge extends McpConnections {
       }
       throw err;
     }
+  }
+
+  async list(
+    server: string,
+    token: () => Promise<string>,
+    override?: DynamicServerConfig,
+  ): Promise<McpTool[]> {
+    const url = (override?.url || this.servers[server] || "").trim();
+    const version = override?.catalogVersion ?? 0;
+    const isCustom = !BUILTIN_MCP_SERVERS.has(server);
+    const memberEntries =
+      override?.authType === "user_oauth" && override.tokensByMember
+        ? Object.entries(override.tokensByMember).sort(([a], [b]) => a.localeCompare(b))
+        : [];
+    const isMultiOAuth = memberEntries.length > 1;
+    const cacheKey =
+      override?.authType === "user_oauth"
+        ? `${server}:user:${createHash("sha256")
+            .update(
+              isMultiOAuth
+                ? memberEntries.map(([m, t]) => `${m}:${t}`).join("|")
+                : (override.bearerToken ?? ""),
+            )
+            .digest("hex")
+            .slice(0, 16)}`
+        : server;
+    if (
+      isMultiOAuth &&
+      (!override?.readOnlyTools || normalizeReadOnlyAllowlist(server, override.readOnlyTools)!.size === 0)
+    ) {
+      return [];
+    }
+    const catalogTtlMs = this.catalogTtlFor(server);
+    const cached = this.tools.get(cacheKey);
+    if (
+      cached &&
+      cached.url === url &&
+      cached.version === version &&
+      Date.now() - cached.fetchedAt < catalogTtlMs
+    ) {
+      return cached.tools.filter((t) => isCustomToolAllowed(server, t.name, override, isMultiOAuth));
+    }
+    return this.fetchToolList({
+      server,
+      token,
+      override,
+      url,
+      version,
+      isCustom,
+      memberEntries,
+      isMultiOAuth,
+      cacheKey,
+    });
   }
 
   cached(server: string): McpTool[] | undefined {

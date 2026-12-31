@@ -1,5 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
-import { type ToolRegistration, defineTool } from "@earendil-works/pi-durable";
+import { type ToolExecutionApi, type ToolRegistration, defineTool } from "@earendil-works/pi-durable";
 import { withToolApprovalContext } from "../../core/tool-approval-context.ts";
 import { exportedNames } from "../../delegation/deliverables.ts";
 import { toolsNamedIn } from "../../tool-search/directory.ts";
@@ -18,6 +18,50 @@ import { ConclaveTask, addSeen } from "../task-documents.ts";
 import { EAGER_LEAD_TOOLS } from "../tool-rules/eager.ts";
 import { piToolName } from "../tool-rules/names.ts";
 import { NEVER_REPLAY_SAFE_TOOLS } from "../tool-rules/replay.ts";
+import type { Context } from "@earendil-works/chord/context";
+
+type FinishFeatureCallOptions = {
+  deps: Deps;
+  api: ToolExecutionApi<JsonValue, GateCheckpoint>;
+  context: Context;
+  push: (status: StepStatus, info?: StepLogInfo) => Promise<void>;
+  res: { value: JsonValue; detail?: string; labelIds?: number[]; artifactIds?: string[]; names?: string };
+};
+
+async function finishFeatureCall({ deps, api, context, push, res }: FinishFeatureCallOptions) {
+  if (res.labelIds?.length || res.artifactIds?.length) {
+    const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
+    await api.commit(
+      (tx) =>
+        addSeen(tx, api.conversationId, {
+          labelIds: res.labelIds,
+          artifacts: res.artifactIds,
+          files,
+        }),
+      context,
+    );
+  }
+  const named = res.names
+    ? toolsNamedIn(
+        res.names,
+        (await api.agent(context)).deferred.map((t) => ({
+          name: t.name,
+          full: deps.fullNames?.get(t.name) ?? t.name,
+        })),
+      )
+    : [];
+  await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
+  return {
+    output: [
+      ...text(JSON.stringify(res.value)),
+      ...(named.length
+        ? text(`Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`)
+        : []),
+    ],
+    ...(named.length ? { control: { addTools: named } } : {}),
+    details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
+  };
+}
 
 function featureToolCall(spec: FeatureTool, deps: Deps, effectiveReplay: "safe" | "unsafe") {
   return lendingSlot(deps, async (rawArgs, api, context) => {
@@ -81,40 +125,7 @@ function featureToolCall(spec: FeatureTool, deps: Deps, effectiveReplay: "safe" 
           );
           span.setAttribute("conclave.status", "ok");
           if (res.labelIds?.length) span.setAttribute("conclave.labels", res.labelIds.length);
-          if (res.labelIds?.length || res.artifactIds?.length) {
-            const files = exportedNames(JSON.stringify({ items: [res.value] }), res.artifactIds ?? []);
-            await api.commit(
-              (tx) =>
-                addSeen(tx, api.conversationId, {
-                  labelIds: res.labelIds,
-                  artifacts: res.artifactIds,
-                  files,
-                }),
-              context,
-            );
-          }
-          const named = res.names
-            ? toolsNamedIn(
-                res.names,
-                (await api.agent(context)).deferred.map((t) => ({
-                  name: t.name,
-                  full: deps.fullNames?.get(t.name) ?? t.name,
-                })),
-              )
-            : [];
-          await push("done", res.detail ? { detail: clipLog(res.detail, 200) } : {});
-          return {
-            output: [
-              ...text(JSON.stringify(res.value)),
-              ...(named.length
-                ? text(
-                    `Loaded the tools it names, which you can call from your next step: ${named.join(", ")}`,
-                  )
-                : []),
-            ],
-            ...(named.length ? { control: { addTools: named } } : {}),
-            details: { labels: res.labelIds ?? [], artifacts: res.artifactIds ?? [], status: "ok" },
-          };
+          return await finishFeatureCall({ deps, api, context, push, res });
         } catch (err) {
           span.setAttribute("conclave.status", "error");
           recordScrubbedException(span, err);

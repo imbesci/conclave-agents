@@ -11,12 +11,7 @@ import { text, clipLog } from "../steps/summaries.ts";
 import { ConclaveTask } from "../task-documents.ts";
 import { MEMORY_UPDATE, MEMORY_REQUEST_REMOVAL } from "../tool-rules/names.ts";
 
-export function createMemoryChangeTools(
-  deps: Deps,
-  readTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
-  searchTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
-  rememberTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
-): Array<{ full: string; tool: ToolRegistration }> {
+function createUpdateTool(deps: Deps) {
   const updateTool = defineTool<object, JsonValue, GateCheckpoint>({
     name: MEMORY_UPDATE,
     description:
@@ -69,6 +64,16 @@ export function createMemoryChangeTools(
       }
     }),
   });
+  return updateTool;
+}
+
+export function createMemoryChangeTools(
+  deps: Deps,
+  readTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
+  searchTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
+  rememberTool: ToolRegistration<object, JsonValue, GateCheckpoint>,
+): Array<{ full: string; tool: ToolRegistration }> {
+  const updateTool = createUpdateTool(deps);
 
   const removeReqTool = defineTool<object, JsonValue, GateCheckpoint>({
     name: MEMORY_REQUEST_REMOVAL,

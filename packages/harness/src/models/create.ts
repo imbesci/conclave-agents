@@ -1,6 +1,6 @@
 import { agent } from "@conclave/agent-defs";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { createConclaveBedrockProvider } from "./bedrock/provider.ts";
@@ -9,40 +9,11 @@ import { DEFAULT_BEDROCK_MODEL_ID, isOpenRouterModelId, DEFAULT_OPENROUTER_MODEL
 import { createConclaveOpenRouterProvider } from "./openrouter/provider.ts";
 import type { ConclaveModels } from "./types.ts";
 
-export function createConclaveModels(
-  kind = process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted",
+function createProviderModels(
+  kind: string,
+  models: MutableModels,
+  setOpenRouterKey: (apiKey: string | undefined) => Promise<void>,
 ): ConclaveModels {
-  const credentials = new InMemoryCredentialStore();
-  const models = createModels({ credentials });
-  const setOpenRouterKey = async (apiKey: string | undefined): Promise<void> => {
-    const cleaned = apiKey?.trim();
-    if (cleaned) {
-      await credentials.modify("openrouter", async () => ({
-        type: "api_key",
-        key: cleaned,
-      }));
-    } else {
-      await credentials.delete("openrouter");
-    }
-  };
-
-  if (kind === "faux") {
-    const faux = fauxProvider({
-      provider: "conclave-scripted",
-      models: [{ id: "planner", contextWindow: 200000, maxTokens: 8192 }],
-    });
-    models.setProvider(faux.provider);
-    const ref: ModelRef = { provider: "conclave-scripted", modelId: "planner" };
-    return {
-      models,
-      model: ref,
-      specialistModel: ref,
-      faux,
-      forRole: () => ref,
-      liveSwitchable: false,
-    };
-  }
-
   const bedrock = createConclaveBedrockProvider();
   models.setProvider(bedrock.provider);
   const openrouter = createConclaveOpenRouterProvider();
@@ -119,4 +90,41 @@ export function createConclaveModels(
     ensureBedrockModel: bedrock.ensureModel,
     setOpenRouterKey,
   };
+}
+
+export function createConclaveModels(
+  kind = process.env.CONCLAVE_MODEL_PROVIDER ?? "scripted",
+): ConclaveModels {
+  const credentials = new InMemoryCredentialStore();
+  const models = createModels({ credentials });
+  const setOpenRouterKey = async (apiKey: string | undefined): Promise<void> => {
+    const cleaned = apiKey?.trim();
+    if (cleaned) {
+      await credentials.modify("openrouter", async () => ({
+        type: "api_key",
+        key: cleaned,
+      }));
+    } else {
+      await credentials.delete("openrouter");
+    }
+  };
+
+  if (kind === "faux") {
+    const faux = fauxProvider({
+      provider: "conclave-scripted",
+      models: [{ id: "planner", contextWindow: 200000, maxTokens: 8192 }],
+    });
+    models.setProvider(faux.provider);
+    const ref: ModelRef = { provider: "conclave-scripted", modelId: "planner" };
+    return {
+      models,
+      model: ref,
+      specialistModel: ref,
+      faux,
+      forRole: () => ref,
+      liveSwitchable: false,
+    };
+  }
+
+  return createProviderModels(kind, models, setOpenRouterKey);
 }

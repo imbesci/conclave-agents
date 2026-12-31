@@ -75,6 +75,43 @@ async function conclude(rootTaskId: string, outcome: RunOutcome): Promise<RunOut
   });
 }
 
+async function endCancelled(rootTaskId: string, state: TaskState): Promise<TaskState> {
+  state.phase = "delivering";
+  await conclude(rootTaskId, { kind: "cancelled" });
+  state.phase = "cancelled";
+  return state;
+}
+
+async function endOverBudget(rootTaskId: string, state: TaskState): Promise<TaskState> {
+  const reason = "task exceeded its cumulative runtime budget";
+  state.phase = "delivering";
+  await conclude(rootTaskId, { kind: "failed", reason });
+  state.phase = "failed";
+  state.outcome = reason;
+  return state;
+}
+
+async function endWithOutcome(rootTaskId: string, state: TaskState, outcome: RunOutcome): Promise<TaskState> {
+  state.phase = "delivering";
+  const ended = await conclude(rootTaskId, outcome);
+  state.phase = ended.kind === "asleep" ? "failed" : ended.kind;
+  state.outcome = ended.kind === "failed" ? ended.reason : undefined;
+  return state;
+}
+
+function budgetForActivation(input: TaskInput, remainingMs: number): number {
+  return typeof input.budgetMs === "number" && input.budgetMs > 0
+    ? Math.min(remainingMs, input.budgetMs)
+    : remainingMs;
+}
+
+function noteSleep(state: TaskState, outcome: Extract<RunOutcome, { kind: "asleep" }>): void {
+  state.phase = "asleep";
+  state.pendingApprovals = outcome.pendingApprovals;
+  state.pendingQuestions = outcome.pendingQuestions ?? 0;
+  state.wakeAt = outcome.wakeAt;
+}
+
 async function runTaskLoop(input: TaskInput): Promise<TaskState> {
   const decisions: Decision[] = [];
   const answers: Answered[] = [];
@@ -107,22 +144,12 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
 
   for (;;) {
     if (cancel) {
-      state.phase = "delivering";
-      await conclude(input.rootTaskId, { kind: "cancelled" });
-      state.phase = "cancelled";
-      return state;
+      return endCancelled(input.rootTaskId, state);
     }
     const enforceBudget = patched("cumulative-active-budget-v1");
     const remainingMs = MAX_ACTIVE_MS - activeMsUsed;
     if (enforceBudget && remainingMs <= 0) {
-      state.phase = "delivering";
-      await conclude(input.rootTaskId, {
-        kind: "failed",
-        reason: "task exceeded its cumulative runtime budget",
-      });
-      state.phase = "failed";
-      state.outcome = "task exceeded its cumulative runtime budget";
-      return state;
+      return endOverBudget(input.rootTaskId, state);
     }
     state.phase = "running";
     state.activations++;
@@ -140,10 +167,7 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
           ...(answers.length ? { answers: answers.splice(0) } : {}),
           steers: pendingSteers.splice(0),
           cancel,
-          budgetMs:
-            typeof input.budgetMs === "number" && input.budgetMs > 0
-              ? Math.min(remainingMs, input.budgetMs)
-              : remainingMs,
+          budgetMs: budgetForActivation(input, remainingMs),
           ...(input.modelId ? { modelId: input.modelId } : {}),
           ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
           ...(input.mode ? { mode: input.mode } : {}),
@@ -162,16 +186,10 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
 
     if (CancellationScope.current().consideredCancelled) cancel = true;
     if (cancel) {
-      state.phase = "delivering";
-      await conclude(input.rootTaskId, { kind: "cancelled" });
-      state.phase = "cancelled";
-      return state;
+      return endCancelled(input.rootTaskId, state);
     }
     if (outcome.kind === "asleep") {
-      state.phase = "asleep";
-      state.pendingApprovals = outcome.pendingApprovals;
-      state.pendingQuestions = outcome.pendingQuestions ?? 0;
-      state.wakeAt = outcome.wakeAt;
+      noteSleep(state, outcome);
       const timeout = outcome.wakeAt ? Math.max(0, outcome.wakeAt - Date.now()) : MAX_SLEEP_MS;
       try {
         await condition(
@@ -187,10 +205,6 @@ async function runTaskLoop(input: TaskInput): Promise<TaskState> {
       }
       continue;
     }
-    state.phase = "delivering";
-    const ended = await conclude(input.rootTaskId, outcome);
-    state.phase = ended.kind === "asleep" ? "failed" : ended.kind;
-    state.outcome = ended.kind === "failed" ? ended.reason : undefined;
-    return state;
+    return endWithOutcome(input.rootTaskId, state, outcome);
   }
 }

@@ -45,6 +45,42 @@ export type SummarizeOpts = {
   maxConcurrency?: number;
 };
 
+type CompleteOne = (
+  targetModel: Model<Api>,
+  text: string,
+  attrs: Record<string, string | number>,
+  callSignal?: AbortSignal | undefined,
+) => Promise<string | undefined>;
+
+async function foldParts(
+  completeOne: CompleteOne,
+  focus: string,
+  targetModel: Model<Api>,
+  chunks: readonly string[],
+  tag: string,
+): Promise<string | undefined> {
+  let checkpoint: string | undefined;
+  for (const [i, part] of chunks.entries()) {
+    const text = [
+      ...(checkpoint
+        ? [
+            `<checkpoint_so_far>\n${checkpoint}\n</checkpoint_so_far>`,
+            "The checkpoint above covers everything before this part. Keep all of it, and add what this part brings:",
+          ]
+        : []),
+      `<${tag} part="${i + 1}" of="${chunks.length}">\n${part}\n</${tag}>`,
+      `${INSTRUCTIONS}${focus}`,
+    ].join("\n\n");
+    checkpoint = await completeOne(targetModel, text, {
+      "conclave.part": i + 1,
+      "conclave.parts": chunks.length,
+      "conclave.phase": tag,
+    });
+    if (!checkpoint) return undefined;
+  }
+  return checkpoint;
+}
+
 async function summarizeInParts({
   model,
   reduceModel,
@@ -58,42 +94,10 @@ async function summarizeInParts({
   opts: SummarizeOpts;
   parts: string[];
   focus: string;
-  completeOne: (
-    targetModel: Model<Api>,
-    text: string,
-    attrs: Record<string, string | number>,
-    callSignal?: AbortSignal | undefined,
-  ) => Promise<string | undefined>;
+  completeOne: CompleteOne;
 }): Promise<string | undefined> {
-  const foldParts = async (
-    targetModel: Model<Api>,
-    chunks: readonly string[],
-    tag: string,
-  ): Promise<string | undefined> => {
-    let checkpoint: string | undefined;
-    for (const [i, part] of chunks.entries()) {
-      const text = [
-        ...(checkpoint
-          ? [
-              `<checkpoint_so_far>\n${checkpoint}\n</checkpoint_so_far>`,
-              "The checkpoint above covers everything before this part. Keep all of it, and add what this part brings:",
-            ]
-          : []),
-        `<${tag} part="${i + 1}" of="${chunks.length}">\n${part}\n</${tag}>`,
-        `${INSTRUCTIONS}${focus}`,
-      ].join("\n\n");
-      checkpoint = await completeOne(targetModel, text, {
-        "conclave.part": i + 1,
-        "conclave.parts": chunks.length,
-        "conclave.phase": tag,
-      });
-      if (!checkpoint) return undefined;
-    }
-    return checkpoint;
-  };
-
   if (parts.length <= 2) {
-    return foldParts(model, parts, "conversation");
+    return foldParts(completeOne, focus, model, parts, "conversation");
   }
   const concurrency = opts.maxConcurrency ?? DEFAULT_PARALLEL_CHUNKS;
   const mapAbort = new AbortController();
@@ -153,7 +157,13 @@ async function summarizeInParts({
       "conclave.phase": "reduce",
     });
   }
-  return foldParts(reduceModel, splitTranscript(combined, reduceLimit), "partial_checkpoints");
+  return foldParts(
+    completeOne,
+    focus,
+    reduceModel,
+    splitTranscript(combined, reduceLimit),
+    "partial_checkpoints",
+  );
 }
 export async function runSummarizeWithModel(
   transcript: string,
