@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Api, CacheRetention, Model, Usage } from "@earendil-works/pi-ai";
+import type { Api, CacheRetention, JsonValue, Model, Usage } from "@earendil-works/pi-ai";
 import {
   AgentDoc,
   AssistantEntry,
   createRegistry,
+  type EntryId,
   Harness,
   type ModelRef,
   ROOT_CONVERSATION_ID,
@@ -664,6 +665,44 @@ export class StreamCoalescer {
   }
 }
 
+const oneLine = (raw: string | undefined, maxLen: number): string =>
+  (raw ?? "")
+    .replace(/[\x00-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+
+type SteerIn = NonNullable<RunInput["steers"]>[number];
+
+const sanitizeHistoryText = (raw: string): string =>
+  raw
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
+    .trim();
+
+const serializeHistoryTurn = (t: {
+  role: string;
+  author: string;
+  author_name: string;
+  text: string;
+  trusted_requester?: boolean;
+  is_steer?: boolean;
+  to_people?: boolean;
+}): string =>
+  JSON.stringify({
+    role: t.role,
+    speaker: t.role === "assistant" ? "Assistant" : oneLine(t.author_name || t.author, 80),
+    trust: t.trusted_requester ? "requester" : "untrusted",
+    ...(t.is_steer ? { kind: "steer" } : {}),
+    ...(t.to_people ? { to: "the people in the room" } : {}),
+    text: sanitizeHistoryText(t.text),
+  })
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e");
+
 export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<RunOutcome> {
   const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
@@ -672,10 +711,10 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
   const isBackground = Boolean(task.purpose && task.purpose !== "chat") || Boolean(task.result_schema);
   const resultSchema =
     task.purpose && task.purpose !== "chat" && !isWorkflow ? (task.result_schema ?? undefined) : undefined;
-  let pendingWriting: WritingProgress | undefined;
+  const progress: { pendingWriting?: WritingProgress | undefined } = {};
   const coalescer = new StreamCoalescer((id, ev) => Promise.resolve(allDeps.core.pushStream?.(id, ev)));
   const pushStream: CoreClient["pushStream"] = (id, ev) => {
-    if (ev.kind === "activity") pendingWriting = undefined;
+    if (ev.kind === "activity") progress.pendingWriting = undefined;
     return coalescer.enqueue(id, ev);
   };
   const deps: RunDeps = {
@@ -694,13 +733,17 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
   const def = agent(task.agent_role);
   const dir = join(deps.harnessDir, input.rootTaskId);
 
-  let sawInit409 = false;
-  let sawTaskStopped = false;
+  const noticed: { sawInit409: boolean; sawTaskStopped: boolean; calculatorsFailed: boolean } = {
+    sawInit409: false,
+    sawTaskStopped: false,
+    calculatorsFailed: false,
+  };
+
   const handleInitErr =
     <T>(label: string, fallback: T) =>
     (err: unknown): T => {
       if (err instanceof CoreHttpError && err.status === 409) {
-        sawInit409 = true;
+        noticed.sawInit409 = true;
         return fallback;
       }
       if (!(err instanceof CoreHttpError && err.status === 404)) {
@@ -725,7 +768,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     inScope("sandbox.office_slide_packs") ||
     inScope("sandbox.office_slide_pack_inspect");
   const wantHistory = !isBackground;
-  let calculatorsFailed = false;
+
   const loadCalculators = async (): Promise<TaskCalculatorCatalogItem[]> => {
     try {
       return await deps.core.listTaskCalculators(task.task_id);
@@ -767,7 +810,10 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     (wantSkills ? deps.core.listTaskSkills?.(task.task_id) : undefined)?.catch(handleInitErr("skills", [])) ??
       Promise.resolve([]),
     (wantCalculators ? loadCalculators() : undefined)?.catch((err) => {
-      calculatorsFailed = !(err instanceof CoreHttpError && (err.status === 404 || err.status === 409));
+      noticed.calculatorsFailed = !(
+        err instanceof CoreHttpError &&
+        (err.status === 404 || err.status === 409)
+      );
       return handleInitErr<TaskCalculatorCatalogItem[]>("calculators", [])(err);
     }) ?? Promise.resolve([]),
     (wantSlidePacks ? deps.core.listTaskSlidePacks?.(task.task_id) : undefined)?.catch(
@@ -925,16 +971,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         truncated: memoryPack.pinned_room_notes.some((m) => Boolean(m.truncated)),
       }
     : (memLoaded.legacyPinned ?? { memories: [], total_count: 0, truncated: false });
-  const oneLine = (raw: string | undefined, maxLen: number): string =>
-    (raw ?? "")
-      .replace(/[\x00-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ")
-      .replace(/[\u{E0000}-\u{E007F}]/gu, "")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, maxLen);
-  if (sawInit409) {
+
+  if (noticed.sawInit409) {
     const latest = await deps.core.getTask(task.task_id).catch(() => task);
     if (latest.status !== "running") {
       return { kind: "cancelled" };
@@ -1073,35 +1111,9 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     : undefined;
 
   const calculatorsText = calculatorsSummary(taskCalculators, oneLine);
-  const calculatorRulesText = calculatorRules(taskCalculators, oneLine, calculatorsFailed);
+  const calculatorRulesText = calculatorRules(taskCalculators, oneLine, noticed.calculatorsFailed);
   const slidePacksText = slidePacksSummary(taskSlidePacks, oneLine);
   const slidePackRulesText = slidePackRules(taskSlidePacks, oneLine);
-
-  const sanitizeHistoryText = (raw: string): string =>
-    raw
-      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
-      .replace(/[\u{E0000}-\u{E007F}]/gu, "")
-      .trim();
-
-  const serializeHistoryTurn = (t: {
-    role: string;
-    author: string;
-    author_name: string;
-    text: string;
-    trusted_requester?: boolean;
-    is_steer?: boolean;
-    to_people?: boolean;
-  }): string =>
-    JSON.stringify({
-      role: t.role,
-      speaker: t.role === "assistant" ? "Assistant" : oneLine(t.author_name || t.author, 80),
-      trust: t.trusted_requester ? "requester" : "untrusted",
-      ...(t.is_steer ? { kind: "steer" } : {}),
-      ...(t.to_people ? { to: "the people in the room" } : {}),
-      text: sanitizeHistoryText(t.text),
-    })
-      .replace(/</g, "\\u003c")
-      .replace(/>/g, "\\u003e");
 
   const conversationHistorySummary = historyRes.turns.length
     ? [
@@ -1166,7 +1178,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     );
   };
 
-  let invalidModelReason: string | undefined;
+  const choice: { invalidModelReason?: string | undefined } = {};
   const chosenModel = (tier: "lead" | "specialist", force: ModelsInForce): string | undefined => {
     const enabled = (id: string | undefined) =>
       id && (!force.restricted || force.models.some((m) => m.id === id)) && callable(id) ? id : undefined;
@@ -1201,7 +1213,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
 
     if (inForce && (inForce.restricted || !requestedModelId)) {
       const modelId = chosenModel(tier, inForce);
-      if (!modelId) invalidModelReason = noUsableModel(provider);
+      if (!modelId) choice.invalidModelReason = noUsableModel(provider);
       return { provider, modelId: modelId ?? "" };
     }
 
@@ -1220,7 +1232,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         activeModels.ensureOpenRouterModel?.(modelId, enableDynamicReasoning) ??
         activeModels.models.getModel("openrouter", modelId);
       if (!registered) {
-        invalidModelReason = `Invalid OpenRouter model ID "${modelId}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-5.4".`;
+        choice.invalidModelReason = `Invalid OpenRouter model ID "${modelId}". Enter a model ID such as "anthropic/claude-sonnet-4.5" or "openai/gpt-5.4".`;
         return { provider: "openrouter", modelId: DEFAULT_OPENROUTER_MODEL_ID };
       }
       return { provider: "openrouter", modelId: registered.id };
@@ -1232,7 +1244,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         if (callable(requestedModelId)) {
           return { provider: "amazon-bedrock", modelId: requestedModelId };
         }
-        invalidModelReason = `Invalid Amazon Bedrock model ID "${requestedModelId}". Enter a model ID such as "us.anthropic.claude-sonnet-4-6", or an ARN.`;
+        choice.invalidModelReason = `Invalid Amazon Bedrock model ID "${requestedModelId}". Enter a model ID such as "us.anthropic.claude-sonnet-4-6", or an ARN.`;
         return { provider: "amazon-bedrock", modelId: baseModelId };
       }
       const candidate = (isSpec ? rtCfg?.specialist_model : rtCfg?.lead_model)?.trim();
@@ -1372,7 +1384,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     skillsSummary,
     calculatorsSummary: calculatorsText,
     calculatorRules: calculatorRulesText,
-    hasDiscoverableCalculators: taskCalculators.length > 0 || calculatorsFailed,
+    hasDiscoverableCalculators: taskCalculators.length > 0 || noticed.calculatorsFailed,
     slidePacksSummary: slidePacksText,
     slidePackRules: slidePackRulesText,
     hasDiscoverableSlidePacks: taskSlidePacks.length > 0,
@@ -1390,7 +1402,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     recordUsage: (key, usage) => recordUsage(key, usage),
     maxConcurrentSubagents: maxSubagents,
     onTaskStopped: () => {
-      sawTaskStopped = true;
+      noticed.sawTaskStopped = true;
     },
   });
   const registry = createRegistry();
@@ -1411,13 +1423,16 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       ? task.token_budget
       : null;
 
-  let quiet: () => void = () => {};
-  let quietTimer: NodeJS.Timeout | undefined;
-  let steerTimer: NodeJS.Timeout | undefined;
-  let wakeTimer: NodeJS.Timeout | undefined;
-  let budgetTimer: NodeJS.Timeout | undefined;
+  const timers: {
+    quiet: () => void;
+    quietTimer?: NodeJS.Timeout | undefined;
+    steerTimer?: NodeJS.Timeout | undefined;
+    wakeTimer?: NodeJS.Timeout | undefined;
+    budgetTimer?: NodeJS.Timeout | undefined;
+  } = { quiet: () => {} };
+
   const onWake = (wake: Wake) => {
-    if (!wake.active) quiet();
+    if (!wake.active) timers.quiet();
   };
   let harness: Harness;
   try {
@@ -1448,9 +1463,9 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       }
     }
 
-    if (invalidModelReason && !isResume) {
+    if (choice.invalidModelReason && !isResume) {
       await releaseEarly();
-      return { kind: "failed", reason: invalidModelReason };
+      return { kind: "failed", reason: choice.invalidModelReason };
     }
 
     const storage = fenced(
@@ -1478,15 +1493,18 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     await releaseEarly();
     throw err;
   }
-  let abortedBySignal = false;
-  let abortedByBudget = false;
-  let abortedByTokenBudget = false;
-  let runSettled = false;
-  let onAbort: (() => void) | undefined;
-  let onInterrupt: (() => void) | undefined;
-  let streamFlushTimer: NodeJS.Timeout | undefined;
-  let detachObserver: (() => void) | undefined;
-  let detachCommitObserver: (() => void) | undefined;
+  const run: {
+    abortedBySignal: boolean;
+    abortedByBudget: boolean;
+    abortedByTokenBudget: boolean;
+    runSettled: boolean;
+    onAbort?: (() => void) | undefined;
+    onInterrupt?: (() => void) | undefined;
+    streamFlushTimer?: NodeJS.Timeout | undefined;
+    detachObserver?: (() => void) | undefined;
+    detachCommitObserver?: (() => void) | undefined;
+  } = { abortedBySignal: false, abortedByBudget: false, abortedByTokenBudget: false, runSettled: false };
+
   const captureUsage = async (exceeded = false): Promise<TaskUsageSummary> => {
     const raw = await harness.usage(context).catch(() => undefined);
     return summarizeUsage(raw, activationStartedAt, tokenBudget, exceeded);
@@ -1542,8 +1560,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       .join("\n\n");
     const roleTools = forRun(conclave.toolsFor(def.role, task.scope), task.parent_task_id ? "child" : "root");
     const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
-    if (invalidModelReason && !(await harness.conversation(ROOT_CONVERSATION_ID, context))) {
-      return { kind: "failed", reason: invalidModelReason };
+    if (choice.invalidModelReason && !(await harness.conversation(ROOT_CONVERSATION_ID, context))) {
+      return { kind: "failed", reason: choice.invalidModelReason };
     }
     const root = await harness.root(context, {
       agent: {
@@ -1584,64 +1602,77 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       }, context);
     };
 
-    let lastSeq = 0;
-    const nextSeq = () => (lastSeq = Math.max(lastSeq + 1, Date.now() * 1000));
-    let lastSentText = "";
-    let lastSentThinking = "";
-    let pendingText = "";
-    let pendingThinking = "";
-    let lastSentWriting = "";
-    let writingSentAt = 0;
+    const stream: {
+      lastSeq: number;
+      lastSentText: string;
+      lastSentThinking: string;
+      pendingText: string;
+      pendingThinking: string;
+      lastSentWriting: string;
+      writingSentAt: number;
+    } = {
+      lastSeq: 0,
+      lastSentText: "",
+      lastSentThinking: "",
+      pendingText: "",
+      pendingThinking: "",
+      lastSentWriting: "",
+      writingSentAt: 0,
+    };
+    const nextSeq = () => (stream.lastSeq = Math.max(stream.lastSeq + 1, Date.now() * 1000));
+
     const enqueueStream = (ev: Parameters<NonNullable<typeof deps.core.pushStream>>[1]) => {
       void deps.core.pushStream?.(task.root_task_id, ev);
     };
     const flushStream = () => {
-      streamFlushTimer = undefined;
-      if (pendingText !== lastSentText && pendingText.length > 0) {
-        const isAppend = pendingText.startsWith(lastSentText);
-        const delta = isAppend ? pendingText.slice(lastSentText.length) : pendingText;
-        const reset = lastSentText.length > 0 && !isAppend;
-        lastSentText = pendingText;
+      run.streamFlushTimer = undefined;
+      if (stream.pendingText !== stream.lastSentText && stream.pendingText.length > 0) {
+        const isAppend = stream.pendingText.startsWith(stream.lastSentText);
+        const delta = isAppend ? stream.pendingText.slice(stream.lastSentText.length) : stream.pendingText;
+        const reset = stream.lastSentText.length > 0 && !isAppend;
+        stream.lastSentText = stream.pendingText;
         enqueueStream({
           kind: "token",
           seq: nextSeq(),
           role: def.role,
-          text: pendingText,
+          text: stream.pendingText,
           delta,
           ...(reset ? { reset: true } : {}),
         });
       }
-      if (pendingThinking !== lastSentThinking && pendingThinking.length > 0) {
-        const isAppend = pendingThinking.startsWith(lastSentThinking);
-        const delta = isAppend ? pendingThinking.slice(lastSentThinking.length) : pendingThinking;
-        const reset = lastSentThinking.length > 0 && !isAppend;
-        lastSentThinking = pendingThinking;
+      if (stream.pendingThinking !== stream.lastSentThinking && stream.pendingThinking.length > 0) {
+        const isAppend = stream.pendingThinking.startsWith(stream.lastSentThinking);
+        const delta = isAppend
+          ? stream.pendingThinking.slice(stream.lastSentThinking.length)
+          : stream.pendingThinking;
+        const reset = stream.lastSentThinking.length > 0 && !isAppend;
+        stream.lastSentThinking = stream.pendingThinking;
         enqueueStream({
           kind: "thinking",
           seq: nextSeq(),
           role: def.role,
-          thinking: pendingThinking,
+          thinking: stream.pendingThinking,
           delta,
           ...(reset ? { reset: true } : {}),
         });
       }
-      const writing = pendingWriting
-        ? `${pendingWriting.tool}:${pendingWriting.lines}:${pendingWriting.chars}`
+      const writing = progress.pendingWriting
+        ? `${progress.pendingWriting.tool}:${progress.pendingWriting.lines}:${progress.pendingWriting.chars}`
         : "";
-      if (pendingWriting && writing !== lastSentWriting) {
-        const wait = writingSentAt + WRITING_EVERY_MS - Date.now();
+      if (progress.pendingWriting && writing !== stream.lastSentWriting) {
+        const wait = stream.writingSentAt + WRITING_EVERY_MS - Date.now();
         if (wait > 0) {
-          streamFlushTimer = setTimeout(flushStream, wait);
+          run.streamFlushTimer = setTimeout(flushStream, wait);
         } else {
-          lastSentWriting = writing;
-          writingSentAt = Date.now();
-          enqueueStream({ kind: "writing", seq: nextSeq(), role: def.role, ...pendingWriting });
+          stream.lastSentWriting = writing;
+          stream.writingSentAt = Date.now();
+          enqueueStream({ kind: "writing", seq: nextSeq(), role: def.role, ...progress.pendingWriting });
         }
       }
     };
     const scheduleFlush = () => {
-      if (!streamFlushTimer) {
-        streamFlushTimer = setTimeout(flushStream, 45);
+      if (!run.streamFlushTimer) {
+        run.streamFlushTimer = setTimeout(flushStream, 45);
       }
     };
     const handleView = (view: { docs: Readonly<Record<string, unknown>> }) => {
@@ -1662,8 +1693,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         | undefined;
       const blocks = liveDoc?.generation?.message?.content;
       if (!Array.isArray(blocks)) {
-        pendingWriting = undefined;
-        lastSentWriting = "";
+        progress.pendingWriting = undefined;
+        stream.lastSentWriting = "";
         return;
       }
       const txt = blocks
@@ -1674,19 +1705,19 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         .filter((b) => b?.type === "thinking" && typeof b.thinking === "string")
         .map((b) => b.thinking!)
         .join("");
-      if (txt && txt !== pendingText) {
-        pendingText = txt;
+      if (txt && txt !== stream.pendingText) {
+        stream.pendingText = txt;
         scheduleFlush();
       }
-      if (thk && thk !== pendingThinking) {
-        pendingThinking = thk;
+      if (thk && thk !== stream.pendingThinking) {
+        stream.pendingThinking = thk;
         scheduleFlush();
       }
       const last = blocks.at(-1);
-      pendingWriting =
+      progress.pendingWriting =
         last?.type === "toolCall" && last.name ? writingOf(last.name, last.arguments) : undefined;
-      if (pendingWriting) scheduleFlush();
-      else lastSentWriting = "";
+      if (progress.pendingWriting) scheduleFlush();
+      else stream.lastSentWriting = "";
     };
     const obs = await harness
       .observeConversation(
@@ -1703,7 +1734,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       .catch(() => undefined);
     if (obs) {
       handleView(obs.value);
-      detachObserver = () => obs.detach();
+      run.detachObserver = () => obs.detach();
     }
     if (input.cancel || deps.signal?.aborted) {
       await root.abort(context, { background: true });
@@ -1737,7 +1768,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         });
         if (!missing.length) return undefined;
         content = houseCorrection(missing, oneLine);
-        clearTimeout(streamFlushTimer);
+        clearTimeout(run.streamFlushTimer);
         enqueueStream({ kind: "clear" });
       }
       return root.submit({ type: "input", content, requestId }, context).catch((err) => {
@@ -1750,7 +1781,6 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       });
     };
 
-    type SteerIn = NonNullable<RunInput["steers"]>[number];
     const answersQuestion = async (s: SteerIn): Promise<boolean> => {
       if (task.can_ask === undefined || isBackground || isWorkflow) return false;
       for (let n = 1; ; n++) {
@@ -1819,7 +1849,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     };
     const applySteer = (s: SteerIn) => inTurn(() => applySteerNow(s));
     const applySteerNow = async (s: SteerIn) => {
-      if (applied.has(s.steerId) || runSettled) return;
+      if (applied.has(s.steerId) || run.runSettled) return;
       const mode: "steer" | "follow_up" = s.mode === "follow_up" ? "follow_up" : "steer";
       if (mode === "follow_up" && !acceptingFollowUps) return;
       const prefix = mode === "follow_up" ? "Follow-up" : "Steer";
@@ -1860,7 +1890,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       result_schema: task.result_schema,
     });
     if (deps.steers && steerable) {
-      steerTimer = setInterval(() => {
+      timers.steerTimer = setInterval(() => {
         void deps
           .steers!.pendingSteers(input.rootTaskId)
           .then(async (list) => {
@@ -1871,13 +1901,13 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     }
 
     let readingWakes = false;
-    wakeTimer = setInterval(() => {
-      if (readingWakes || runSettled) return;
+    timers.wakeTimer = setInterval(() => {
+      if (readingWakes || run.runSettled) return;
       readingWakes = true;
       void deps.parks
         .wakes(input.workflowId)
         .then(async (list) => {
-          for (const w of list) if (!runSettled) await wakeCall(w);
+          for (const w of list) if (!run.runSettled) await wakeCall(w);
         })
         .catch((err) =>
           runLog.warn("could not read decisions during a run", { event: "run.wake_poll_failed", error: err }),
@@ -1887,12 +1917,12 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         });
     }, 1_500);
 
-    onAbort = () => {
-      abortedBySignal = true;
+    run.onAbort = () => {
+      run.abortedBySignal = true;
       stopping.abort();
       void root.abort(context, { background: true }).catch(() => undefined);
     };
-    deps.signal?.addEventListener("abort", onAbort, { once: true });
+    deps.signal?.addEventListener("abort", run.onAbort, { once: true });
 
     const cfgMaxMs =
       rtCfg?.max_task_runtime_seconds && rtCfg.max_task_runtime_seconds >= 30
@@ -1900,8 +1930,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         : DEFAULT_TASK_MS;
     const effectiveMaxMs = Math.min(MAX_TASK_MS, cfgMaxMs);
     const budgetMs = Math.max(1_000, Math.min(input.budgetMs ?? effectiveMaxMs, effectiveMaxMs));
-    budgetTimer = setTimeout(() => {
-      abortedByBudget = true;
+    timers.budgetTimer = setTimeout(() => {
+      run.abortedByBudget = true;
       stopping.abort();
       void root.abort(context, { background: true }).catch(() => undefined);
     }, budgetMs);
@@ -1910,7 +1940,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       let checkingUsage = false;
       let recheckUsage = false;
       const checkTokenBudget = () => {
-        if (runSettled || abortedByTokenBudget || abortedBySignal || abortedByBudget) {
+        if (run.runSettled || run.abortedByTokenBudget || run.abortedBySignal || run.abortedByBudget) {
           return;
         }
         if (checkingUsage) {
@@ -1921,11 +1951,11 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         void harness
           .usage(context)
           .then((usage) => {
-            if (runSettled || abortedByTokenBudget || abortedBySignal || abortedByBudget) {
+            if (run.runSettled || run.abortedByTokenBudget || run.abortedBySignal || run.abortedByBudget) {
               return;
             }
             if (countedTokens(usage) >= tokenBudget) {
-              abortedByTokenBudget = true;
+              run.abortedByTokenBudget = true;
               stopping.abort();
               void root.abort(context, { background: true }).catch(() => undefined);
             }
@@ -1935,10 +1965,10 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
             checkingUsage = false;
             if (
               recheckUsage &&
-              !runSettled &&
-              !abortedByTokenBudget &&
-              !abortedBySignal &&
-              !abortedByBudget
+              !run.runSettled &&
+              !run.abortedByTokenBudget &&
+              !run.abortedBySignal &&
+              !run.abortedByBudget
             ) {
               recheckUsage = false;
               checkTokenBudget();
@@ -1947,7 +1977,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       };
       const commitObs = harness.observeCommits({
         advance(pub) {
-          if (runSettled || abortedByTokenBudget) return;
+          if (run.runSettled || run.abortedByTokenBudget) return;
           const usageUpdated = pub.changes.some(
             (c) => c.type === "document" && c.kind === "change" && c.record.kind === "pi.usage",
           );
@@ -1957,7 +1987,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         },
         end() {},
       });
-      detachCommitObserver = () => commitObs.detach();
+      run.detachCommitObserver = () => commitObs.detach();
     }
 
     const freeSlots = async (): Promise<boolean> => {
@@ -1970,42 +2000,47 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
 
     const waitFor = (sent: typeof submission) =>
       new Promise<Awaited<ReturnType<typeof submission.wait>> | undefined>((resolve, reject) => {
-        onInterrupt = () => {
+        run.onInterrupt = () => {
           stopping.abort();
           reject(new RunInterrupted());
         };
-        deps.interrupted?.addEventListener("abort", onInterrupt, { once: true });
-        if (deps.interrupted?.aborted) onInterrupt();
+        deps.interrupted?.addEventListener("abort", run.onInterrupt, { once: true });
+        if (deps.interrupted?.aborted) run.onInterrupt();
         sent.wait(context).then(resolve, reject);
-        quiet = () => {
-          clearTimeout(quietTimer);
-          quietTimer = setTimeout(() => {
+        timers.quiet = () => {
+          clearTimeout(timers.quietTimer);
+          timers.quietTimer = setTimeout(() => {
             if (harness.wake().active) return;
             freeSlots().then((woke) => {
-              if (woke) quiet();
+              if (woke) timers.quiet();
               else if (!harness.wake().active) resolve(undefined);
             }, reject);
           }, 250);
         };
-        if (!harness.wake().active) quiet();
+        if (!harness.wake().active) timers.quiet();
       });
-    let settled = await waitFor(submission);
+    const outcome: {
+      settled: Awaited<ReturnType<typeof submission.wait>> | undefined;
+      keptArtifacts?: string[] | undefined;
+      correctionWarnings?: CorrectionViolation[] | undefined;
+      checkCycle: number;
+    } = { settled: await waitFor(submission), checkCycle: 0 };
     const stoppedEarly = () =>
-      abortedBySignal || deps.signal?.aborted || abortedByBudget || abortedByTokenBudget;
+      run.abortedBySignal || deps.signal?.aborted || run.abortedByBudget || run.abortedByTokenBudget;
 
-    const readSettledText = async (s: NonNullable<typeof settled> | undefined): Promise<string> => {
+    const readSettledText = async (s: NonNullable<typeof outcome.settled> | undefined): Promise<string> => {
       if (!s || s.status !== "done" || s.type !== "input" || s.answer === undefined) return "";
       const ans = s.answer;
       return answerText((await root.commit((tx) => tx.entry(AssistantEntry, ans), context))?.model?.[0]);
     };
     const drainFollowUps = async (): Promise<boolean> => {
       let ranAny = false;
-      while (pendingFollowUps.length > 0 && !stoppedEarly() && settled?.status === "done") {
+      while (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
         const nextFollowUp = pendingFollowUps.shift()!;
         const nextSettled = await waitFor(nextFollowUp);
         if (nextSettled) {
           if (nextSettled.status !== "done" || (await readSettledText(nextSettled)).trim().length > 0) {
-            settled = nextSettled;
+            outcome.settled = nextSettled;
           }
           ranAny = true;
         } else {
@@ -2015,23 +2050,19 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       return ranAny;
     };
 
-    let keptArtifacts: string[] | undefined;
-    let correctionWarnings: CorrectionViolation[] | undefined;
-    let checkCycle = 0;
-
     while (!stoppedEarly()) {
       await drainFollowUps();
 
       if (
-        checkCycle === 0 &&
-        settled?.status === "done" &&
-        settled.type === "input" &&
+        outcome.checkCycle === 0 &&
+        outcome.settled?.status === "done" &&
+        outcome.settled.type === "input" &&
         !resultSchema &&
         !task.parent_task_id &&
         !stoppedEarly() &&
-        (calculatorsFailed || taskCalculators.some((c) => c.required_for?.length))
+        (noticed.calculatorsFailed || taskCalculators.some((c) => c.required_for?.length))
       ) {
-        const first = settled;
+        const first = outcome.settled;
         const answerOf = async (s: typeof first) =>
           answerText((await root.commit((tx) => tx.entry(AssistantEntry, s.answer), context))?.model?.[0]);
         const firstText = await answerOf(first);
@@ -2046,18 +2077,18 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
           !stoppedEarly() &&
           !(correction && (await harness.snapshot(ConclaveSeen, root.id, context))?.stopped) &&
           (!correction || isWholeAnswer(await answerOf(second), firstText));
-        if (better || (!second && !stoppedEarly())) settled = second;
-        else if (!abortedBySignal && !deps.signal?.aborted) {
-          keptArtifacts = firstArtifacts;
-          abortedByBudget = false;
-          abortedByTokenBudget = false;
+        if (better || (!second && !stoppedEarly())) outcome.settled = second;
+        else if (!run.abortedBySignal && !deps.signal?.aborted) {
+          outcome.keptArtifacts = firstArtifacts;
+          run.abortedByBudget = false;
+          run.abortedByTokenBudget = false;
         }
       }
 
-      correctionWarnings = undefined;
+      outcome.correctionWarnings = undefined;
       if (
-        settled?.status === "done" &&
-        settled.type === "input" &&
+        outcome.settled?.status === "done" &&
+        outcome.settled.type === "input" &&
         !resultSchema &&
         !task.parent_task_id &&
         !isBackground &&
@@ -2069,7 +2100,7 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
             .then((r) => r.corrections)
             .catch(() => undefined)) ?? standingCorrectionsItems;
         if (liveCorrections.length > 0) {
-          const answerOf = async (s: NonNullable<typeof settled>) =>
+          const answerOf = async (s: NonNullable<typeof outcome.settled>) =>
             s.status === "done" && s.type === "input" && s.answer !== undefined
               ? answerText(
                   (await root.commit((tx) => tx.entry(AssistantEntry, s.answer), context))?.model?.[0],
@@ -2082,15 +2113,15 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
           const judgeOpts = judgeModel
             ? { models: activeModels.models, model: judgeModel, signal: stopping.signal }
             : undefined;
-          const firstText = await answerOf(settled);
+          const firstText = await answerOf(outcome.settled);
           const check1 = await checkStandingCorrections(liveCorrections, firstText, judgeOpts);
           if (check1.violated) {
-            const corrReqId = `conclave:${task.task_id}:standing-corrections:${checkCycle}`;
+            const corrReqId = `conclave:${task.task_id}:standing-corrections:${outcome.checkCycle}`;
             const alreadySent = await root
               .commit((tx) => tx.submissionByRequest(root.id, corrReqId), context)
               .catch(() => undefined);
             if (!alreadySent) {
-              clearTimeout(streamFlushTimer);
+              clearTimeout(run.streamFlushTimer);
               enqueueStream({ kind: "clear" });
               const retrySub = await root
                 .submit(
@@ -2107,60 +2138,60 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
                 const secondText = await answerOf(retried);
                 const check2 = await checkStandingCorrections(liveCorrections, secondText, judgeOpts);
                 if (isWholeAnswer(secondText, firstText)) {
-                  settled = retried;
-                  if (check2.violated) correctionWarnings = check2.violations;
+                  outcome.settled = retried;
+                  if (check2.violated) outcome.correctionWarnings = check2.violations;
                 } else {
-                  correctionWarnings = check1.violations;
+                  outcome.correctionWarnings = check1.violations;
                 }
               } else {
-                correctionWarnings = check1.violations;
+                outcome.correctionWarnings = check1.violations;
               }
             } else {
-              correctionWarnings = check1.violations;
+              outcome.correctionWarnings = check1.violations;
             }
           }
         }
       }
 
       const morePending = await inTurn(async () => {
-        if (pendingFollowUps.length > 0 && !stoppedEarly() && settled?.status === "done") {
+        if (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
           return true;
         }
         acceptingFollowUps = false;
         return false;
       });
-      if (!morePending || checkCycle >= 3) {
+      if (!morePending || outcome.checkCycle >= 3) {
         acceptingFollowUps = false;
         break;
       }
-      checkCycle += 1;
+      outcome.checkCycle += 1;
     }
 
-    runSettled = true;
-    detachCommitObserver?.();
-    detachCommitObserver = undefined;
+    run.runSettled = true;
+    run.detachCommitObserver?.();
+    run.detachCommitObserver = undefined;
 
-    if (abortedBySignal || deps.signal?.aborted) {
+    if (run.abortedBySignal || deps.signal?.aborted) {
       return { kind: "cancelled", usage: await captureUsage(false) };
     }
-    if (abortedByBudget) {
+    if (run.abortedByBudget) {
       return {
         kind: "failed",
         reason: "task exceeded its wall-clock budget",
         usage: await captureUsage(false),
       };
     }
-    if (settled?.status === "done" && settled.type === "input") {
-      if (!deps.skipFinalTaskCheck || sawTaskStopped || sawInit409) {
+    if (outcome.settled?.status === "done" && outcome.settled.type === "input") {
+      if (!deps.skipFinalTaskCheck || noticed.sawTaskStopped || noticed.sawInit409) {
         const latest = await deps.core.getTask(input.rootTaskId).catch(() => undefined);
         if (latest && latest.status === "cancelled") {
           return { kind: "cancelled", usage: await captureUsage(false) };
         }
       }
-      const settledAnswer = settled.answer;
+      const settledAnswer = outcome.settled.answer;
       const entry = await root.commit((tx) => tx.entry(AssistantEntry, settledAnswer), context);
       const seen = await harness.snapshot(ConclaveSeen, root.id, context);
-      if (seen?.stopped && !keptArtifacts) {
+      if (seen?.stopped && !outcome.keptArtifacts) {
         const reason = seen.stopped.replace(/\.$/, "");
         return {
           kind: "failed",
@@ -2169,8 +2200,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         };
       }
       const finalText = answerText(entry?.model?.[0]);
-      clearTimeout(streamFlushTimer);
-      streamFlushTimer = undefined;
+      clearTimeout(run.streamFlushTimer);
+      run.streamFlushTimer = undefined;
       coalescer.cancelEphemeral(task.root_task_id);
       if (finalText) {
         enqueueStream({
@@ -2193,20 +2224,20 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       return {
         kind: "done",
         text: finalText,
-        artifacts: keptArtifacts ?? [...(seen?.artifacts ?? [])],
+        artifacts: outcome.keptArtifacts ?? [...(seen?.artifacts ?? [])],
         usage: await captureUsage(false),
         ...(resultSchema ? { result } : {}),
-        ...(correctionWarnings?.length ? { correctionWarnings } : {}),
+        ...(outcome.correctionWarnings?.length ? { correctionWarnings: outcome.correctionWarnings } : {}),
       };
     }
-    if (abortedByTokenBudget && tokenBudget !== null) {
+    if (run.abortedByTokenBudget && tokenBudget !== null) {
       return {
         kind: "failed",
         reason: tokenBudgetReason(tokenBudget),
         usage: await captureUsage(true),
       };
     }
-    if (!settled) {
+    if (!outcome.settled) {
       if (tokenBudget !== null) {
         try {
           const currentUsage = await harness.usage(context);
@@ -2226,8 +2257,8 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
           ({ record: { state } }) =>
             state.status === "sleeping" && state.signals?.some((s) => s.signal === signal),
         ).length;
-      clearTimeout(streamFlushTimer);
-      streamFlushTimer = undefined;
+      clearTimeout(run.streamFlushTimer);
+      run.streamFlushTimer = undefined;
       enqueueStream({ kind: "clear" });
       await coalescer.drain();
       return {
@@ -2237,7 +2268,10 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
         pendingQuestions: waitingOn(QuestionSettled.name),
       };
     }
-    const { reason = settled.status, detail } = settled as { reason?: string; detail?: unknown };
+    const { reason = outcome.settled.status, detail } = outcome.settled as {
+      reason?: string;
+      detail?: unknown;
+    };
     const ran =
       (await harness.snapshot(AgentDoc, root.id, context).catch(() => undefined))?.model ?? rootModel;
     return {
@@ -2246,18 +2280,18 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
       usage: await captureUsage(false),
     };
   } finally {
-    runSettled = true;
-    if (onAbort) deps.signal?.removeEventListener("abort", onAbort);
-    if (onInterrupt) deps.interrupted?.removeEventListener("abort", onInterrupt);
-    quiet = () => {};
-    clearTimeout(quietTimer);
-    clearTimeout(budgetTimer);
-    clearTimeout(streamFlushTimer);
-    clearInterval(steerTimer);
-    clearInterval(wakeTimer);
+    run.runSettled = true;
+    if (run.onAbort) deps.signal?.removeEventListener("abort", run.onAbort);
+    if (run.onInterrupt) deps.interrupted?.removeEventListener("abort", run.onInterrupt);
+    timers.quiet = () => {};
+    clearTimeout(timers.quietTimer);
+    clearTimeout(timers.budgetTimer);
+    clearTimeout(run.streamFlushTimer);
+    clearInterval(timers.steerTimer);
+    clearInterval(timers.wakeTimer);
     clearInterval(renew);
-    detachCommitObserver?.();
-    detachObserver?.();
+    run.detachCommitObserver?.();
+    run.detachObserver?.();
     try {
       const closed = harness.close(context);
       if (deps.interrupted?.aborted) {
