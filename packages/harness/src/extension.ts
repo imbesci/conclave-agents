@@ -20,6 +20,7 @@ import {
   type ModelRef,
   type PromptSection,
   section,
+  type SignalKey,
   type SubmissionId,
   type SubmissionNotify,
   SubmissionSettled,
@@ -1628,88 +1629,7 @@ async function finishDelegation({
     status: StepStatus,
     info?: StepLogInfo,
   ) => { pushed: Promise<void> | undefined; saved: Promise<void> | undefined } | undefined;
-  settled: {
-    readonly kind: "value";
-    readonly value:
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "input" } & {
-          readonly status: "done";
-          readonly entry: EntryId;
-          readonly answer: EntryId;
-          readonly reason?: never;
-          readonly detail?: never;
-        } & { readonly status: "done" | "unanswered" })
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "input" } & {
-          readonly status: "unanswered";
-          readonly entry?: EntryId;
-          readonly answer?: never;
-          readonly reason: string;
-          readonly detail?: JsonValue;
-        } & { readonly status: "done" | "unanswered" })
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "write" } & {
-          readonly status: "done";
-          readonly entry: EntryId;
-          readonly answer?: never;
-          readonly reason?: never;
-          readonly detail?: never;
-        } & { readonly status: "done" | "unanswered" })
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "write" } & {
-          readonly status: "unanswered";
-          readonly entry?: never;
-          readonly answer?: never;
-          readonly reason: string;
-          readonly detail?: JsonValue;
-        } & { readonly status: "done" | "unanswered" })
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "continue" } & {
-          readonly status: "done";
-          readonly entry?: never;
-          readonly answer: EntryId;
-          readonly reason?: never;
-          readonly detail?: never;
-        } & { readonly status: "done" | "unanswered" })
-      | ({
-          readonly trace?: TelemetryCarrier;
-          readonly id: SubmissionId;
-          readonly conversationId: ConversationId;
-          readonly requestId?: string;
-          readonly notify?: SubmissionNotify;
-        } & { readonly type: "continue" } & {
-          readonly status: "unanswered";
-          readonly entry?: never;
-          readonly answer?: never;
-          readonly reason: string;
-          readonly detail?: JsonValue;
-        } & { readonly status: "done" | "unanswered" });
-  };
+  settled: { readonly value: unknown };
 }) {
   const record = settled.value as {
     status: string;
@@ -1809,18 +1729,7 @@ function toolsToPreload({
   childTools,
 }: {
   fullNames: ReadonlyMap<string, string>;
-  args: {
-    title: string;
-    task: string;
-    seed_paths?: string[] | undefined;
-    allowed_tools?: string[] | undefined;
-    deliverables?: string[] | undefined;
-    effort?: "low" | "medium" | "high" | undefined;
-    size?: "medium" | "small" | "large" | undefined;
-    preload_tools?: string[] | undefined;
-    model?: string | undefined;
-    continue?: string | undefined;
-  };
+  args: DelegateArgs;
   followUp: string | undefined;
   notes: string[];
   lead: Readonly<AgentState> | undefined;
@@ -1857,6 +1766,409 @@ function toolsToPreload({
   return loadedTools;
 }
 
+type DelegateArgs = {
+  title: string;
+  task: string;
+  seed_paths?: string[] | undefined;
+  allowed_tools?: string[] | undefined;
+  deliverables?: string[] | undefined;
+  effort?: "low" | "medium" | "high" | undefined;
+  size?: "medium" | "small" | "large" | undefined;
+  preload_tools?: string[] | undefined;
+  model?: string | undefined;
+  continue?: string | undefined;
+};
+
+type DelegateProgress = { childTaskId: string | undefined; startedAt: string | undefined };
+
+async function narrowAllowedTools({
+  fullNames,
+  api,
+  context,
+  progress,
+  seedPaths,
+  named,
+  allowedTools,
+  allows,
+  deliverables,
+  followUp,
+  refuse,
+}: {
+  fullNames: ReadonlyMap<string, string>;
+  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
+  context: Context;
+  progress: DelegateProgress;
+  seedPaths: string[];
+  named: string[];
+  allowedTools: string[] | undefined;
+  allows: (tool: string) => boolean;
+  deliverables: string[];
+  followUp: string | undefined;
+  refuse: (
+    error: string,
+    advice: string,
+  ) => Promise<{ output: { type: "text"; text: string }[]; isError: boolean }>;
+}): Promise<
+  | { output: { type: "text"; text: string }[]; isError: boolean }
+  | {
+      kind: "sleep";
+      signals: SignalKey<{ granted: boolean }>[];
+      checkpoint: { phase: "queued"; slotKey: string; attempt: number };
+    }
+  | {
+      kind: "sleep";
+      signals: SignalKey<
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "input" } & {
+            readonly status: "done";
+            readonly entry: EntryId;
+            readonly answer: EntryId;
+            readonly reason?: never;
+            readonly detail?: never;
+          } & { readonly status: "done" | "unanswered" })
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "input" } & {
+            readonly status: "unanswered";
+            readonly entry?: EntryId;
+            readonly answer?: never;
+            readonly reason: string;
+            readonly detail?: JsonValue;
+          } & { readonly status: "done" | "unanswered" })
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "write" } & {
+            readonly status: "done";
+            readonly entry: EntryId;
+            readonly answer?: never;
+            readonly reason?: never;
+            readonly detail?: never;
+          } & { readonly status: "done" | "unanswered" })
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "write" } & {
+            readonly status: "unanswered";
+            readonly entry?: never;
+            readonly answer?: never;
+            readonly reason: string;
+            readonly detail?: JsonValue;
+          } & { readonly status: "done" | "unanswered" })
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "continue" } & {
+            readonly status: "done";
+            readonly entry?: never;
+            readonly answer: EntryId;
+            readonly reason?: never;
+            readonly detail?: never;
+          } & { readonly status: "done" | "unanswered" })
+        | ({
+            readonly trace?: TelemetryCarrier;
+            readonly id: SubmissionId;
+            readonly conversationId: ConversationId;
+            readonly requestId?: string;
+            readonly notify?: SubmissionNotify;
+          } & { readonly type: "continue" } & {
+            readonly status: "unanswered";
+            readonly entry?: never;
+            readonly answer?: never;
+            readonly reason: string;
+            readonly detail?: JsonValue;
+          } & { readonly status: "done" | "unanswered" })
+      >[];
+      checkpoint: {
+        notes?: string[] | undefined;
+        childTaskId: string;
+        conversationId: string;
+        startedAt: string;
+        phase?: undefined;
+        slotKey?: undefined;
+        attempt?: undefined;
+      };
+    }
+  | undefined
+> {
+  if (named.length && !progress.childTaskId && !followUp) {
+    const enabled = (await api.snapshot(AgentDoc, api.conversationId, context))?.tools;
+    const has = new Set((Array.isArray(enabled) ? enabled : []).map((name) => fullNames.get(name) ?? name));
+    if ([...has].some((tool) => tool.startsWith("sandbox."))) has.add("sandbox.seed_from_parent");
+    const unavailable = named.filter(
+      (n) => ![...has].some((tool) => toolMatches(toolPattern(n, fullNames), tool)),
+    );
+    if (unavailable.length) {
+      return refuse(
+        `allowed_tools names tools you don't have: ${clipLog(unavailable.join(", "), 300)}.`,
+        "No subagent was started. Name only tools of your own, like store1.search or sandbox.*, or leave allowed_tools out.",
+      );
+    }
+  }
+  if (
+    seedPaths.length &&
+    allowedTools?.some((p) => p.startsWith("sandbox.")) &&
+    !allows("sandbox.seed_from_parent")
+  ) {
+    allowedTools.push("sandbox.seed_from_parent");
+  }
+  if (
+    deliverables.length &&
+    allowedTools?.some((p) => p.startsWith("sandbox.")) &&
+    !allows("sandbox.export")
+  ) {
+    allowedTools.push("sandbox.export");
+  }
+  return undefined;
+}
+
+async function reopenSubagent({
+  deps,
+  api,
+  context,
+  delegateId,
+  progress,
+  followUp,
+  refuse,
+  child,
+}: {
+  deps: Deps;
+  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
+  context: Context;
+  delegateId: string;
+  progress: DelegateProgress;
+  followUp: string | undefined;
+  refuse: (
+    error: string,
+    advice: string,
+  ) => Promise<{ output: { type: "text"; text: string }[]; isError: boolean }>;
+  child: DelegateChild | undefined;
+}) {
+  if (followUp) {
+    progress.childTaskId = followUp;
+    const free = await api.commit(async (tx) => {
+      const { byTask } = await tx.doc(ConclaveSubagents, api.conversationId);
+      const last = byTask[followUp]!;
+      if (last.delegateId !== delegateId) {
+        const status = (await tx.task(Number(last.delegateId) as TaskId))?.state.status;
+        if (status && status !== "terminal" && status !== "completing") return false;
+        last.delegateId = delegateId;
+      }
+      return true;
+    }, context);
+    if (!free) {
+      return {
+        outcome: await refuse(
+          "This subagent is already at work on another follow-up.",
+          "Wait for that one, or start a new subagent.",
+        ),
+      };
+    }
+    try {
+      const task = await deps.core.reopenTask(followUp);
+      child = { taskId: task.task_id, scope: task.scope ?? [] };
+    } catch (err) {
+      if (!(err instanceof CoreHttpError) || err.status >= 500) throw err;
+      return {
+        outcome: await refuse(
+          `This subagent can't go on: ${clipLog(err.message, 200)}.`,
+          "Start a new one, and give it what it needs from the first one's answer and files.",
+        ),
+      };
+    }
+  }
+  return { child };
+}
+
+function chooseChildModel({
+  deps,
+  pool,
+  args,
+  api,
+  followUp,
+  notes,
+  lead,
+  previous,
+}: {
+  deps: Deps;
+  pool: PoolModel[];
+  args: DelegateArgs;
+  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
+  followUp: string | undefined;
+  notes: string[];
+  lead: Readonly<AgentState> | undefined;
+  previous: Readonly<AgentState> | undefined;
+}): { childModel: ModelRef | undefined; childThinking: ThinkingLevel | undefined } {
+  let childModel: ModelRef | undefined;
+  const wantedModel = args.model?.trim();
+  if (wantedModel) {
+    const found = pool.find((m) => m.id === wantedModel);
+    const enabled = found && (deps.isEnabledModel?.(wantedModel) ?? true);
+    if (enabled && api.models.getModel(found.provider, found.id)) {
+      childModel = { provider: found.provider, modelId: found.id };
+    } else {
+      notes.push(
+        `model ${clipLog(wantedModel, 100)} is not available, so ${followUp ? "the subagent kept its own" : "yours was used"}`,
+      );
+    }
+  } else if ((args as { model_tier?: unknown }).model_tier === "fast") {
+    childModel = deps.modelForTier?.("specialist");
+  }
+  const usedModel = childModel ?? previous?.model ?? lead?.model;
+  const modelInfo = usedModel && api.models.getModel(usedModel.provider, usedModel.modelId);
+  let childThinking: ThinkingLevel | undefined;
+  if (args.effort && modelInfo) {
+    childThinking = resolveEffort(modelInfo, args.effort, deps.requestedThinking);
+    if (childThinking !== args.effort)
+      notes.push(`effort ${args.effort} was not possible, so ${childThinking} was used`);
+  } else if (usedModel && (childModel || !followUp)) {
+    childThinking = deps.thinkingLevelForRole?.(SUBAGENT, usedModel);
+  }
+  return { childModel, childThinking };
+}
+
+async function openChildConversation({
+  deps,
+  search,
+  args,
+  api,
+  context,
+  parent,
+  delegateId,
+  progress,
+  title,
+  argsPreview,
+  deliverables,
+  before,
+  def,
+  earlier,
+  previous,
+  childModel,
+  childThinking,
+  childTools,
+  loadedTools,
+  searches,
+}: {
+  deps: Deps;
+  search: ToolRegistration;
+  args: DelegateArgs;
+  api: ToolExecutionApi<JsonValue, DelegateCheckpoint>;
+  context: Context;
+  parent: Readonly<ConclaveTaskDoc>;
+  delegateId: string;
+  progress: DelegateProgress;
+  title: string;
+  argsPreview: string;
+  deliverables: string[];
+  before: { conversationId: string; delegateId: string; withheld?: boolean } | undefined;
+  def: AgentDefinition;
+  earlier: ConversationId | undefined;
+  previous: Readonly<AgentState> | undefined;
+  childModel: ModelRef | undefined;
+  childThinking: ThinkingLevel | undefined;
+  childTools: ToolRegistration[];
+  loadedTools: ToolRegistration[];
+  searches: boolean | undefined;
+}) {
+  const conversationId = await api.commit(async (tx) => {
+    const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
+    if (existing !== undefined) return existing.id;
+    const ownership = { kind: "task", taskId: api.taskId } as const;
+    const at = earlier && (await tx.latestEntryId(earlier));
+    const created =
+      earlier && at !== undefined
+        ? await tx.forkConversation(earlier, at, { ownership })
+        : await tx.createConversation({ ownership });
+    Object.assign(await tx.doc(ConclaveTask, created.id), {
+      ...parent,
+      taskId: progress.childTaskId,
+      rootTaskId: parent.rootTaskId || parent.taskId,
+      role: SUBAGENT,
+      parentTaskId: parent.taskId,
+      delegateTaskId: delegateId,
+      title,
+      brief: argsPreview,
+      startedAt: progress.startedAt,
+      ...(deliverables.length ? { deliverables } : {}),
+    });
+    const size = turnsFor(args.size, def.maxTurns, deps.maxSubagentTurns);
+    if (earlier) {
+      const seen = await tx.doc(ConclaveSeen, earlier);
+      await addSeen(tx, created.id, {
+        labelIds: seen.labelIds,
+        ...(before!.withheld ? { artifacts: seen.artifacts, files: seen.files } : {}),
+      });
+      await configure(tx, created.id, {
+        ...(childModel ? { model: childModel } : {}),
+        ...(childThinking ? { thinkingLevel: childThinking } : {}),
+        ...(loadedTools.length && !Array.isArray(previous?.modelTools)
+          ? { modelTools: { add: loadedTools } }
+          : {}),
+        maxTurns: size,
+      });
+      return created.id;
+    }
+    const childInstructions = (
+      deps.instructionsForRole ? deps.instructionsForRole(SUBAGENT) : def.instructions
+    ).trim();
+    await configure(tx, created.id, {
+      ...(childModel ? { model: childModel } : {}),
+      ...(childThinking ? { thinkingLevel: childThinking } : {}),
+      tools: searches ? [...childTools, search] : childTools,
+      ...(deps.deferTools ? { modelTools: searches ? { add: loadedTools } : childTools } : {}),
+      ...(childInstructions ? { instructions: childInstructions } : {}),
+      maxTurns: size,
+    });
+    return created.id;
+  }, context);
+  return conversationId;
+}
+
+function cancelDelegation(deps: Deps, max: number) {
+  return async (
+    args: DelegateArgs,
+    api: ToolExecutionApi<JsonValue, DelegateCheckpoint>,
+    context: Context,
+  ) => {
+    await api.commit((tx) => releaseSlot(tx, max, String(api.taskId)), context);
+    const lead = await api.snapshot(ConclaveTask, api.conversationId, context);
+    if (!lead?.taskId) return;
+    const started = api.checkpoint && "childTaskId" in api.checkpoint ? api.checkpoint : undefined;
+    await recordDelegateStep(
+      deps,
+      lead,
+      {
+        piTaskId: String(api.taskId),
+        role: SUBAGENT,
+        title: shortTitle(args.title),
+        childTaskId: started?.childTaskId,
+        argsPreview: clipLog(args.task, 200),
+        startedAt: started?.startedAt,
+      },
+      "failed",
+      { error: "Stopped before it finished." },
+    ).saved;
+  };
+}
+
 function delegateTool(
   deps: Deps,
   toolsFor: (role: string, scope?: readonly string[]) => ToolRegistration[],
@@ -1880,8 +2192,8 @@ function delegateTool(
       const delegateId = String(api.taskId);
       const queued = api.checkpoint && "phase" in api.checkpoint ? api.checkpoint : undefined;
       const started = api.checkpoint && "childTaskId" in api.checkpoint ? api.checkpoint : undefined;
-      let childTaskId = started?.childTaskId;
-      let startedAt = started?.startedAt;
+      const progress: DelegateProgress = { childTaskId: started?.childTaskId, startedAt: started?.startedAt };
+
       const title = shortTitle(args.title);
       const argsPreview = clipLog(args.task, 200);
       const recordStep = (status: StepStatus, info: StepLogInfo = {}) =>
@@ -1889,7 +2201,14 @@ function delegateTool(
           ? recordDelegateStep(
               deps,
               parent,
-              { piTaskId: delegateId, role: SUBAGENT, title, childTaskId, argsPreview, startedAt },
+              {
+                piTaskId: delegateId,
+                role: SUBAGENT,
+                title,
+                childTaskId: progress.childTaskId,
+                argsPreview,
+                startedAt: progress.startedAt,
+              },
               status,
               info,
             )
@@ -1922,14 +2241,15 @@ function delegateTool(
         await api.commit((tx) => releaseSlot(tx, max, delegateId), context);
         const step = recordStep("failed", { error });
         await step?.pushed;
-        if (childTaskId && !followUp) await deps.core.setStatus(childTaskId, "failed").catch(() => undefined);
+        if (progress.childTaskId && !followUp)
+          await deps.core.setStatus(progress.childTaskId, "failed").catch(() => undefined);
         await step?.saved;
         return { output: text(`${error} ${advice}`), isError: true };
       };
 
       let child = await api.memo<DelegateChild>("conclave.delegate.child", context);
       const olderTaskId = child ? undefined : await api.memo<string>("conclave.delegate.task", context);
-      childTaskId = child?.taskId ?? olderTaskId;
+      progress.childTaskId = child?.taskId ?? olderTaskId;
       const before = followUp
         ? (await api.snapshot(ConclaveSubagents, api.conversationId, context))?.byTask[followUp]
         : undefined;
@@ -1941,36 +2261,20 @@ function delegateTool(
       }
       if (followUp && named.length)
         notes.push("allowed_tools was ignored: a subagent keeps the tools it started with");
-      if (named.length && !childTaskId && !followUp) {
-        const enabled = (await api.snapshot(AgentDoc, api.conversationId, context))?.tools;
-        const has = new Set(
-          (Array.isArray(enabled) ? enabled : []).map((name) => fullNames.get(name) ?? name),
-        );
-        if ([...has].some((tool) => tool.startsWith("sandbox."))) has.add("sandbox.seed_from_parent");
-        const unavailable = named.filter(
-          (n) => ![...has].some((tool) => toolMatches(toolPattern(n, fullNames), tool)),
-        );
-        if (unavailable.length) {
-          return refuse(
-            `allowed_tools names tools you don't have: ${clipLog(unavailable.join(", "), 300)}.`,
-            "No subagent was started. Name only tools of your own, like store1.search or sandbox.*, or leave allowed_tools out.",
-          );
-        }
-      }
-      if (
-        seedPaths.length &&
-        allowedTools?.some((p) => p.startsWith("sandbox.")) &&
-        !allows("sandbox.seed_from_parent")
-      ) {
-        allowedTools.push("sandbox.seed_from_parent");
-      }
-      if (
-        deliverables.length &&
-        allowedTools?.some((p) => p.startsWith("sandbox.")) &&
-        !allows("sandbox.export")
-      ) {
-        allowedTools.push("sandbox.export");
-      }
+      const decided = await narrowAllowedTools({
+        fullNames,
+        api,
+        context,
+        progress,
+        seedPaths,
+        named,
+        allowedTools,
+        allows,
+        deliverables,
+        followUp,
+        refuse,
+      });
+      if (decided !== undefined) return decided;
 
       const attempt = (queued?.attempt ?? 0) + 1;
       const slotKey = await api.commit(
@@ -1988,36 +2292,19 @@ function delegateTool(
 
       try {
         const def = agent(SUBAGENT);
-        if (followUp) {
-          childTaskId = followUp;
-          const free = await api.commit(async (tx) => {
-            const { byTask } = await tx.doc(ConclaveSubagents, api.conversationId);
-            const last = byTask[followUp]!;
-            if (last.delegateId !== delegateId) {
-              const status = (await tx.task(Number(last.delegateId) as TaskId))?.state.status;
-              if (status && status !== "terminal" && status !== "completing") return false;
-              last.delegateId = delegateId;
-            }
-            return true;
-          }, context);
-          if (!free) {
-            return await refuse(
-              "This subagent is already at work on another follow-up.",
-              "Wait for that one, or start a new subagent.",
-            );
-          }
-          try {
-            const task = await deps.core.reopenTask(followUp);
-            child = { taskId: task.task_id, scope: task.scope ?? [] };
-          } catch (err) {
-            if (!(err instanceof CoreHttpError) || err.status >= 500) throw err;
-            return await refuse(
-              `This subagent can't go on: ${clipLog(err.message, 200)}.`,
-              "Start a new one, and give it what it needs from the first one's answer and files.",
-            );
-          }
-        }
-        startedAt = await api.memo(
+        const reopenSubagentResult = await reopenSubagent({
+          deps,
+          api,
+          context,
+          delegateId,
+          progress,
+          followUp,
+          refuse,
+          child,
+        });
+        if (reopenSubagentResult.outcome) return reopenSubagentResult.outcome;
+        child = reopenSubagentResult.child;
+        progress.startedAt = await api.memo(
           "conclave.delegate.started_at",
           new Date(api.now()).toISOString(),
           context,
@@ -2033,7 +2320,7 @@ function delegateTool(
           );
         }
         const childScope = child.scope;
-        childTaskId = child.taskId;
+        progress.childTaskId = child.taskId;
         if (!childScope.length) {
           return await refuse(
             named.length
@@ -2051,31 +2338,16 @@ function delegateTool(
         const lead = await api.snapshot(AgentDoc, api.conversationId, context);
         const earlier = before && (Number(before.conversationId) as ConversationId);
         const previous = earlier ? await api.snapshot(AgentDoc, earlier, context) : undefined;
-        let childModel: ModelRef | undefined;
-        const wantedModel = args.model?.trim();
-        if (wantedModel) {
-          const found = pool.find((m) => m.id === wantedModel);
-          const enabled = found && (deps.isEnabledModel?.(wantedModel) ?? true);
-          if (enabled && api.models.getModel(found.provider, found.id)) {
-            childModel = { provider: found.provider, modelId: found.id };
-          } else {
-            notes.push(
-              `model ${clipLog(wantedModel, 100)} is not available, so ${followUp ? "the subagent kept its own" : "yours was used"}`,
-            );
-          }
-        } else if ((args as { model_tier?: unknown }).model_tier === "fast") {
-          childModel = deps.modelForTier?.("specialist");
-        }
-        const usedModel = childModel ?? previous?.model ?? lead?.model;
-        const modelInfo = usedModel && api.models.getModel(usedModel.provider, usedModel.modelId);
-        let childThinking: ThinkingLevel | undefined;
-        if (args.effort && modelInfo) {
-          childThinking = resolveEffort(modelInfo, args.effort, deps.requestedThinking);
-          if (childThinking !== args.effort)
-            notes.push(`effort ${args.effort} was not possible, so ${childThinking} was used`);
-        } else if (usedModel && (childModel || !followUp)) {
-          childThinking = deps.thinkingLevelForRole?.(SUBAGENT, usedModel);
-        }
+        const { childModel, childThinking } = chooseChildModel({
+          deps,
+          pool,
+          args,
+          api,
+          followUp,
+          notes,
+          lead,
+          previous,
+        });
         const childTools = forRun(toolsFor(SUBAGENT, childScope), "child").filter((t) =>
           followUp
             ? !Array.isArray(previous?.tools) || previous.tools.includes(t.name)
@@ -2085,58 +2357,32 @@ function delegateTool(
         const loadedTools = toolsToPreload({ fullNames, args, followUp, notes, lead, previous, childTools });
         const searches =
           deps.deferTools && childTools.length > MAX_EAGER_CHILD_TOOLS && childTools.some((t) => t.deferred);
-        const conversationId = await api.commit(async (tx) => {
-          const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-          if (existing !== undefined) return existing.id;
-          const ownership = { kind: "task", taskId: api.taskId } as const;
-          const at = earlier && (await tx.latestEntryId(earlier));
-          const created =
-            earlier && at !== undefined
-              ? await tx.forkConversation(earlier, at, { ownership })
-              : await tx.createConversation({ ownership });
-          Object.assign(await tx.doc(ConclaveTask, created.id), {
-            ...parent,
-            taskId: childTaskId,
-            rootTaskId: parent.rootTaskId || parent.taskId,
-            role: SUBAGENT,
-            parentTaskId: parent.taskId,
-            delegateTaskId: delegateId,
-            title,
-            brief: argsPreview,
-            startedAt,
-            ...(deliverables.length ? { deliverables } : {}),
-          });
-          const size = turnsFor(args.size, def.maxTurns, deps.maxSubagentTurns);
-          if (earlier) {
-            const seen = await tx.doc(ConclaveSeen, earlier);
-            await addSeen(tx, created.id, {
-              labelIds: seen.labelIds,
-              ...(before.withheld ? { artifacts: seen.artifacts, files: seen.files } : {}),
-            });
-            await configure(tx, created.id, {
-              ...(childModel ? { model: childModel } : {}),
-              ...(childThinking ? { thinkingLevel: childThinking } : {}),
-              ...(loadedTools.length && !Array.isArray(previous?.modelTools)
-                ? { modelTools: { add: loadedTools } }
-                : {}),
-              maxTurns: size,
-            });
-            return created.id;
-          }
-          const childInstructions = (
-            deps.instructionsForRole ? deps.instructionsForRole(SUBAGENT) : def.instructions
-          ).trim();
-          await configure(tx, created.id, {
-            ...(childModel ? { model: childModel } : {}),
-            ...(childThinking ? { thinkingLevel: childThinking } : {}),
-            tools: searches ? [...childTools, search] : childTools,
-            ...(deps.deferTools ? { modelTools: searches ? { add: loadedTools } : childTools } : {}),
-            ...(childInstructions ? { instructions: childInstructions } : {}),
-            maxTurns: size,
-          });
-          return created.id;
-        }, context);
-        await api.details({ childTaskId, conversationId: String(conversationId) }, context);
+        const conversationId = await openChildConversation({
+          deps,
+          search,
+          args,
+          api,
+          context,
+          parent,
+          delegateId,
+          progress,
+          title,
+          argsPreview,
+          deliverables,
+          before,
+          def,
+          earlier,
+          previous,
+          childModel,
+          childThinking,
+          childTools,
+          loadedTools,
+          searches,
+        });
+        await api.details(
+          { childTaskId: progress.childTaskId, conversationId: String(conversationId) },
+          context,
+        );
         const conversation = await api.conversation(conversationId, context);
         if (!conversation) throw new Error("Could not open the delegate's conversation.");
         await conversation.submit(
@@ -2157,9 +2403,9 @@ function delegateTool(
           kind: "sleep" as const,
           signals: [SubmissionSettled.key("answered")],
           checkpoint: {
-            childTaskId,
+            childTaskId: progress.childTaskId,
             conversationId: String(conversationId),
-            startedAt,
+            startedAt: progress.startedAt,
             ...(notes.length ? { notes } : {}),
           },
         };
@@ -2173,26 +2419,7 @@ function delegateTool(
         throw err;
       }
     },
-    cancel: async (args, api, context) => {
-      await api.commit((tx) => releaseSlot(tx, max, String(api.taskId)), context);
-      const lead = await api.snapshot(ConclaveTask, api.conversationId, context);
-      if (!lead?.taskId) return;
-      const started = api.checkpoint && "childTaskId" in api.checkpoint ? api.checkpoint : undefined;
-      await recordDelegateStep(
-        deps,
-        lead,
-        {
-          piTaskId: String(api.taskId),
-          role: SUBAGENT,
-          title: shortTitle(args.title),
-          childTaskId: started?.childTaskId,
-          argsPreview: clipLog(args.task, 200),
-          startedAt: started?.startedAt,
-        },
-        "failed",
-        { error: "Stopped before it finished." },
-      ).saved;
-    },
+    cancel: cancelDelegation(deps, max),
   });
 }
 

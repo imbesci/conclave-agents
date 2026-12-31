@@ -12,9 +12,11 @@ import {
   type EntryId,
   Harness,
   type ModelRef,
+  type Registry,
   ROOT_CONVERSATION_ID,
   type Storage,
   type TaskId,
+  type ToolRegistration,
   UsageDoc,
   type UsageState,
   type Wake,
@@ -26,6 +28,7 @@ import {
   CoreHttpError,
   MintDenied,
   type CoreClient,
+  type RuntimeConfigSnapshot,
   type RuntimeConnectorConfig,
   type RuntimeMemoryEntry,
   type TaskCalculatorCatalogItem,
@@ -52,6 +55,7 @@ import {
   ConclaveTask,
   conclaveExtension,
   forRun,
+  type ConclaveExtension,
 } from "./extension.ts";
 import { defaultThinkingForRole, type PoolModel } from "./delegation.ts";
 import { answerWithMessage, isPassing, QuestionSettled } from "./questions.ts";
@@ -2708,6 +2712,427 @@ async function closeRun({
   }
 }
 
+function describeRoom({
+  noticed,
+  rtCfg,
+  roomFiles,
+  taskSkills,
+  taskCalculators,
+  taskSlidePacks,
+  historyRes,
+  memoryPack,
+  pinnedMemRes,
+}: {
+  noticed: NoticedOnTheWay;
+  rtCfg: RuntimeConfigSnapshot | undefined;
+  roomFiles:
+    | never[]
+    | {
+        artifact_id: string;
+        name: string;
+        kind: string;
+        size_bytes: number | null;
+        page_count: number | null;
+        uploaded_by: string | null;
+        meta?: Record<string, unknown>;
+        text_state?: string;
+        notice?: string;
+      }[];
+  taskSkills:
+    | never[]
+    | {
+        skill_id: string;
+        slug: string;
+        scope: string;
+        kind: string;
+        name: string;
+        description: string;
+        preferred_role: string;
+        tags: string[];
+      }[];
+  taskCalculators: TaskCalculatorCatalogItem[];
+  taskSlidePacks: TaskSlidePackCatalogItem[];
+  historyRes:
+    | {
+        turns: {
+          message_id: string;
+          role: "user" | "assistant";
+          author: string;
+          author_name: string;
+          text: string;
+          created_at: string;
+          trusted_requester?: boolean;
+          is_steer?: boolean;
+          to_people?: boolean;
+        }[];
+        truncated: boolean;
+        earlier_messages_hidden?: boolean;
+      }
+    | { turns: never[]; truncated: boolean; earlier_messages_hidden: boolean };
+  memoryPack: TaskMemoryContextPack | undefined;
+  pinnedMemRes: {
+    memories: {
+      memory_id: string;
+      title: string;
+      body: string;
+      created_by: string;
+      created_by_name?: string;
+      created_at?: string;
+    }[];
+    total_count: number;
+    truncated: boolean;
+  };
+}) {
+  const roomFilesSummary = describeRoomFiles(roomFiles);
+
+  const pinnedMemoriesSummary = describePinnedMemories(pinnedMemRes);
+
+  const activeDirectivesSummary = describeActiveDirectives(memoryPack, formatDirectiveLine);
+
+  const memoryDirectorySummary = describeMemoryDirectory(memoryPack);
+
+  const { standingCorrectionsItems, standingCorrectionsList, standingCorrectionsSummary } =
+    describeStandingCorrections(memoryPack);
+
+  const { recalledDirectivesSummary, recalledMemoriesSummary } = describeRecalledMemories(
+    memoryPack,
+    formatMemoryLine,
+    formatDirectiveLine,
+  );
+
+  const skillsSummary = describeSkills(taskSkills);
+
+  const calculatorsText = calculatorsSummary(taskCalculators, oneLine);
+  const calculatorRulesText = calculatorRules(taskCalculators, oneLine, noticed.calculatorsFailed);
+  const slidePacksText = slidePacksSummary(taskSlidePacks, oneLine);
+  const slidePackRulesText = slidePackRules(taskSlidePacks, oneLine);
+
+  const conversationHistorySummary = describeConversationHistory(historyRes);
+  const extraReplaySafe = rtCfg?.replay_safe_tools?.length ? new Set(rtCfg.replay_safe_tools) : undefined;
+  return {
+    roomFilesSummary,
+    pinnedMemoriesSummary,
+    activeDirectivesSummary,
+    memoryDirectorySummary,
+    standingCorrectionsItems,
+    standingCorrectionsList,
+    standingCorrectionsSummary,
+    recalledDirectivesSummary,
+    recalledMemoriesSummary,
+    skillsSummary,
+    calculatorsText,
+    calculatorRulesText,
+    slidePacksText,
+    slidePackRulesText,
+    conversationHistorySummary,
+    extraReplaySafe,
+  };
+}
+
+async function openHarness({
+  input,
+  context,
+  deps,
+  def,
+  dir,
+  rtCfg,
+  activeModels,
+  effectiveProvider,
+  resolvedOpenRouterKey,
+  choice,
+  registry,
+  lease,
+  releaseEarly,
+  onWake,
+}: {
+  input: RunInput;
+  context: Context;
+  deps: RunDeps;
+  def: AgentDefinition;
+  dir: string;
+  rtCfg: RuntimeConfigSnapshot | undefined;
+  activeModels: ConclaveModels;
+  effectiveProvider: string;
+  resolvedOpenRouterKey: string;
+  choice: ModelChoice;
+  registry: Registry<ToolRegistration>;
+  lease: Lease;
+  releaseEarly: () => Promise<void>;
+  onWake: (wake: Wake) => void;
+}) {
+  let harness: Harness;
+  try {
+    const decided = await prepareResume({
+      input,
+      dir,
+      rtCfg,
+      activeModels,
+      effectiveProvider,
+      resolvedOpenRouterKey,
+      choice,
+      releaseEarly,
+    });
+    if (decided !== undefined) return { outcome: decided satisfies RunOutcome };
+
+    const storage = fenced(
+      await (deps.openStorage ?? ((d) => openNodeJsonlStorage(d, context, { fsync: true })))(dir),
+      lease,
+    );
+    harness = await Harness.open(
+      storage,
+      {
+        models: activeModels.models,
+        registry,
+        onWake,
+        identity: { attribution: null },
+        telemetry: otelTelemetry(),
+        settings: {
+          toolExecution: "parallel",
+          retry: { maxRetries: 3 },
+          stream: { cacheRetention: resolveCacheRetentionSetting(def.role) },
+          progress: { persistWithinMs: Infinity },
+        },
+      },
+      context,
+    );
+  } catch (err) {
+    await releaseEarly();
+    throw err;
+  }
+  return { harness };
+}
+
+async function openRootConversation({
+  input,
+  context,
+  task,
+  isWorkflow,
+  def,
+  rtCfg,
+  choice,
+  resolveThinkingLevelForRole,
+  precheckedRootModel,
+  useDeferredDiscovery,
+  resolveInstructionsForRole,
+  conclave,
+  harness,
+}: {
+  input: RunInput;
+  context: Context;
+  task: TaskRecord;
+  isWorkflow: boolean;
+  def: AgentDefinition;
+  rtCfg: RuntimeConfigSnapshot | undefined;
+  choice: ModelChoice;
+  resolveThinkingLevelForRole: (role: string, ref: ModelRef) => ThinkingLevel | undefined;
+  precheckedRootModel: ModelRef;
+  useDeferredDiscovery: boolean;
+  resolveInstructionsForRole: (role: string) => string;
+  conclave: ConclaveExtension;
+  harness: Harness;
+}) {
+  const rootModel = precheckedRootModel;
+  const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
+  const rootInstructions = [
+    resolveInstructionsForRole(def.role).trim(),
+    isWorkflow && task.workflow_instructions?.trim() ? task.workflow_instructions.trim() : "",
+    modeInstructions(input.mode, rtCfg?.system_prompts),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const roleTools = forRun(conclave.toolsFor(def.role, task.scope), task.parent_task_id ? "child" : "root");
+  const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
+  if (choice.invalidModelReason && !(await harness.conversation(ROOT_CONVERSATION_ID, context))) {
+    return { outcome: { kind: "failed", reason: choice.invalidModelReason } satisfies RunOutcome };
+  }
+  const root = await harness.root(context, {
+    agent: {
+      model: rootModel,
+      ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
+      tools: [
+        ...roleTools,
+        ...(hasDeferred ? [conclave.search] : []),
+        ...(conclave.submitResult ? [conclave.submitResult] : []),
+        ...(conclave.ask ? [conclave.ask] : []),
+      ],
+      ...(rootInstructions ? { instructions: rootInstructions } : {}),
+      maxTurns: def.maxTurns,
+    },
+    init: async (tx, id) => {
+      Object.assign(await tx.doc(ConclaveTask, id), {
+        taskId: task.task_id,
+        rootTaskId: task.root_task_id,
+        role: def.role,
+        spaceId: task.space_id,
+        requestedBy: task.requested_by,
+      });
+    },
+  });
+  return { rootModel, root };
+}
+
+async function settleAnswer({
+  context,
+  task,
+  isBackground,
+  resultSchema,
+  deps,
+  noticed,
+  rtCfg,
+  activeModels,
+  effectiveProvider,
+  taskCalculators,
+  standingCorrectionsItems,
+  precheckedRootModel,
+  stopping,
+  inTurn,
+  harness,
+  run,
+  root,
+  enqueueStream,
+  sendBack,
+  pendingFollowUps,
+  followUps,
+  waitFor,
+  outcome,
+  stoppedEarly,
+}: {
+  context: Context;
+  task: TaskRecord;
+  isBackground: boolean;
+  resultSchema: Record<string, unknown> | undefined;
+  deps: RunDeps;
+  noticed: NoticedOnTheWay;
+  rtCfg: RuntimeConfigSnapshot | undefined;
+  activeModels: ConclaveModels;
+  effectiveProvider: string;
+  taskCalculators: TaskCalculatorCatalogItem[];
+  standingCorrectionsItems: StandingCorrectionItem[];
+  precheckedRootModel: ModelRef;
+  stopping: AbortController;
+  inTurn: <T>(work: () => Promise<T>) => Promise<T>;
+  harness: Harness;
+  run: RunFlags;
+  root: Conversation;
+  enqueueStream: (
+    ev: Parameters<
+      NonNullable<
+        (
+          taskId: string,
+          event: {
+            kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
+            seq?: number;
+            role?: string;
+            child_task_id?: string;
+            title?: string;
+            started_at?: string;
+            ended_at?: string;
+            text?: string;
+            delta?: string;
+            thinking?: string;
+            reset?: boolean;
+            step_id?: string;
+            tool?: string;
+            label?: string;
+            status?: string;
+            args_preview?: string;
+            detail?: string;
+            error?: string;
+            steer_id?: string;
+            author?: string;
+            applied?: boolean;
+            mode?: "steer" | "follow_up";
+            lines?: number;
+            chars?: number;
+            preview?: string;
+          },
+        ) => Promise<void>
+      >
+    >[1],
+  ) => void;
+  sendBack: (draft: string) => Promise<Submission | undefined>;
+  pendingFollowUps: Submission[];
+  followUps: FollowUps;
+  waitFor: (sent: Submission) => Promise<Settled | undefined>;
+  outcome: RunAnswer;
+  stoppedEarly: () => boolean;
+}) {
+  const readSettledText = async (s: NonNullable<typeof outcome.settled> | undefined): Promise<string> => {
+    if (!s || s.status !== "done" || s.type !== "input" || s.answer === undefined) return "";
+    const ans = s.answer;
+    return answerText((await root.commit((tx) => tx.entry(AssistantEntry, ans), context))?.model?.[0]);
+  };
+  const drainFollowUps = async (): Promise<boolean> => {
+    let ranAny = false;
+    while (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
+      const nextFollowUp = pendingFollowUps.shift()!;
+      const nextSettled = await waitFor(nextFollowUp);
+      if (nextSettled) {
+        if (nextSettled.status !== "done" || (await readSettledText(nextSettled)).trim().length > 0) {
+          outcome.settled = nextSettled;
+        }
+        ranAny = true;
+      } else {
+        break;
+      }
+    }
+    return ranAny;
+  };
+
+  while (!stoppedEarly()) {
+    await drainFollowUps();
+
+    await requireHouseFigures({
+      context,
+      task,
+      resultSchema,
+      deps,
+      noticed,
+      taskCalculators,
+      harness,
+      run,
+      root,
+      sendBack,
+      waitFor,
+      outcome,
+      stoppedEarly,
+    });
+
+    await enforceStandingCorrections({
+      context,
+      task,
+      isBackground,
+      resultSchema,
+      deps,
+      rtCfg,
+      activeModels,
+      effectiveProvider,
+      standingCorrectionsItems,
+      precheckedRootModel,
+      stopping,
+      run,
+      root,
+      enqueueStream,
+      waitFor,
+      outcome,
+      stoppedEarly,
+    });
+
+    const morePending = await inTurn(async () => {
+      if (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
+        return true;
+      }
+      followUps.accepting = false;
+      return false;
+    });
+    if (!morePending || outcome.checkCycle >= 3) {
+      followUps.accepting = false;
+      break;
+    }
+    outcome.checkCycle += 1;
+  }
+}
+
 export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<RunOutcome> {
   const activationStartedAt = Date.now();
   const context = BACKGROUND_CONTEXT;
@@ -2780,32 +3205,34 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     }
   }
 
-  const roomFilesSummary = describeRoomFiles(roomFiles);
-
-  const pinnedMemoriesSummary = describePinnedMemories(pinnedMemRes);
-
-  const activeDirectivesSummary = describeActiveDirectives(memoryPack, formatDirectiveLine);
-
-  const memoryDirectorySummary = describeMemoryDirectory(memoryPack);
-
-  const { standingCorrectionsItems, standingCorrectionsList, standingCorrectionsSummary } =
-    describeStandingCorrections(memoryPack);
-
-  const { recalledDirectivesSummary, recalledMemoriesSummary } = describeRecalledMemories(
+  const {
+    roomFilesSummary,
+    pinnedMemoriesSummary,
+    activeDirectivesSummary,
+    memoryDirectorySummary,
+    standingCorrectionsItems,
+    standingCorrectionsList,
+    standingCorrectionsSummary,
+    recalledDirectivesSummary,
+    recalledMemoriesSummary,
+    skillsSummary,
+    calculatorsText,
+    calculatorRulesText,
+    slidePacksText,
+    slidePackRulesText,
+    conversationHistorySummary,
+    extraReplaySafe,
+  } = describeRoom({
+    noticed,
+    rtCfg,
+    roomFiles,
+    taskSkills,
+    taskCalculators,
+    taskSlidePacks,
+    historyRes,
     memoryPack,
-    formatMemoryLine,
-    formatDirectiveLine,
-  );
-
-  const skillsSummary = describeSkills(taskSkills);
-
-  const calculatorsText = calculatorsSummary(taskCalculators, oneLine);
-  const calculatorRulesText = calculatorRules(taskCalculators, oneLine, noticed.calculatorsFailed);
-  const slidePacksText = slidePacksSummary(taskSlidePacks, oneLine);
-  const slidePackRulesText = slidePackRules(taskSlidePacks, oneLine);
-
-  const conversationHistorySummary = describeConversationHistory(historyRes);
-  const extraReplaySafe = rtCfg?.replay_safe_tools?.length ? new Set(rtCfg.replay_safe_tools) : undefined;
+    pinnedMemRes,
+  });
 
   if (openRouterSec.error) {
     return { kind: "failed", reason: openRouterSec.error };
@@ -2976,45 +3403,24 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
   const onWake = (wake: Wake) => {
     if (!wake.active) timers.quiet();
   };
-  let harness: Harness;
-  try {
-    const decided = await prepareResume({
-      input,
-      dir,
-      rtCfg,
-      activeModels,
-      effectiveProvider,
-      resolvedOpenRouterKey,
-      choice,
-      releaseEarly,
-    });
-    if (decided !== undefined) return decided;
-
-    const storage = fenced(
-      await (deps.openStorage ?? ((d) => openNodeJsonlStorage(d, context, { fsync: true })))(dir),
-      lease,
-    );
-    harness = await Harness.open(
-      storage,
-      {
-        models: activeModels.models,
-        registry,
-        onWake,
-        identity: { attribution: null },
-        telemetry: otelTelemetry(),
-        settings: {
-          toolExecution: "parallel",
-          retry: { maxRetries: 3 },
-          stream: { cacheRetention: resolveCacheRetentionSetting(def.role) },
-          progress: { persistWithinMs: Infinity },
-        },
-      },
-      context,
-    );
-  } catch (err) {
-    await releaseEarly();
-    throw err;
-  }
+  const opened = await openHarness({
+    input,
+    context,
+    deps,
+    def,
+    dir,
+    rtCfg,
+    activeModels,
+    effectiveProvider,
+    resolvedOpenRouterKey,
+    choice,
+    registry,
+    lease,
+    releaseEarly,
+    onWake,
+  });
+  if (opened.outcome) return opened.outcome;
+  const { harness } = opened;
   const run: RunFlags = {
     abortedBySignal: false,
     abortedByBudget: false,
@@ -3036,43 +3442,23 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     });
     if (refuseWhenBudgetSpentResult !== undefined) return refuseWhenBudgetSpentResult;
     const wakeCall = await deliverWakes(input, context, harness);
-    const rootModel = precheckedRootModel;
-    const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
-    const rootInstructions = [
-      resolveInstructionsForRole(def.role).trim(),
-      isWorkflow && task.workflow_instructions?.trim() ? task.workflow_instructions.trim() : "",
-      modeInstructions(input.mode, rtCfg?.system_prompts),
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const roleTools = forRun(conclave.toolsFor(def.role, task.scope), task.parent_task_id ? "child" : "root");
-    const hasDeferred = useDeferredDiscovery && roleTools.some((t) => t.deferred === true);
-    if (choice.invalidModelReason && !(await harness.conversation(ROOT_CONVERSATION_ID, context))) {
-      return { kind: "failed", reason: choice.invalidModelReason };
-    }
-    const root = await harness.root(context, {
-      agent: {
-        model: rootModel,
-        ...(rootThinking ? { thinkingLevel: rootThinking } : {}),
-        tools: [
-          ...roleTools,
-          ...(hasDeferred ? [conclave.search] : []),
-          ...(conclave.submitResult ? [conclave.submitResult] : []),
-          ...(conclave.ask ? [conclave.ask] : []),
-        ],
-        ...(rootInstructions ? { instructions: rootInstructions } : {}),
-        maxTurns: def.maxTurns,
-      },
-      init: async (tx, id) => {
-        Object.assign(await tx.doc(ConclaveTask, id), {
-          taskId: task.task_id,
-          rootTaskId: task.root_task_id,
-          role: def.role,
-          spaceId: task.space_id,
-          requestedBy: task.requested_by,
-        });
-      },
+    const openRootConversationResult = await openRootConversation({
+      input,
+      context,
+      task,
+      isWorkflow,
+      def,
+      rtCfg,
+      choice,
+      resolveThinkingLevelForRole,
+      precheckedRootModel,
+      useDeferredDiscovery,
+      resolveInstructionsForRole,
+      conclave,
+      harness,
     });
+    if (openRootConversationResult.outcome) return openRootConversationResult.outcome;
+    const { rootModel, root } = openRootConversationResult;
 
     recordUsage = usageRecorderFor(context, root);
 
@@ -3128,80 +3514,32 @@ export async function runHarness(input: RunInput, allDeps: RunDeps): Promise<Run
     const stoppedEarly = () =>
       run.abortedBySignal || deps.signal?.aborted || run.abortedByBudget || run.abortedByTokenBudget;
 
-    const readSettledText = async (s: NonNullable<typeof outcome.settled> | undefined): Promise<string> => {
-      if (!s || s.status !== "done" || s.type !== "input" || s.answer === undefined) return "";
-      const ans = s.answer;
-      return answerText((await root.commit((tx) => tx.entry(AssistantEntry, ans), context))?.model?.[0]);
-    };
-    const drainFollowUps = async (): Promise<boolean> => {
-      let ranAny = false;
-      while (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
-        const nextFollowUp = pendingFollowUps.shift()!;
-        const nextSettled = await waitFor(nextFollowUp);
-        if (nextSettled) {
-          if (nextSettled.status !== "done" || (await readSettledText(nextSettled)).trim().length > 0) {
-            outcome.settled = nextSettled;
-          }
-          ranAny = true;
-        } else {
-          break;
-        }
-      }
-      return ranAny;
-    };
-
-    while (!stoppedEarly()) {
-      await drainFollowUps();
-
-      await requireHouseFigures({
-        context,
-        task,
-        resultSchema,
-        deps,
-        noticed,
-        taskCalculators,
-        harness,
-        run,
-        root,
-        sendBack,
-        waitFor,
-        outcome,
-        stoppedEarly,
-      });
-
-      await enforceStandingCorrections({
-        context,
-        task,
-        isBackground,
-        resultSchema,
-        deps,
-        rtCfg,
-        activeModels,
-        effectiveProvider,
-        standingCorrectionsItems,
-        precheckedRootModel,
-        stopping,
-        run,
-        root,
-        enqueueStream,
-        waitFor,
-        outcome,
-        stoppedEarly,
-      });
-
-      const morePending = await inTurn(async () => {
-        if (pendingFollowUps.length > 0 && !stoppedEarly() && outcome.settled?.status === "done") {
-          return true;
-        }
-        followUps.accepting = false;
-        return false;
-      });
-      if (!morePending || outcome.checkCycle >= 3) {
-        followUps.accepting = false;
-        break;
-      }
-      outcome.checkCycle += 1;
-    }
+    await settleAnswer({
+      context,
+      task,
+      isBackground,
+      resultSchema,
+      deps,
+      noticed,
+      rtCfg,
+      activeModels,
+      effectiveProvider,
+      taskCalculators,
+      standingCorrectionsItems,
+      precheckedRootModel,
+      stopping,
+      inTurn,
+      harness,
+      run,
+      root,
+      enqueueStream,
+      sendBack,
+      pendingFollowUps,
+      followUps,
+      waitFor,
+      outcome,
+      stoppedEarly,
+    });
 
     run.runSettled = true;
     run.detachCommitObserver?.();
