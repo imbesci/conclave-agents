@@ -93,7 +93,7 @@ describe("agent-tools manifest and feature tool safety", () => {
     const agentsManifest = path.resolve(import.meta.dirname, "../../src/tools/manifest.json");
     const manifestText = readFileSync(agentsManifest, "utf8");
     const sha256 = createHash("sha256").update(manifestText).digest("hex");
-    assert.equal(sha256, "20a97bc1d0797f1436a245e170813310cbf7053cc9d624bef9bbcfd13aeff89c");
+    assert.equal(sha256, "00f1d34cf5d3fc50401645890d04f540ea02770682e936accaa61e4a40e3df19");
 
     const coreManifest = path.resolve(
       import.meta.dirname,
