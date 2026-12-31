@@ -1,3 +1,4 @@
+import { toolMatches } from "@conclave/agent-defs";
 import { CORE_TOOL_MANIFEST } from "../../../src/tools/manifest.ts";
 import { body, send } from "../http.ts";
 import type { FakeCore } from "../core.ts";

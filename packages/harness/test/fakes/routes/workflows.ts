@@ -1,4 +1,4 @@
-import { send } from "../http.ts";
+import { body, send } from "../http.ts";
 import type { FakeCore } from "../core.ts";
 
 import type { CoreRequest } from "../core-request.ts";
