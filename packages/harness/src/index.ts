@@ -34,14 +34,10 @@ export {
   splitSystemPromptCacheBlocks,
   SUBMIT_RESULT,
 } from "./extension.ts";
-export {
-  assertSafeConnectorUrl,
-  BUILTIN_MCP_SERVERS,
-  McpBridge,
-  parseServers,
-  resolveMcpCallTimeout,
-  type McpTool,
-} from "./mcp.ts";
+export { assertSafeConnectorUrl } from "./mcp/connector-urls.ts";
+export { BUILTIN_MCP_SERVERS, parseServers, type McpTool } from "./mcp/types.ts";
+export { McpBridge } from "./mcp/bridge.ts";
+export { resolveMcpCallTimeout } from "./mcp/timeouts.ts";
 export { isBedrockModelId } from "./bedrock-models.ts";
 export {
   clampThinkingLevel,

@@ -1,1327 +1,1253 @@
 [
- {
-  "server": "actions",
-  "name": "email_send",
-  "description": "Send an email to people in the firm (principal ids), to notify a colleague or team or share a result. Needs the requester's approval; recipients must be able to read everything this task has used.",
-  "inputSchema": {
-   "properties": {
-    "to": {
-     "items": {
-      "type": "string"
-     },
-     "type": "array"
-    },
-    "subject": {
-     "type": "string"
-    },
-    "body": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "to",
-    "subject",
-    "body"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "crm",
-  "name": "get",
-  "description": "Read one client call or meeting note by its id, such as one that is cited. Search returns whole notes already.",
-  "inputSchema": {
-   "properties": {
-    "note_id": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "note_id"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "crm",
-  "name": "search",
-  "description": "Search notes of client calls and meetings: what a client or investor said, asked for or was told, and the history of the relationship. Returns whole notes. Use it to prepare for a call.",
-  "inputSchema": {
-   "properties": {
-    "query": {
-     "default": "",
-     "type": "string"
-    },
-    "limit": {
-     "default": 10,
-     "type": "integer"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "docs",
-  "name": "export",
-  "description": "Export library documents as one markdown artifact that the sandbox can load, to work through long or many documents in Python. Returns the artifact id, not the text.",
-  "inputSchema": {
-   "properties": {
-    "doc_ids": {
-     "items": {
-      "type": "string"
-     },
-     "type": "array"
-    },
-    "name": {
-     "default": "documents.md",
-     "type": "string"
-    }
-   },
-   "required": [
-    "doc_ids"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "docs",
-  "name": "read",
-  "description": "Read one whole document of the firm's library by the doc_id that search returned. Use it when passages aren't enough: full terms, tables, or the context of a statement.",
-  "inputSchema": {
-   "properties": {
-    "doc_id": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "doc_id"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "docs",
-  "name": "search",
-  "description": "Search the firm's document library by meaning, such as research reports, investment and credit memos, credit reviews, board packs, playbooks and outlooks. Returns the best k passages with their document ids. Start here for what the firm has written on a subject. Not for files people uploaded to this conversation, nor for figures that the data warehouse holds.",
-  "inputSchema": {
-   "properties": {
-    "query": {
-     "type": "string"
-    },
-    "k": {
-     "default": 8,
-     "type": "integer"
-    }
-   },
-   "required": [
-    "query"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "acquire",
-  "description": "Start (or return) this conversation's sandbox session. Optionally restore a snapshot artifact.",
-  "inputSchema": {
-   "properties": {
-    "template": {
-     "default": "python",
-     "type": "string"
-    },
-    "restore_artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
+  {
+    "server": "actions",
+    "name": "email_send",
+    "description": "Send an email to people in the firm (principal ids), to notify a colleague or team or share a result. Needs the requester's approval; recipients must be able to read everything this task has used.",
+    "inputSchema": {
+      "properties": {
+        "to": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        }
       },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "copy_from_subagent",
-  "description": "For a lead: copy named files out of a subagent's working folder into your own, as they were last saved. `subagent` is the id in the status of its `delegate` result, and works until your answer is finished, also for a subagent that ran out of turns. Up to 50 files at once, placed under `into`.",
-  "inputSchema": {
-   "properties": {
-    "subagent": {
-     "type": "string"
-    },
-    "paths": {
-     "items": {
-      "type": "string"
-     },
-     "type": "array"
-    },
-    "into": {
-     "default": "from_subagent",
-     "type": "string"
-    }
-   },
-   "required": [
-    "subagent",
-    "paths"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "exec",
-  "description": "Run a shell command in the work folder. background=true starts it and returns a job_id for job_status.",
-  "inputSchema": {
-   "properties": {
-    "command": {
-     "type": "string"
-    },
-    "timeout": {
-     "default": 120,
-     "type": "integer"
-    },
-    "background": {
-     "default": false,
-     "type": "boolean"
-    }
-   },
-   "required": [
-    "command"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "export",
-  "description": "Save a file from the sandbox as an artifact the space can see. Returns its artifact id.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "type": "string"
-    },
-    "name": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "required": [
-    "path"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "job_status",
-  "description": "Check on a background shell job started with exec: its state, exit code and the end of its log.",
-  "inputSchema": {
-   "properties": {
-    "job_id": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "job_id"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "list_files",
-  "description": "List the files in the sandbox's work folder (three levels deep), to see what is loaded or was made.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "default": ".",
-     "type": "string"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "load_data",
-  "description": "Copy an artifact, such as an uploaded room file or a data export, into the sandbox to work on it in Python (default path: data/<name>).",
-  "inputSchema": {
-   "properties": {
-    "artifact_id": {
-     "type": "string"
-    },
-    "path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "required": [
-    "artifact_id"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_create",
-  "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or corporate-branded PowerPoint (.pptx with corporate template inheritance, custom Brand Kits, vector icons, logos, images, KPI cards, high-DPI charts, styled tables, multi-column cards, icon grids, process timelines, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX corporate templates & branding:\n- Approved corporate slide packs: if this workspace has a global/division/group/space default slide pack, `office_create(format='pptx')` automatically uses it (with its Slide Masters, layouts, theme, logos, fonts, and accessibility-labeled corporate icons!). Pass `slide_pack='<slug>'` to pick a specific approved variant (discover packs with `office_slide_packs`, inspect layouts & icons with `office_slide_pack_inspect`), or `slide_pack='none'` / `use_default_slide_pack=False` to opt out.\n- Or pass `template_artifact_id` or `template_path` (a corporate `.pptx` or `.potx` file uploaded to this room) to inherit its real Slide Master, named Slide Layouts, placeholders, slide dimensions, logos, theme colors, fonts, and harvested icons. Inspect the template first with `office_inspect(template_only=True)`.\n- Pass `theme` as a preset ('institutional', 'midnight', 'forest', 'executive_slate', 'burgundy', 'warm_sand', 'cobalt_dark') OR a custom Brand Kit dict (`{primary, accent, bg?, is_dark?, heading_font?, body_font?, chart_palette?, ...}`), and/or `brand`: `{brand_name?, footer_text?, colors?: {...}, heading_font?, body_font?, logo_path?|logo_artifact_id?, logo_dark_path?|logo_dark_artifact_id?, logo_position?, logo_width_in?, font_paths?, font_artifact_ids?, use_theme_colors?, update_template_theme?: bool}` (set `update_template_theme: true` to also rewrite the template's `theme1.xml` color/font scheme).\nFor PPTX, each item in `sections` is one slide and supports:\n- `heading` (str), optional `kicker`, `subtitle`, `layout` ('section' for divider, 'icon_grid', 'process', OR a template layout name/index/role like 'Two Content' or 'Title Only'), `notes` (speaker notes)\n- `clone_slide` (int, with template): clone a specific sample slide from the template intact, with optional `replacements` (`{find: replace}` or `[{find, replace, source_id?}]`), `shape_updates`, `table_updates`, and `image`\n- `metrics` (2-4 KPI cards): `{label, value, delta?, tone?: 'positive'|'negative'|'warning', icon?}`\n- `chart`: `{type: 'bar'|'horizontal_bar'|'grouped_bar'|'stacked_bar'|'line'|'area'|'donut'|'waterfall', title?, labels: [...], series: [{name, values: [...]}], value_prefix?, value_suffix?, totals?: [...]}` (auto-colored from brand/template)\n- `table`: `{columns: [...], rows: [[...]], total_row?: bool, footnote?: str}`\n- `columns` (2-3 cards): `{heading, icon?, bullets?: [...], text?, tone?}`\n- `icon_items` (or `items` with `icon`, 2-6 executive capability cards): `{icon, heading, text?, bullets?, tone?}`\n- `steps` (2-5 horizontal process/timeline stages): `{number?, date?, icon?, heading, text?, bullets?, tone?}`\n- `image`: `{path?|artifact_id?, caption?, position?: 'right'|'left'|'top'|'full', fit?: 'contain'|'cover'}`\n- `bullets` (supports `**Bold lead:** text`), `text`, `callout`: `{title?, text, tone?, icon?}`.\nIcons are offline vector shapes (e.g. dollar, trending_up, shield_check, users, building, globe, target, rocket, layers, lightbulb, clock, calendar, cpu, database, cloud, leaf, gavel, alert_triangle, check_circle — semantic aliases auto-resolve).\nEvery created PPTX automatically returns a geometric/visual `qa` report (`score`, `passed`, `issues`); follow up with `office_preview_slides` to visually inspect rendered slide images and verify zero overlap or clipping.",
-  "inputSchema": {
-   "properties": {
-    "format": {
-     "enum": [
-      "docx",
-      "xlsx",
-      "pptx"
-     ],
-     "type": "string"
-    },
-    "path": {
-     "type": "string"
-    },
-    "title": {
-     "type": "string"
-    },
-    "subtitle": {
-     "default": "",
-     "type": "string"
-    },
-    "sections": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "tables": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "assumptions": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "sheets": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "comments": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "theme": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "additionalProperties": true,
-       "type": "object"
-      }
-     ],
-     "default": "institutional"
-    },
-    "brand": {
-     "anyOf": [
-      {
-       "additionalProperties": true,
-       "type": "object"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "template_path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "template_artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "slide_pack": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "use_default_slide_pack": {
-     "default": true,
-     "type": "boolean"
-    },
-    "skip_cover": {
-     "default": false,
-     "type": "boolean"
-    },
-    "include_provenance_slide": {
-     "default": false,
-     "type": "boolean"
-    },
-    "export_artifact": {
-     "default": true,
-     "type": "boolean"
-    },
-    "artifact_name": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "required": [
-    "format",
-    "path",
-    "title"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_export_html",
-  "description": "Extract clean HTML, Markdown, or CSV content from a Word (.docx/.doc/.odt), PowerPoint (.pptx/.ppt/.odp), or Excel (.xlsx/.xlsb/.xls/.csv) file via Extend-HQ's processors.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "table_format": {
-     "default": "markdown",
-     "enum": [
-      "html",
-      "markdown",
-      "csv"
-     ],
-     "type": "string"
-    },
-    "include_revisions": {
-     "default": false,
-     "type": "boolean"
-    },
-    "include_notes": {
-     "default": true,
-     "type": "boolean"
-    },
-    "sheet_name": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_inspect",
-  "description": "Inspect a Word (.docx/.doc/.odt), Excel (.xlsx/.xlsm/.xlsb/.xls/.csv), or PowerPoint (.pptx/.potx/.ppt/.odp/.odg) file using Extend-HQ's Rust processors (extend-pages, duke-sheets, extend-slides). Returns structured blocks/sheets/slides, evaluated Excel formulas, comments, tracked revisions, citation sourceRefs, and for PowerPoint files `template_info` (slide dimensions, corporate theme colors & fonts, named Slide Layouts with placeholders/roles, styling mode, and sample slides). Pass `template_only=True` on large PowerPoint templates to return full `template_info` without slide text blocks.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "sheet_name": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "include_revisions": {
-     "default": true,
-     "type": "boolean"
-    },
-    "include_notes": {
-     "default": true,
-     "type": "boolean"
-    },
-    "export_html": {
-     "default": false,
-     "type": "boolean"
-    },
-    "table_format": {
-     "default": "markdown",
-     "enum": [
-      "html",
-      "markdown",
-      "csv"
-     ],
-     "type": "string"
-    },
-    "template_only": {
-     "default": false,
-     "type": "boolean"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_mutate",
-  "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck/template (.pptx/.potx; mutating a .potx emits a .pptx deck) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations:\n- replace_text: {op, find, replace, slide_index?, source_id?, include_masters?: bool} (auto-fits text to prevent box overflow; set `include_masters: true` to also replace static text on Slide Masters/Layouts)\n- update_shape_text: {op, slide_index, source_id?|shape_name?, text?|paragraphs?}\n- update_table_cell: {op, slide_index, table_index?, row, col, text}\n- set_speaker_notes: {op, slide_index, notes}\n- add_slide: {op, heading, layout?, bullets?, text?, metrics?, chart?, table?, columns?, icon_items?, steps?, callout?, image?: {path?|artifact_id?}, insert_at?, theme?, brand?, notes?} (automatically inherits deck theme & Slide Layouts)\n- duplicate_slide: {op, slide_index, insert_at?, copy_notes?, replacements?, shape_updates?, table_updates?, image_path?|image_artifact_id?, notes?}\n- replace_image: {op, slide_index, image_path?|image_artifact_id?, shape_name?|source_id?|image_index?}\n- add_image: {op, slide_index, image_path?|image_artifact_id?, x_in?, y_in?, width_in?, height_in?, fit?, name?}\n- add_icon: {op, slide_index, icon, x_in?, y_in?, size_in?, color?, badge?, badge_color?, name?} (supports corporate slide pack icons when `slide_pack` is passed or a workspace default pack provides a matching `pack:...` icon)\n- update_theme: {op, colors?: {...}, heading_font?, body_font?, theme_name?}\n- delete_slide: {op, slide_index} | reorder_slides: {op, order: [...]}",
-  "inputSchema": {
-   "properties": {
-    "operations": {
-     "items": {
-      "additionalProperties": true,
+      "required": ["to", "subject", "body"],
       "type": "object"
-     },
-     "type": "array"
-    },
-    "path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "output_path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "title": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "slide_pack": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "export_artifact": {
-     "default": true,
-     "type": "boolean"
-    },
-    "artifact_name": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
     }
-   },
-   "required": [
-    "operations"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_preview_slides",
-  "description": "Render approximate offline PNG/JPEG slide previews of a PowerPoint (.pptx/.potx) deck AND run automated geometric/visual QA (checking text overflow, title/body/table overlap, edge clipping, WCAG contrast, invisible accents, and table cramping). Previews are an offline raster approximation (useful for spotting layout, spacing, clipping, and color issues; font substitution, rotation, picture backgrounds, and native XML charts are approximate). Call this after `office_create(format='pptx')` or `office_mutate` to inspect your slides before delivering. Renders up to 6 slides per call; pass 0-based `slides` (e.g. `[6, 7, 8]`) to inspect remaining slides in longer decks.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "anyOf": [
-      {
-       "type": "string"
+  },
+  {
+    "server": "crm",
+    "name": "get",
+    "description": "Read one client call or meeting note by its id, such as one that is cited. Search returns whole notes already.",
+    "inputSchema": {
+      "properties": {
+        "note_id": {
+          "type": "string"
+        }
       },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "slides": {
-     "anyOf": [
-      {
-       "items": {
-        "type": "integer"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "include_qa": {
-     "default": true,
-     "type": "boolean"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_slide_pack_inspect",
-  "description": "Inspect an approved corporate PowerPoint slide pack by `slug` or `pack_id` (omit `slide_pack` to inspect this workspace's active default slide pack). Returns its corporate theme colors & fonts, all named Slide Layouts with roles & placeholders, cloneable sample slides (marking icon-library sheets), and searchable accessibility-labeled corporate icons (`icon_query` filters icons by label, alt text, or category). Use returned icon `id` or `label` directly in `office_create` / `office_mutate`.",
-  "inputSchema": {
-   "properties": {
-    "slide_pack": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "icon_query": {
-     "default": "",
-     "type": "string"
-    },
-    "include_layouts": {
-     "default": true,
-     "type": "boolean"
-    },
-    "include_icons": {
-     "default": true,
-     "type": "boolean"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "office_slide_packs",
-  "description": "List and search approved corporate PowerPoint slide packs (global firm defaults and division/group/space variants) available in this workspace. Shows each pack's `slug`, `scope`, whether it is the active `is_effective_default`, `when_to_use` guidance, layout count, theme colors/fonts, and harvested corporate icon categories & sample labels. Pass a pack's `slug` to `office_slide_pack_inspect` to browse its layouts and accessible corporate icons, or to `office_create(format='pptx', slide_pack='<slug>')`.",
-  "inputSchema": {
-   "properties": {
-    "query": {
-     "default": "",
-     "type": "string"
-    }
-   },
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "python",
-  "description": "Run Python code in this conversation's persistent Python session. Variables, imports, and data frames survive between steps and follow-up questions; files stay in the work folder. Installed libraries: pandas, numpy, pyarrow, duckdb, matplotlib, scipy, statsmodels, numpy_financial, QuantLib, pypdf, pdfplumber, reportlab, openpyxl, lxml, Extend-HQ Office processors, and pre-installed `conclave_helpers` (available inside `python` cells via `import conclave_helpers as ch`: `ch.inspect_files()`, `ch.load_table(path)`, `ch.ExcelReport`, `ch.write_excel(...)`, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall(path, labels, values, totals=[0, -1])` (`totals`: the bars that are totals and not changes, `[]` if none), `ch.save_fig`). Prefer 2-3 cohesive scripts using `conclave_helpers` over many small serial cells or hand-coded styling boilerplate.",
-  "inputSchema": {
-   "properties": {
-    "code": {
-     "type": "string"
-    },
-    "timeout": {
-     "default": 120,
-     "type": "integer"
-    }
-   },
-   "required": [
-    "code"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "read_file",
-  "description": "Read a text file from the sandbox's work folder (up to 200 KB). For uploaded room files or library documents use their own tools.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "path"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "release",
-  "description": "Shut this conversation's sandbox session down. Unsaved files are lost; snapshot or export first.",
-  "inputSchema": {
-   "properties": {},
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "render_deliverable",
-  "description": "Generate a board-ready deliverable (.docx Word memo via extend-pages, .xlsx financial model with live evaluated Excel formulas via DukeSheets, corporate-branded .pptx IC deck with template inheritance, Brand Kits, vector icons, logos, KPI cards, high-DPI charts, styled tables & callouts via extend-slides, or .pdf IC memo) carrying embedded Conclave provenance, and export it as an artifact.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX, pass `template_artifact_id`/`template_path` (corporate `.pptx`/`.potx`), `theme` (preset or Brand Kit dict), `brand` (colors, fonts, logos, footer), and `sections`: `{heading, kicker?, subtitle?, layout?, clone_slide?, metrics?, chart?, table?, columns?, icon_items?, steps?, image?, bullets?, text?, callout?, notes?}`.",
-  "inputSchema": {
-   "properties": {
-    "format": {
-     "enum": [
-      "docx",
-      "xlsx",
-      "pptx",
-      "pdf"
-     ],
-     "type": "string"
-    },
-    "title": {
-     "type": "string"
-    },
-    "subtitle": {
-     "default": "",
-     "type": "string"
-    },
-    "template": {
-     "default": "financial_model",
-     "enum": [
-      "financial_model",
-      "ic_memo"
-     ],
-     "type": "string"
-    },
-    "sections": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "tables": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "assumptions": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "theme": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "additionalProperties": true,
-       "type": "object"
-      }
-     ],
-     "default": "institutional"
-    },
-    "brand": {
-     "anyOf": [
-      {
-       "additionalProperties": true,
-       "type": "object"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "template_path": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "template_artifact_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "slide_pack": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "use_default_slide_pack": {
-     "default": true,
-     "type": "boolean"
-    },
-    "skip_cover": {
-     "default": false,
-     "type": "boolean"
-    },
-    "include_provenance_slide": {
-     "default": false,
-     "type": "boolean"
-    },
-    "filename": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "required": [
-    "format",
-    "title"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "reset",
-  "description": "Start fresh: wipe this conversation's running Python, variables, and working files. The next step will start in a clean sandbox.",
-  "inputSchema": {
-   "properties": {},
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "seed_from_parent",
-  "description": "For a subagent: copy named files from your lead's working folder into your own, at the same paths, as they were last saved. You work in a sandbox of your own and don't see your lead's files or variables otherwise. Up to 50 files at once. Your copies are yours to change; your lead's stay as they are.",
-  "inputSchema": {
-   "properties": {
-    "paths": {
-     "items": {
-      "type": "string"
-     },
-     "type": "array"
-    }
-   },
-   "required": [
-    "paths"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "snapshot",
-  "description": "Save the whole work folder as an artifact, to restore later with acquire.",
-  "inputSchema": {
-   "properties": {},
-   "type": "object"
-  }
- },
- {
-  "server": "sandbox",
-  "name": "write_file",
-  "description": "Write a text file, such as a script, CSV or markdown, in the sandbox's work folder.",
-  "inputSchema": {
-   "properties": {
-    "path": {
-     "type": "string"
-    },
-    "content": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "path",
-    "content"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "store1",
-  "name": "aggregate",
-  "description": "Simple sum of one numeric field over records of one kind, grouped by one field. sum_field: ['exposure', 'limit', 'notional', 'pnl']; group_by: ['book', 'desk', 'issuer', 'rating', 'sector']. missing in a group counts records whose figure is not a number, so they are not in its total. Use the query tool instead when you need filters, multiple measures, ratios, share of total, sorting, limits, or history.",
-  "inputSchema": {
-   "properties": {
-    "kind": {
-     "type": "string"
-    },
-    "sum_field": {
-     "type": "string"
-    },
-    "group_by": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "kind",
-    "sum_field",
-    "group_by"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "store1",
-  "name": "export",
-  "description": "Export matching warehouse records as a CSV artifact that the sandbox can load, for charts, models or analysis in Python over many rows. Returns the artifact id, not the rows.",
-  "inputSchema": {
-   "properties": {
-    "query": {
-     "type": "string"
-    },
-    "kind": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "name": {
-     "default": "store1-export.csv",
-     "type": "string"
-    }
-   },
-   "required": [
-    "query"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "store1",
-  "name": "get",
-  "description": "Read one warehouse record by its id, such as one that is cited. Search returns whole records already.",
-  "inputSchema": {
-   "properties": {
-    "record_id": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "record_id"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "store1",
-  "name": "query",
-  "description": "Answer a question of figures from the firm's data warehouse: portfolio and loan book totals, concentration, limit utilization, top holdings, breakdowns by sector, rating or issuer, and changes over time. Flexible analytical query over warehouse records with typed filters, multiple measures, ratios of totals, share of total, HAVING conditions on totals, sorting, limits, and point-in-time/time-series/period-over-period history. kind: ['deal', 'exposure', 'memo', 'note', 'position']. fields: ['as_of', 'book', 'desk', 'exposure', 'issuer', 'limit', 'notional', 'pnl', 'rating', 'record_id', 'sector', 'summary', 'title'] (numeric: ['exposure', 'limit', 'notional', 'pnl']; group_by: ['as_of', 'book', 'desk', 'issuer', 'rating', 'record_id', 'sector', 'title']). filters: [{field, op, value}] with op in ['eq', 'neq', 'in', 'not_in', 'between', 'gt', 'gte', 'lt', 'lte', 'contains', 'is_empty']. measures: [{name, op, field?, weight_field?}] with op in ['sum', 'avg', 'weighted_avg', 'min', 'max', 'count', 'count_distinct', 'median']. ratios: [{name, numerator, denominator, multiply_by?}] computed on aggregated totals (not row averages). share_of_total: [measure_name,...] emits <name>_share. having: [{measure, op, value}]. sort_by: [{field, direction:'asc'|'desc'}]. limit: 1..200. history: as_of ('YYYY-MM-DD'), compare_to ('YYYY-MM-DD' for prior/change/pct_change vs as_of or latest), or series_by (['day', 'month', 'quarter'], optional start_date/end_date). Example: kind='exposure', group_by=['sector'], filters=[{field:'rating',op:'in',value:['BB','BBB']}], measures=[{name:'total_exp',op:'sum',field:'exposure'},{name:'total_lim',op:'sum',field:'limit'}], ratios=[{name:'utilization',numerator:'total_exp',denominator:'total_lim'}], share_of_total=['total_exp'].",
-  "inputSchema": {
-   "properties": {
-    "kind": {
-     "type": "string"
-    },
-    "measures": {
-     "items": {
-      "additionalProperties": true,
+      "required": ["note_id"],
       "type": "object"
-     },
-     "type": "array"
-    },
-    "filters": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "group_by": {
-     "anyOf": [
-      {
-       "items": {
-        "type": "string"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "ratios": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "share_of_total": {
-     "anyOf": [
-      {
-       "items": {
-        "type": "string"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "having": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "sort_by": {
-     "anyOf": [
-      {
-       "items": {
-        "additionalProperties": true,
-        "type": "object"
-       },
-       "type": "array"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "limit": {
-     "default": 50,
-     "type": "integer"
-    },
-    "as_of": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "series_by": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "start_date": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "end_date": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "compare_to": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
     }
-   },
-   "required": [
-    "kind",
-    "measures"
-   ],
-   "type": "object"
-  }
- },
- {
-  "server": "store1",
-  "name": "search",
-  "description": "Full-text search over the firm's data warehouse for records of a company, issuer, deal or position. Returns records with their ids. For totals, rankings, breakdowns or changes over time use the query tool instead. kind: exposure, position, deal, memo, note.",
-  "inputSchema": {
-   "properties": {
-    "query": {
-     "type": "string"
-    },
-    "kind": {
-     "anyOf": [
-      {
-       "type": "string"
+  },
+  {
+    "server": "crm",
+    "name": "search",
+    "description": "Search notes of client calls and meetings: what a client or investor said, asked for or was told, and the history of the relationship. Returns whole notes. Use it to prepare for a call.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "type": "integer"
+        }
       },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    },
-    "limit": {
-     "default": 10,
-     "type": "integer"
+      "type": "object"
     }
-   },
-   "required": [
-    "query"
-   ],
-   "type": "object"
+  },
+  {
+    "server": "docs",
+    "name": "export",
+    "description": "Export library documents as one markdown artifact that the sandbox can load, to work through long or many documents in Python. Returns the artifact id, not the text.",
+    "inputSchema": {
+      "properties": {
+        "doc_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "documents.md",
+          "type": "string"
+        }
+      },
+      "required": ["doc_ids"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "docs",
+    "name": "read",
+    "description": "Read one whole document of the firm's library by the doc_id that search returned. Use it when passages aren't enough: full terms, tables, or the context of a statement.",
+    "inputSchema": {
+      "properties": {
+        "doc_id": {
+          "type": "string"
+        }
+      },
+      "required": ["doc_id"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "docs",
+    "name": "search",
+    "description": "Search the firm's document library by meaning, such as research reports, investment and credit memos, credit reviews, board packs, playbooks and outlooks. Returns the best k passages with their document ids. Start here for what the firm has written on a subject. Not for files people uploaded to this conversation, nor for figures that the data warehouse holds.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "k": {
+          "default": 8,
+          "type": "integer"
+        }
+      },
+      "required": ["query"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "acquire",
+    "description": "Start (or return) this conversation's sandbox session. Optionally restore a snapshot artifact.",
+    "inputSchema": {
+      "properties": {
+        "template": {
+          "default": "python",
+          "type": "string"
+        },
+        "restore_artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "copy_from_subagent",
+    "description": "For a lead: copy named files out of a subagent's working folder into your own, as they were last saved. `subagent` is the id in the status of its `delegate` result, and works until your answer is finished, also for a subagent that ran out of turns. Up to 50 files at once, placed under `into`.",
+    "inputSchema": {
+      "properties": {
+        "subagent": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "into": {
+          "default": "from_subagent",
+          "type": "string"
+        }
+      },
+      "required": ["subagent", "paths"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "exec",
+    "description": "Run a shell command in the work folder. background=true starts it and returns a job_id for job_status.",
+    "inputSchema": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "timeout": {
+          "default": 120,
+          "type": "integer"
+        },
+        "background": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": ["command"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "export",
+    "description": "Save a file from the sandbox as an artifact the space can see. Returns its artifact id.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["path"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "job_status",
+    "description": "Check on a background shell job started with exec: its state, exit code and the end of its log.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": ["job_id"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "list_files",
+    "description": "List the files in the sandbox's work folder (three levels deep), to see what is loaded or was made.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "default": ".",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "load_data",
+    "description": "Copy an artifact, such as an uploaded room file or a data export, into the sandbox to work on it in Python (default path: data/<name>).",
+    "inputSchema": {
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["artifact_id"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_create",
+    "description": "Create an executive-grade Word (.docx), Excel (.xlsx with live evaluated formulas via DukeSheets), or corporate-branded PowerPoint (.pptx with corporate template inheritance, custom Brand Kits, vector icons, logos, images, KPI cards, high-DPI charts, styled tables, multi-column cards, icon grids, process timelines, callouts, and speaker notes) file using Extend-HQ processors, with embedded provenance and DLP scanning.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX corporate templates & branding:\n- Approved corporate slide packs: if this workspace has a global/division/group/space default slide pack, `office_create(format='pptx')` automatically uses it (with its Slide Masters, layouts, theme, logos, fonts, and accessibility-labeled corporate icons!). Pass `slide_pack='<slug>'` to pick a specific approved variant (discover packs with `office_slide_packs`, inspect layouts & icons with `office_slide_pack_inspect`), or `slide_pack='none'` / `use_default_slide_pack=False` to opt out.\n- Or pass `template_artifact_id` or `template_path` (a corporate `.pptx` or `.potx` file uploaded to this room) to inherit its real Slide Master, named Slide Layouts, placeholders, slide dimensions, logos, theme colors, fonts, and harvested icons. Inspect the template first with `office_inspect(template_only=True)`.\n- Pass `theme` as a preset ('institutional', 'midnight', 'forest', 'executive_slate', 'burgundy', 'warm_sand', 'cobalt_dark') OR a custom Brand Kit dict (`{primary, accent, bg?, is_dark?, heading_font?, body_font?, chart_palette?, ...}`), and/or `brand`: `{brand_name?, footer_text?, colors?: {...}, heading_font?, body_font?, logo_path?|logo_artifact_id?, logo_dark_path?|logo_dark_artifact_id?, logo_position?, logo_width_in?, font_paths?, font_artifact_ids?, use_theme_colors?, update_template_theme?: bool}` (set `update_template_theme: true` to also rewrite the template's `theme1.xml` color/font scheme).\nFor PPTX, each item in `sections` is one slide and supports:\n- `heading` (str), optional `kicker`, `subtitle`, `layout` ('section' for divider, 'icon_grid', 'process', OR a template layout name/index/role like 'Two Content' or 'Title Only'), `notes` (speaker notes)\n- `clone_slide` (int, with template): clone a specific sample slide from the template intact, with optional `replacements` (`{find: replace}` or `[{find, replace, source_id?}]`), `shape_updates`, `table_updates`, and `image`\n- `metrics` (2-4 KPI cards): `{label, value, delta?, tone?: 'positive'|'negative'|'warning', icon?}`\n- `chart`: `{type: 'bar'|'horizontal_bar'|'grouped_bar'|'stacked_bar'|'line'|'area'|'donut'|'waterfall', title?, labels: [...], series: [{name, values: [...]}], value_prefix?, value_suffix?, totals?: [...]}` (auto-colored from brand/template)\n- `table`: `{columns: [...], rows: [[...]], total_row?: bool, footnote?: str}`\n- `columns` (2-3 cards): `{heading, icon?, bullets?: [...], text?, tone?}`\n- `icon_items` (or `items` with `icon`, 2-6 executive capability cards): `{icon, heading, text?, bullets?, tone?}`\n- `steps` (2-5 horizontal process/timeline stages): `{number?, date?, icon?, heading, text?, bullets?, tone?}`\n- `image`: `{path?|artifact_id?, caption?, position?: 'right'|'left'|'top'|'full', fit?: 'contain'|'cover'}`\n- `bullets` (supports `**Bold lead:** text`), `text`, `callout`: `{title?, text, tone?, icon?}`.\nIcons are offline vector shapes (e.g. dollar, trending_up, shield_check, users, building, globe, target, rocket, layers, lightbulb, clock, calendar, cpu, database, cloud, leaf, gavel, alert_triangle, check_circle — semantic aliases auto-resolve).\nEvery created PPTX automatically returns a geometric/visual `qa` report (`score`, `passed`, `issues`); follow up with `office_preview_slides` to visually inspect rendered slide images and verify zero overlap or clipping.",
+    "inputSchema": {
+      "properties": {
+        "format": {
+          "enum": ["docx", "xlsx", "pptx"],
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "default": "",
+          "type": "string"
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tables": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "assumptions": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sheets": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "comments": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
+          "default": "institutional"
+        },
+        "brand": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "template_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "template_artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slide_pack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "use_default_slide_pack": {
+          "default": true,
+          "type": "boolean"
+        },
+        "skip_cover": {
+          "default": false,
+          "type": "boolean"
+        },
+        "include_provenance_slide": {
+          "default": false,
+          "type": "boolean"
+        },
+        "export_artifact": {
+          "default": true,
+          "type": "boolean"
+        },
+        "artifact_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["format", "path", "title"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_export_html",
+    "description": "Extract clean HTML, Markdown, or CSV content from a Word (.docx/.doc/.odt), PowerPoint (.pptx/.ppt/.odp), or Excel (.xlsx/.xlsb/.xls/.csv) file via Extend-HQ's processors.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "table_format": {
+          "default": "markdown",
+          "enum": ["html", "markdown", "csv"],
+          "type": "string"
+        },
+        "include_revisions": {
+          "default": false,
+          "type": "boolean"
+        },
+        "include_notes": {
+          "default": true,
+          "type": "boolean"
+        },
+        "sheet_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_inspect",
+    "description": "Inspect a Word (.docx/.doc/.odt), Excel (.xlsx/.xlsm/.xlsb/.xls/.csv), or PowerPoint (.pptx/.potx/.ppt/.odp/.odg) file using Extend-HQ's Rust processors (extend-pages, duke-sheets, extend-slides). Returns structured blocks/sheets/slides, evaluated Excel formulas, comments, tracked revisions, citation sourceRefs, and for PowerPoint files `template_info` (slide dimensions, corporate theme colors & fonts, named Slide Layouts with placeholders/roles, styling mode, and sample slides). Pass `template_only=True` on large PowerPoint templates to return full `template_info` without slide text blocks.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sheet_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "include_revisions": {
+          "default": true,
+          "type": "boolean"
+        },
+        "include_notes": {
+          "default": true,
+          "type": "boolean"
+        },
+        "export_html": {
+          "default": false,
+          "type": "boolean"
+        },
+        "table_format": {
+          "default": "markdown",
+          "enum": ["html", "markdown", "csv"],
+          "type": "string"
+        },
+        "template_only": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_mutate",
+    "description": "Edit, update, or modify an existing Word document (.docx), Excel workbook (.xlsx/.xlsm/.xlsb/.xls), or PowerPoint deck/template (.pptx/.potx; mutating a .potx emits a .pptx deck) in /work or by artifact_id using Extend-HQ processors (extend-pages, duke-sheets, extend-slides). Preserves formatting, recalculates Excel formulas, enforces formula & DLP guards, updates Conclave provenance, verifies round-trip integrity, and optionally exports as a new artifact.\nExcel operations (each item in `operations` has `op` and optional `sheet`):\n- set_cell: {op, sheet?, cell, value, style?}\n- set_cells: {op, sheet?, cells: {'A1': val, ...}}\n- append_rows: {op, sheet?, rows: [[...], ...], start_col?}\n- sort_rows: {op, sheet?, start_row, end_row, sort_by_column: 'B'|2, order?: 'asc'|'desc', start_col?, end_col?}\n- clear_fill: {op, sheet?, range?: 'A1:P15', cell?: 'A1'} (defaults to full used range)\n- set_cell_style / set_range_style: {op, sheet?, cell|range, style: {font?, fill?, border?, alignment?, number_format?}} (fill: null or {fill_type:'none'} clears fill)\n- set_column_width / set_row_height / merge_cells / unmerge_cells / freeze_panes / add_sheet / remove_sheet / rename_sheet / define_name\nWord operations: replace_text, insert_paragraph, update_paragraph, delete_block, append_section, append_table, update_table_cell, add_tracked_insertion, add_tracked_deletion, add_comment.\nPowerPoint operations:\n- replace_text: {op, find, replace, slide_index?, source_id?, include_masters?: bool} (auto-fits text to prevent box overflow; set `include_masters: true` to also replace static text on Slide Masters/Layouts)\n- update_shape_text: {op, slide_index, source_id?|shape_name?, text?|paragraphs?}\n- update_table_cell: {op, slide_index, table_index?, row, col, text}\n- set_speaker_notes: {op, slide_index, notes}\n- add_slide: {op, heading, layout?, bullets?, text?, metrics?, chart?, table?, columns?, icon_items?, steps?, callout?, image?: {path?|artifact_id?}, insert_at?, theme?, brand?, notes?} (automatically inherits deck theme & Slide Layouts)\n- duplicate_slide: {op, slide_index, insert_at?, copy_notes?, replacements?, shape_updates?, table_updates?, image_path?|image_artifact_id?, notes?}\n- replace_image: {op, slide_index, image_path?|image_artifact_id?, shape_name?|source_id?|image_index?}\n- add_image: {op, slide_index, image_path?|image_artifact_id?, x_in?, y_in?, width_in?, height_in?, fit?, name?}\n- add_icon: {op, slide_index, icon, x_in?, y_in?, size_in?, color?, badge?, badge_color?, name?} (supports corporate slide pack icons when `slide_pack` is passed or a workspace default pack provides a matching `pack:...` icon)\n- update_theme: {op, colors?: {...}, heading_font?, body_font?, theme_name?}\n- delete_slide: {op, slide_index} | reorder_slides: {op, order: [...]}",
+    "inputSchema": {
+      "properties": {
+        "operations": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "output_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slide_pack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "export_artifact": {
+          "default": true,
+          "type": "boolean"
+        },
+        "artifact_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["operations"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_preview_slides",
+    "description": "Render approximate offline PNG/JPEG slide previews of a PowerPoint (.pptx/.potx) deck AND run automated geometric/visual QA (checking text overflow, title/body/table overlap, edge clipping, WCAG contrast, invisible accents, and table cramping). Previews are an offline raster approximation (useful for spotting layout, spacing, clipping, and color issues; font substitution, rotation, picture backgrounds, and native XML charts are approximate). Call this after `office_create(format='pptx')` or `office_mutate` to inspect your slides before delivering. Renders up to 6 slides per call; pass 0-based `slides` (e.g. `[6, 7, 8]`) to inspect remaining slides in longer decks.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slides": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "include_qa": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_slide_pack_inspect",
+    "description": "Inspect an approved corporate PowerPoint slide pack by `slug` or `pack_id` (omit `slide_pack` to inspect this workspace's active default slide pack). Returns its corporate theme colors & fonts, all named Slide Layouts with roles & placeholders, cloneable sample slides (marking icon-library sheets), and searchable accessibility-labeled corporate icons (`icon_query` filters icons by label, alt text, or category). Use returned icon `id` or `label` directly in `office_create` / `office_mutate`.",
+    "inputSchema": {
+      "properties": {
+        "slide_pack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "icon_query": {
+          "default": "",
+          "type": "string"
+        },
+        "include_layouts": {
+          "default": true,
+          "type": "boolean"
+        },
+        "include_icons": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "office_slide_packs",
+    "description": "List and search approved corporate PowerPoint slide packs (global firm defaults and division/group/space variants) available in this workspace. Shows each pack's `slug`, `scope`, whether it is the active `is_effective_default`, `when_to_use` guidance, layout count, theme colors/fonts, and harvested corporate icon categories & sample labels. Pass a pack's `slug` to `office_slide_pack_inspect` to browse its layouts and accessible corporate icons, or to `office_create(format='pptx', slide_pack='<slug>')`.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "python",
+    "description": "Run Python code in this conversation's persistent Python session. Variables, imports, and data frames survive between steps and follow-up questions; files stay in the work folder. Installed libraries: pandas, numpy, pyarrow, duckdb, matplotlib, scipy, statsmodels, numpy_financial, QuantLib, pypdf, pdfplumber, reportlab, openpyxl, lxml, Extend-HQ Office processors, and pre-installed `conclave_helpers` (available inside `python` cells via `import conclave_helpers as ch`: `ch.inspect_files()`, `ch.load_table(path)`, `ch.ExcelReport`, `ch.write_excel(...)`, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall(path, labels, values, totals=[0, -1])` (`totals`: the bars that are totals and not changes, `[]` if none), `ch.save_fig`). Prefer 2-3 cohesive scripts using `conclave_helpers` over many small serial cells or hand-coded styling boilerplate.",
+    "inputSchema": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "timeout": {
+          "default": 120,
+          "type": "integer"
+        }
+      },
+      "required": ["code"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "read_file",
+    "description": "Read a text file from the sandbox's work folder (up to 200 KB). For uploaded room files or library documents use their own tools.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": ["path"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "release",
+    "description": "Shut this conversation's sandbox session down. Unsaved files are lost; snapshot or export first.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "render_deliverable",
+    "description": "Generate a board-ready deliverable (.docx Word memo via extend-pages, .xlsx financial model with live evaluated Excel formulas via DukeSheets, corporate-branded .pptx IC deck with template inheritance, Brand Kits, vector icons, logos, KPI cards, high-DPI charts, styled tables & callouts via extend-slides, or .pdf IC memo) carrying embedded Conclave provenance, and export it as an artifact.\nFor XLSX `tables`: `{name?, columns: [...], rows: [[...]], total_row?: bool}`; `total_row` (off by default) adds a Total row. Give percentages as fractions (0.25) under a header with '%'.\nFor PPTX, pass `template_artifact_id`/`template_path` (corporate `.pptx`/`.potx`), `theme` (preset or Brand Kit dict), `brand` (colors, fonts, logos, footer), and `sections`: `{heading, kicker?, subtitle?, layout?, clone_slide?, metrics?, chart?, table?, columns?, icon_items?, steps?, image?, bullets?, text?, callout?, notes?}`.",
+    "inputSchema": {
+      "properties": {
+        "format": {
+          "enum": ["docx", "xlsx", "pptx", "pdf"],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "default": "",
+          "type": "string"
+        },
+        "template": {
+          "default": "financial_model",
+          "enum": ["financial_model", "ic_memo"],
+          "type": "string"
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tables": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "assumptions": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
+          "default": "institutional"
+        },
+        "brand": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "template_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "template_artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slide_pack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "use_default_slide_pack": {
+          "default": true,
+          "type": "boolean"
+        },
+        "skip_cover": {
+          "default": false,
+          "type": "boolean"
+        },
+        "include_provenance_slide": {
+          "default": false,
+          "type": "boolean"
+        },
+        "filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["format", "title"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "reset",
+    "description": "Start fresh: wipe this conversation's running Python, variables, and working files. The next step will start in a clean sandbox.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "seed_from_parent",
+    "description": "For a subagent: copy named files from your lead's working folder into your own, at the same paths, as they were last saved. You work in a sandbox of your own and don't see your lead's files or variables otherwise. Up to 50 files at once. Your copies are yours to change; your lead's stay as they are.",
+    "inputSchema": {
+      "properties": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["paths"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "snapshot",
+    "description": "Save the whole work folder as an artifact, to restore later with acquire.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "server": "sandbox",
+    "name": "write_file",
+    "description": "Write a text file, such as a script, CSV or markdown, in the sandbox's work folder.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": ["path", "content"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "store1",
+    "name": "aggregate",
+    "description": "Simple sum of one numeric field over records of one kind, grouped by one field. sum_field: ['exposure', 'limit', 'notional', 'pnl']; group_by: ['book', 'desk', 'issuer', 'rating', 'sector']. missing in a group counts records whose figure is not a number, so they are not in its total. Use the query tool instead when you need filters, multiple measures, ratios, share of total, sorting, limits, or history.",
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "sum_field": {
+          "type": "string"
+        },
+        "group_by": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "sum_field", "group_by"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "store1",
+    "name": "export",
+    "description": "Export matching warehouse records as a CSV artifact that the sandbox can load, for charts, models or analysis in Python over many rows. Returns the artifact id, not the rows.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "default": "store1-export.csv",
+          "type": "string"
+        }
+      },
+      "required": ["query"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "store1",
+    "name": "get",
+    "description": "Read one warehouse record by its id, such as one that is cited. Search returns whole records already.",
+    "inputSchema": {
+      "properties": {
+        "record_id": {
+          "type": "string"
+        }
+      },
+      "required": ["record_id"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "store1",
+    "name": "query",
+    "description": "Answer a question of figures from the firm's data warehouse: portfolio and loan book totals, concentration, limit utilization, top holdings, breakdowns by sector, rating or issuer, and changes over time. Flexible analytical query over warehouse records with typed filters, multiple measures, ratios of totals, share of total, HAVING conditions on totals, sorting, limits, and point-in-time/time-series/period-over-period history. kind: ['deal', 'exposure', 'memo', 'note', 'position']. fields: ['as_of', 'book', 'desk', 'exposure', 'issuer', 'limit', 'notional', 'pnl', 'rating', 'record_id', 'sector', 'summary', 'title'] (numeric: ['exposure', 'limit', 'notional', 'pnl']; group_by: ['as_of', 'book', 'desk', 'issuer', 'rating', 'record_id', 'sector', 'title']). filters: [{field, op, value}] with op in ['eq', 'neq', 'in', 'not_in', 'between', 'gt', 'gte', 'lt', 'lte', 'contains', 'is_empty']. measures: [{name, op, field?, weight_field?}] with op in ['sum', 'avg', 'weighted_avg', 'min', 'max', 'count', 'count_distinct', 'median']. ratios: [{name, numerator, denominator, multiply_by?}] computed on aggregated totals (not row averages). share_of_total: [measure_name,...] emits <name>_share. having: [{measure, op, value}]. sort_by: [{field, direction:'asc'|'desc'}]. limit: 1..200. history: as_of ('YYYY-MM-DD'), compare_to ('YYYY-MM-DD' for prior/change/pct_change vs as_of or latest), or series_by (['day', 'month', 'quarter'], optional start_date/end_date). Example: kind='exposure', group_by=['sector'], filters=[{field:'rating',op:'in',value:['BB','BBB']}], measures=[{name:'total_exp',op:'sum',field:'exposure'},{name:'total_lim',op:'sum',field:'limit'}], ratios=[{name:'utilization',numerator:'total_exp',denominator:'total_lim'}], share_of_total=['total_exp'].",
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "measures": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "filters": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "group_by": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ratios": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "share_of_total": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "having": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sort_by": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "type": "integer"
+        },
+        "as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "series_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "start_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "end_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "compare_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["kind", "measures"],
+      "type": "object"
+    }
+  },
+  {
+    "server": "store1",
+    "name": "search",
+    "description": "Full-text search over the firm's data warehouse for records of a company, issuer, deal or position. Returns records with their ids. For totals, rankings, breakdowns or changes over time use the query tool instead. kind: exposure, position, deal, memo, note.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 10,
+          "type": "integer"
+        }
+      },
+      "required": ["query"],
+      "type": "object"
+    }
   }
- }
 ]

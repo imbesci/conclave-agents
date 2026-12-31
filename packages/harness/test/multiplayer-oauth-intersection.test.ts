@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { CoreClient, createConclaveModels, McpBridge, MemoryState, runHarness } from "../src/index.ts";
-import { intersectSharedOAuthResults, isCustomToolAllowed } from "../src/mcp.ts";
+import { intersectSharedOAuthResults } from "../src/mcp/shared-oauth.ts";
+import { isCustomToolAllowed } from "../src/mcp/catalog-listing.ts";
 import { FakeCore } from "./fakes.ts";
 
 describe("multi-member shared-room user_oauth intersection and external read taint", () => {

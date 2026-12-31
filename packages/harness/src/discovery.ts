@@ -285,12 +285,10 @@ export function toolSearchTool(opts: {
         limit,
       );
       const known = new Map([...tools, ...deferred].map((t) => [t.name, t.description]));
-      const rest = [...new Set(deferred.flatMap((t) => opts.domainOf(t.name) ?? []))]
-        .sort()
-        .map((name) => ({
-          name,
-          description: opts.domains(name)?.description || opts.domains(name)?.name || name,
-        }));
+      const rest = [...new Set(deferred.flatMap((t) => opts.domainOf(t.name) ?? []))].sort().map((name) => ({
+        name,
+        description: opts.domains(name)?.description || opts.domains(name)?.name || name,
+      }));
       await opts.onSearch?.(api as Api, query, outcome, context);
       return {
         output: [{ type: "text", text: searchReply(query, outcome, (n) => known.get(n) ?? "", rest) }],

@@ -12,7 +12,7 @@ import {
   pruneToolImages,
   REPLAY_SAFE_TOOLS,
 } from "../src/extension.ts";
-import { McpBridge } from "../src/mcp.ts";
+import { McpBridge } from "../src/mcp/bridge.ts";
 import type { TaskSlidePackCatalogItem } from "../src/core.ts";
 
 const oneLine = (raw: string | undefined, maxLen: number): string =>

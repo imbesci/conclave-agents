@@ -55,7 +55,8 @@ import { defaultThinkingForRole, type PoolModel } from "./delegation.ts";
 import { answerWithMessage, isPassing, QuestionSettled } from "./questions.ts";
 import { settleSlots, SubagentSlots, subagentLimit } from "./slots.ts";
 import { loadFeatureTools } from "./tools/index.ts";
-import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
+import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpTool } from "./mcp/types.ts";
+import { type McpBridge } from "./mcp/bridge.ts";
 import {
   clampThinkingLevel,
   DEFAULT_BEDROCK_MODEL_ID,

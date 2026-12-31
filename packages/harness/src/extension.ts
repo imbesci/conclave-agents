@@ -31,7 +31,8 @@ import { summarizeHistory } from "./compaction.ts";
 import { recordScrubbedException } from "./observability.ts";
 import type { CoreClient, QuestionOutcome, RuntimeConnectorConfig } from "./core.ts";
 import { BrokerUnavailable, CoreHttpError, MintDenied, withToolApprovalContext } from "./core.ts";
-import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpBridge, type McpTool } from "./mcp.ts";
+import { BUILTIN_MCP_SERVERS, type DynamicServerConfig, type McpTool } from "./mcp/types.ts";
+import { type McpBridge } from "./mcp/bridge.ts";
 import {
   ConclaveSubagents,
   deliverableNames,
