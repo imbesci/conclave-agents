@@ -433,7 +433,7 @@ export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: W
     keywords: "word excel powerpoint workbook spreadsheet deck slides pdf code script terminal bash",
   },
   artifacts: {
-    description: "Files in this chat: charts, Markdown memos, HTML or SVG",
+    description: "Interactive charts (rather than PNGs), Markdown memos, HTML or SVG files",
     not: [
       { tool: "diagrams.create", text: "For diagrams and whiteboards, use diagrams." },
       { tool: "pages.publish", text: "When people say \"an artifact\" they mean a web page with its own link: use pages. HTML here is for when they want a file." },
