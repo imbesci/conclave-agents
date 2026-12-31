@@ -62,6 +62,14 @@ it.each(["firm", "task"] as const)("says nothing of saving on pages when that is
   expect(said).not.toMatch(/conclave\.(store|me)|pages\.store|Saving on pages/i);
 });
 
+it("sends somebody who asks for an artifact on to a page, and a sketch to a diagram, only when those are on", async () => {
+  const on = await heard([], ["create artifact"]);
+  for (const word of ["they expect a link they can open: use pages__publish", "prefer diagrams__create"]) expect(on).toContain(word);
+  const off = await heard(["pages.*", "diagrams.*"], ["create artifact"]);
+  expect(off).toContain("Create a versioned room file");
+  expect(off).not.toMatch(/pages__|diagrams__|Excalidraw/);
+});
+
 it("isn't found by what its advice mentions", async () => {
   const said = await heard([], ["change the title of the chart"]);
   expect(said).not.toContain("conclave:NAME");

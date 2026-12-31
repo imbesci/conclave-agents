@@ -450,7 +450,7 @@ export const BUILTIN_DOMAINS: Record<string, Omit<ToolDomain, "not"> & { not?: W
   },
   pages: {
     description: "Interactive web pages and dashboards published at a shareable link",
-    keywords: "website site web app link url publish host html interactive tool list",
+    keywords: "artifact website site web app link url publish host html interactive tool list",
   },
   widgets: {
     description: "Live figures on the person's Home page",
@@ -583,6 +583,8 @@ type Deps = {
   connectorMeta?: ReadonlyMap<string, RuntimeConnectorConfig>;
   /** Every tool's full name (`store1.search`) by the name the model knows it by. Filled by `conclaveExtension`. */
   fullNames?: ReadonlyMap<string, string>;
+  /** What a search goes by for a tool whose description also speaks of others. Filled by `conclaveExtension`. */
+  searchedBy?: Map<string, string>;
   /** When true, tools outside EAGER_LEAD_TOOLS are registered with `deferred: true` for progressive `tool_search`. */
   deferTools?: boolean;
   roomFilesSummary?: string;
@@ -2802,7 +2804,17 @@ function artifactTools(deps: Deps): ToolRegistration[] {
     {
       name: "artifacts.create",
       description:
-        "Create a versioned room artifact (interactive financial chart, sandboxed HTML/SVG brief, structured Markdown memo, or static Mermaid snippet). For whiteboards, diagrams, flowcharts, architecture maps, or entity charts, prefer diagrams__create (interactive collaborative Excalidraw canvas) instead of render_mode='mermaid'. Inherits this task's IFC taint labels and undergoes DLP scanning.",
+        "Create a versioned room file shown in this chat (interactive financial chart, sandboxed HTML/SVG brief, structured Markdown memo, or static Mermaid snippet). Inherits this task's IFC taint labels and undergoes DLP scanning.",
+      descriptionIf: [
+        {
+          tool: "diagrams.create",
+          text: "For whiteboards, diagrams, flowcharts, architecture maps, or entity charts, prefer diagrams__create (interactive collaborative Excalidraw canvas) instead of render_mode='mermaid'.",
+        },
+        {
+          tool: "pages.publish",
+          text: "When somebody asks for \"an artifact\", a page, a dashboard or an app, they expect a link they can open: use pages__publish. Use this one for a chart or memo that belongs in the chat.",
+        },
+      ],
       parameters: obj({
         render_mode: oneOf(["chart", "html", "svg", "mermaid", "markdown"] as [
           "chart",
@@ -2930,6 +2942,7 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
         !eagerCalculatorTool &&
         !eagerDiagramTool,
     );
+  if (spec.descriptionIf) deps.searchedBy?.set(name, spec.description);
   return defineTool<object, JsonValue, GateCheckpoint>({
     name,
     description: withWordsIf(spec.description, spec.descriptionIf, deps.disabledToolPatterns ?? []),
@@ -3026,7 +3039,8 @@ function featureTool(spec: FeatureTool, deps: Deps, opts?: { forceEager?: boolea
 /** Build the extension from the tools the MCP servers declared. */
 export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtension {
   const fullNames = new Map<string, string>();
-  const deps: Deps = { ...given, fullNames };
+  const searchedBy = new Map<string, string>();
+  const deps: Deps = { ...given, fullNames, searchedBy };
   const byName = new Map<string, ToolRegistration>();
   for (const t of tools)
     byName.set(`${t.server}.${t.name}`, bridgeTool(t, deps));
@@ -3041,9 +3055,7 @@ export function conclaveExtension(tools: McpTool[], given: Deps): ConclaveExtens
   if (artRead) byName.set("artifacts.read", maybeDefer(artRead));
   if (artCreate) byName.set("artifacts.create", maybeDefer(artCreate));
   if (artRevise) byName.set("artifacts.revise", maybeDefer(artRevise));
-  const searchedBy = new Map<string, string>();
   for (const spec of deps.featureTools ?? FEATURE_TOOLS) {
-    if (spec.descriptionIf) searchedBy.set(piToolName(...(spec.name.split(".") as [string, string])), spec.description);
     if (!byName.has(spec.name)) byName.set(spec.name, featureTool(spec, deps));
   }
   const memToolList = memoryTools(deps);
