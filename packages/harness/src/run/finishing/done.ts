@@ -1,7 +1,7 @@
 import type { AnsweredRun } from "../state.ts";
 import { AssistantEntry } from "@earendil-works/pi-durable";
 import { ConclaveSeen } from "../../extension/task-documents.ts";
-import { answerText, jsonFromText } from "../answers.ts";
+import { answerText, jsonFromText } from "../answer-text.ts";
 import type { RunOutcome } from "../types.ts";
 
 export async function finishDone({

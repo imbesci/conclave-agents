@@ -1,5 +1,5 @@
 import { AssistantEntry } from "@earendil-works/pi-durable";
-import { answerText } from "../answers.ts";
+import { answerText } from "../answer-text.ts";
 import type { RunConversation, Settled } from "../state.ts";
 
 export async function readAnswerText(

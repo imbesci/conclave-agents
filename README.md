@@ -14,6 +14,8 @@ edge ──POST /v1/runs──▶ agents-api ──▶ core: create task (pinned
                                       finish ──▶ core: deliver (flow check, then the space or the requester)
 ```
 
+Writing code here? Follow [AGENTS.md](AGENTS.md).
+
 ## Layout
 
 | Path | What it is |
