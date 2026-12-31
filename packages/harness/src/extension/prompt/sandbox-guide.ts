@@ -1,4 +1,4 @@
-import { TOOL_SEARCH } from "../../tool-search/types.js";
+import { TOOL_SEARCH } from "../../tool-search/types.ts";
 export function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
   if (!tools.has("sandbox__python")) return undefined;
   const lines = [

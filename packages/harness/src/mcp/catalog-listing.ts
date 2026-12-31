@@ -1,4 +1,4 @@
-import type { Client } from "@modelcontextprotocol/sdk/client";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { mcpLog } from "./log.ts";
 import { type DynamicServerConfig, BUILTIN_MCP_SERVERS } from "./types.ts";
 
