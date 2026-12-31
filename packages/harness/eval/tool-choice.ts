@@ -157,6 +157,12 @@ export const CASES: Case[] = [
     id: "chart-in-chat",
     prompt: "Give me a bar chart of our exposure by sector.",
     want: ["artifacts.create"],
+    avoid: ["pages.publish", "sandbox.export"],
+  },
+  {
+    id: "chart-as-png",
+    prompt: "Make a PNG of a bar chart of our exposure by sector that I can paste into Word.",
+    want: ["sandbox.export"],
     avoid: ["pages.publish"],
   },
   { id: "vague-connector", prompt: "Which supplier bills are still unpaid?", want: ["netsuite.list_rec"] },

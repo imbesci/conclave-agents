@@ -31,7 +31,10 @@ describe("the tools at hand", () => {
       const told = t.system.replace(/<available_tools>[^]*?<\/available_tools>/, "");
       const named = [...told.matchAll(/`([a-z0-9_]+__[a-z0-9_]+)`/g)].map((m) => m[1]!);
       expect(named).toContain("sandbox__load_data");
-      expect(t.offered).toEqual(expect.arrayContaining(named));
+      expect(told).toMatch(
+        /Asked for a chart, make it with `artifacts__create`[^\n]*load it with `tool_search`/,
+      );
+      expect(t.offered).toEqual(expect.arrayContaining(named.filter((n) => n !== "artifacts__create")));
     }
   });
 
