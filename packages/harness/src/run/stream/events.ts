@@ -1,4 +1,3 @@
-import type { CoreClient } from "../../core/client/client.ts";
+import type { StreamEvent } from "../../core/records/stream-events.ts";
 
-export type StreamEvent = Parameters<CoreClient["pushStream"]>[1];
 export const EPHEMERAL_STREAM_KINDS = new Set<StreamEvent["kind"]>(["token", "thinking", "writing"]);

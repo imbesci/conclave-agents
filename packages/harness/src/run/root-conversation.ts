@@ -1,29 +1,14 @@
-import type { Context } from "@earendil-works/chord/context";
-import { Harness, ROOT_CONVERSATION_ID, type Conversation, type ModelRef } from "@earendil-works/pi-durable";
-import type { RuntimeConfigSnapshot } from "../core/settings.ts";
-import type { TaskRecord } from "../core/records/tasks.ts";
+import { ROOT_CONVERSATION_ID, type ModelRef } from "@earendil-works/pi-durable";
 import { SUBMIT_RESULT } from "../extension/platform-tools/submit-result.ts";
-import type { RunInput, RunOutcome } from "./types.ts";
-import { type AgentDefinition, modeInstructions } from "@conclave/agent-defs";
+import type { RunOutcome } from "./types.ts";
+import { modeInstructions } from "@conclave/agent-defs";
 import { ConclaveTask } from "../extension/task-documents.ts";
 import { forRun } from "../extension/tool-rules/child-tools.ts";
 import type { ConclaveExtension } from "../extension/types.ts";
 import type { ThinkingLevel } from "../models/thinking.ts";
-import type { ModelChoice } from "./state.ts";
+import type { ModelChoice, OpenRun, RunConversation } from "./state.ts";
 
-export async function submitPrompt({
-  input,
-  context,
-  task,
-  resultSchema,
-  root,
-}: {
-  input: RunInput;
-  context: Context;
-  task: TaskRecord;
-  resultSchema: Record<string, unknown> | undefined;
-  root: Conversation;
-}) {
+export async function submitPrompt({ input, context, task, resultSchema, root }: RunConversation) {
   const submission = await root.submit(
     {
       type: "input",
@@ -36,36 +21,24 @@ export async function submitPrompt({
   );
   return submission;
 }
-export async function openRootConversation({
-  input,
-  context,
-  task,
-  isWorkflow,
-  def,
-  rtCfg,
-  choice,
-  resolveThinkingLevelForRole,
-  precheckedRootModel,
-  useDeferredDiscovery,
-  resolveInstructionsForRole,
-  conclave,
-  harness,
-}: {
-  input: RunInput;
-  context: Context;
-  task: TaskRecord;
-  isWorkflow: boolean;
-  def: AgentDefinition;
-  rtCfg: RuntimeConfigSnapshot | undefined;
+export type RootSetup = {
   choice: ModelChoice;
-  resolveThinkingLevelForRole: (role: string, ref: ModelRef) => ThinkingLevel | undefined;
-  precheckedRootModel: ModelRef;
-  useDeferredDiscovery: boolean;
-  resolveInstructionsForRole: (role: string) => string;
   conclave: ConclaveExtension;
-  harness: Harness;
-}) {
-  const rootModel = precheckedRootModel;
+  resolveThinkingLevelForRole: (role: string, ref: ModelRef) => ThinkingLevel | undefined;
+  resolveInstructionsForRole: (role: string) => string;
+  useDeferredDiscovery: boolean;
+};
+
+export async function openRootConversation(
+  { input, context, task, isWorkflow, def, rtCfg, precheckedRootModel: rootModel, harness }: OpenRun,
+  {
+    choice,
+    conclave,
+    resolveThinkingLevelForRole,
+    resolveInstructionsForRole,
+    useDeferredDiscovery,
+  }: RootSetup,
+) {
   const rootThinking = resolveThinkingLevelForRole(def.role, rootModel);
   const rootInstructions = [
     resolveInstructionsForRole(def.role).trim(),
@@ -102,5 +75,5 @@ export async function openRootConversation({
       });
     },
   });
-  return { rootModel, root };
+  return { root };
 }

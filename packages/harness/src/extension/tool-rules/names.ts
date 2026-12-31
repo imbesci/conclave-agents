@@ -7,13 +7,6 @@ export const MEMORY_SEARCH = piToolName("memory", "search");
 export const MEMORY_REMEMBER = piToolName("memory", "remember");
 export const MEMORY_UPDATE = piToolName("memory", "update");
 export const MEMORY_REQUEST_REMOVAL = piToolName("memory", "request_removal");
-const MEMORY_ALL_NAMES = new Set([
-  MEMORY_READ,
-  MEMORY_SEARCH,
-  MEMORY_REMEMBER,
-  MEMORY_UPDATE,
-  MEMORY_REQUEST_REMOVAL,
-]);
 export const MEMORY_WRITE_NAMES = new Set([MEMORY_REMEMBER, MEMORY_UPDATE, MEMORY_REQUEST_REMOVAL]);
 export function piToolName(server: string, tool: string): string {
   const safeServer = server.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 24);

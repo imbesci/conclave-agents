@@ -1,8 +1,5 @@
-import type { Context } from "@earendil-works/chord/context";
-import type { Harness } from "@earendil-works/pi-durable";
 import { RunInterrupted } from "./interruptions.ts";
-import type { RunTimers, RunFlags, Submission } from "./state.ts";
-import type { RunDeps } from "./types.ts";
+import type { OpenRun, Submission } from "./state.ts";
 
 export function createSubmissionWaiter({
   context,
@@ -12,15 +9,7 @@ export function createSubmissionWaiter({
   harness,
   run,
   freeSlots,
-}: {
-  context: Context;
-  deps: RunDeps;
-  stopping: AbortController;
-  timers: RunTimers;
-  harness: Harness;
-  run: RunFlags;
-  freeSlots: () => Promise<boolean>;
-}) {
+}: OpenRun & { freeSlots: () => Promise<boolean> }) {
   const waitFor = (sent: Submission) =>
     new Promise<Awaited<ReturnType<Submission["wait"]>> | undefined>((resolve, reject) => {
       run.onInterrupt = () => {

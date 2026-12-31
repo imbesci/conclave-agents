@@ -1,10 +1,6 @@
-import type { AgentDefinition } from "@conclave/agent-defs";
-import type { Context } from "@earendil-works/chord/context";
-import type { Harness, Conversation } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core/records/tasks.ts";
+import type { RunConversation } from "../state.ts";
 import { answerWithMessage, isPassing } from "../../questions/answering.ts";
-import type { RunFlags, Submission, FollowUps } from "../state.ts";
-import type { RunDeps } from "../types.ts";
+import type { Submission, FollowUps } from "../state.ts";
 import { createChildSteering } from "./children.ts";
 import type { SteerIn } from "./types.ts";
 
@@ -20,54 +16,7 @@ export function createSteering({
   run,
   root,
   enqueueStream,
-}: {
-  context: Context;
-  task: TaskRecord;
-  isWorkflow: boolean;
-  isBackground: boolean;
-  deps: RunDeps;
-  def: AgentDefinition;
-  inTurn: <T>(work: () => Promise<T>) => Promise<T>;
-  harness: Harness;
-  run: RunFlags;
-  root: Conversation;
-  enqueueStream: (
-    ev: Parameters<
-      NonNullable<
-        (
-          taskId: string,
-          event: {
-            kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
-            seq?: number;
-            role?: string;
-            child_task_id?: string;
-            title?: string;
-            started_at?: string;
-            ended_at?: string;
-            text?: string;
-            delta?: string;
-            thinking?: string;
-            reset?: boolean;
-            step_id?: string;
-            tool?: string;
-            label?: string;
-            status?: string;
-            args_preview?: string;
-            detail?: string;
-            error?: string;
-            steer_id?: string;
-            author?: string;
-            applied?: boolean;
-            mode?: "steer" | "follow_up";
-            lines?: number;
-            chars?: number;
-            preview?: string;
-          },
-        ) => Promise<void>
-      >
-    >[1],
-  ) => void;
-}) {
+}: RunConversation) {
   const answersQuestion = async (s: SteerIn): Promise<boolean> => {
     if (task.can_ask === undefined || isBackground || isWorkflow) return false;
     for (let n = 1; ; n++) {

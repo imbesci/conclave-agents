@@ -1,4 +1,5 @@
-import { type StreamEvent, EPHEMERAL_STREAM_KINDS } from "./events.ts";
+import type { StreamEvent } from "../../core/records/stream-events.ts";
+import { EPHEMERAL_STREAM_KINDS } from "./events.ts";
 
 export class StreamCoalescer {
   private readonly send: (taskId: string, event: StreamEvent) => Promise<void>;

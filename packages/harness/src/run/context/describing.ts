@@ -1,3 +1,5 @@
+import type { CoreClient } from "../../core/client/client.ts";
+import type { LoadedHistory, LoadedRoomFiles, LoadedSkills } from "./loading.ts";
 import type { RuntimeConfigSnapshot } from "../../core/settings.ts";
 import type { TaskCalculatorCatalogItem, TaskSlidePackCatalogItem } from "../../core/records/calculators.ts";
 import type { TaskMemoryContextPack } from "../../core/records/memory.ts";
@@ -31,63 +33,13 @@ export function describeRoom({
 }: {
   noticed: NoticedOnTheWay;
   rtCfg: RuntimeConfigSnapshot | undefined;
-  roomFiles:
-    | never[]
-    | {
-        artifact_id: string;
-        name: string;
-        kind: string;
-        size_bytes: number | null;
-        page_count: number | null;
-        uploaded_by: string | null;
-        meta?: Record<string, unknown>;
-        text_state?: string;
-        notice?: string;
-      }[];
-  taskSkills:
-    | never[]
-    | {
-        skill_id: string;
-        slug: string;
-        scope: string;
-        kind: string;
-        name: string;
-        description: string;
-        preferred_role: string;
-        tags: string[];
-      }[];
+  roomFiles: LoadedRoomFiles;
+  taskSkills: LoadedSkills;
   taskCalculators: TaskCalculatorCatalogItem[];
   taskSlidePacks: TaskSlidePackCatalogItem[];
-  historyRes:
-    | {
-        turns: {
-          message_id: string;
-          role: "user" | "assistant";
-          author: string;
-          author_name: string;
-          text: string;
-          created_at: string;
-          trusted_requester?: boolean;
-          is_steer?: boolean;
-          to_people?: boolean;
-        }[];
-        truncated: boolean;
-        earlier_messages_hidden?: boolean;
-      }
-    | { turns: never[]; truncated: boolean; earlier_messages_hidden: boolean };
+  historyRes: LoadedHistory;
   memoryPack: TaskMemoryContextPack | undefined;
-  pinnedMemRes: {
-    memories: {
-      memory_id: string;
-      title: string;
-      body: string;
-      created_by: string;
-      created_by_name?: string;
-      created_at?: string;
-    }[];
-    total_count: number;
-    truncated: boolean;
-  };
+  pinnedMemRes: Awaited<ReturnType<CoreClient["listTaskMemories"]>>;
 }) {
   const roomFilesSummary = describeRoomFiles(roomFiles);
 

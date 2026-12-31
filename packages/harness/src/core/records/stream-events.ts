@@ -1,0 +1,27 @@
+export type StreamEvent = {
+  kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
+  seq?: number;
+  role?: string;
+  child_task_id?: string;
+  title?: string;
+  started_at?: string;
+  ended_at?: string;
+  text?: string;
+  delta?: string;
+  thinking?: string;
+  reset?: boolean;
+  step_id?: string;
+  tool?: string;
+  label?: string;
+  status?: string;
+  args_preview?: string;
+  detail?: string;
+  error?: string;
+  steer_id?: string;
+  author?: string;
+  applied?: boolean;
+  mode?: "steer" | "follow_up";
+  lines?: number;
+  chars?: number;
+  preview?: string;
+};

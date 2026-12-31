@@ -1,3 +1,4 @@
+import type { StreamEvent } from "../records/stream-events.ts";
 import type { TaskRecord } from "../records/tasks.ts";
 import { CoreConnection } from "./connection.ts";
 
@@ -140,36 +141,7 @@ export class CoreTaskCalls extends CoreConnection {
     return this.ok("GET", `/v1/tasks/${taskId}/label-set`);
   }
 
-  async pushStream(
-    taskId: string,
-    event: {
-      kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
-      seq?: number;
-      role?: string;
-      child_task_id?: string;
-      title?: string;
-      started_at?: string;
-      ended_at?: string;
-      text?: string;
-      delta?: string;
-      thinking?: string;
-      reset?: boolean;
-      step_id?: string;
-      tool?: string;
-      label?: string;
-      status?: string;
-      args_preview?: string;
-      detail?: string;
-      error?: string;
-      steer_id?: string;
-      author?: string;
-      applied?: boolean;
-      mode?: "steer" | "follow_up";
-      lines?: number;
-      chars?: number;
-      preview?: string;
-    },
-  ): Promise<void> {
+  async pushStream(taskId: string, event: StreamEvent): Promise<void> {
     try {
       await fetch(`${this.sessionUrl}/v1/tasks/${taskId}/stream`, {
         method: "POST",

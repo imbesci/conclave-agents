@@ -1,7 +1,7 @@
+import type { OpenRun } from "./state.ts";
 import { UsageDoc, type Conversation, type Harness, type UsageState } from "@earendil-works/pi-durable";
 import type { RunOutcome, TaskUsageSummary } from "./types.ts";
 import type { Context } from "@earendil-works/chord/context";
-import type { TaskRecord } from "../core/records/tasks.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 
 export function summarizeUsage(
@@ -78,13 +78,7 @@ export async function refuseWhenBudgetSpent({
   tokenBudget,
   harness,
   captureUsage,
-}: {
-  context: Context;
-  task: TaskRecord;
-  tokenBudget: number | null;
-  harness: Harness;
-  captureUsage: (exceeded?: boolean) => Promise<TaskUsageSummary>;
-}): Promise<RunOutcome | undefined> {
+}: OpenRun): Promise<RunOutcome | undefined> {
   if (tokenBudget !== null) {
     let priorSpent = false;
     try {
@@ -109,6 +103,22 @@ export async function refuseWhenBudgetSpent({
     }
   }
   return undefined;
+}
+export function usageCapture({
+  harness,
+  context,
+  startedAt,
+  tokenBudget,
+}: {
+  harness: Harness;
+  context: Context;
+  startedAt: number;
+  tokenBudget: number | null;
+}) {
+  return async (exceeded = false): Promise<TaskUsageSummary> => {
+    const raw = await harness.usage(context).catch(() => undefined);
+    return summarizeUsage(raw, startedAt, tokenBudget, exceeded);
+  };
 }
 export function usageRecorderFor(
   context: Context,

@@ -7,11 +7,10 @@ import { isProviderAuthError, failureReason } from "../../models/failures.ts";
 import { type ModelsInForce, enabledModelPool } from "../../models/in-force.ts";
 import { type ConclaveModels } from "../../models/types.ts";
 import { runLog } from "../log.ts";
-import type { RunDeps } from "../types.ts";
 import type { DelegationConfig } from "./delegation-config.ts";
 
 export function createModelPool({
-  allDeps,
+  sharedCore,
   task,
   rtCfg,
   activeModels,
@@ -22,7 +21,7 @@ export function createModelPool({
   resolveModelForTier,
   precheckedRootModel,
 }: {
-  allDeps: RunDeps;
+  sharedCore: CoreClient;
   task: TaskRecord;
   rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
   activeModels: ConclaveModels;
@@ -66,7 +65,7 @@ export function createModelPool({
   const explainFailure = (reason: string, detail: unknown, ref: ModelRef | undefined): string => {
     if (reason === "model_error") {
       if (ref?.provider === "openrouter" && isProviderAuthError(detail)) {
-        allDeps.core.invalidateProviderSecret?.("openrouter");
+        sharedCore.invalidateProviderSecret?.("openrouter");
       }
       runLog.warn(`${ref?.modelId ?? "the model"} failed in task ${task.task_id}`, {
         event: "harness.model_error",

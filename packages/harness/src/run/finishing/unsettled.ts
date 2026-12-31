@@ -1,10 +1,7 @@
-import type { Context } from "@earendil-works/chord/context";
-import type { Harness, Conversation } from "@earendil-works/pi-durable";
+import type { AnsweredRun } from "../state.ts";
 import { ApprovalDecided } from "../../extension/task-documents.ts";
 import { QuestionSettled } from "../../questions/tool.ts";
-import type { RunFlags, RunAnswer } from "../state.ts";
-import type { StreamCoalescer } from "../stream/coalescer.ts";
-import type { TaskUsageSummary, RunOutcome } from "../types.ts";
+import type { RunOutcome } from "../types.ts";
 import { tokenBudgetReason, countedTokens } from "../usage.ts";
 
 export async function finishUnsettled({
@@ -17,52 +14,7 @@ export async function finishUnsettled({
   root,
   enqueueStream,
   outcome,
-}: {
-  context: Context;
-  coalescer: StreamCoalescer;
-  tokenBudget: number | null;
-  harness: Harness;
-  run: RunFlags;
-  captureUsage: (exceeded?: boolean) => Promise<TaskUsageSummary>;
-  root: Conversation;
-  enqueueStream: (
-    ev: Parameters<
-      NonNullable<
-        (
-          taskId: string,
-          event: {
-            kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
-            seq?: number;
-            role?: string;
-            child_task_id?: string;
-            title?: string;
-            started_at?: string;
-            ended_at?: string;
-            text?: string;
-            delta?: string;
-            thinking?: string;
-            reset?: boolean;
-            step_id?: string;
-            tool?: string;
-            label?: string;
-            status?: string;
-            args_preview?: string;
-            detail?: string;
-            error?: string;
-            steer_id?: string;
-            author?: string;
-            applied?: boolean;
-            mode?: "steer" | "follow_up";
-            lines?: number;
-            chars?: number;
-            preview?: string;
-          },
-        ) => Promise<void>
-      >
-    >[1],
-  ) => void;
-  outcome: RunAnswer;
-}): Promise<RunOutcome | undefined> {
+}: AnsweredRun): Promise<RunOutcome | undefined> {
   if (run.abortedByTokenBudget && tokenBudget !== null) {
     return {
       kind: "failed",

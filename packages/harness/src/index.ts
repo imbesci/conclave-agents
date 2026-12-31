@@ -59,7 +59,7 @@ export { runHarness } from "./run/run-harness.ts";
 export { RunInterrupted, ServerUnavailable } from "./run/interruptions.ts";
 export { StreamCoalescer } from "./run/stream/coalescer.ts";
 export { type RunDeps, type RunInput, type RunOutcome, type TaskUsageSummary } from "./run/types.ts";
-export { type StreamEvent } from "./run/stream/events.ts";
+export { type StreamEvent } from "./core/records/stream-events.ts";
 export {
   buildTitleUserMessage,
   MAX_TITLE_PROMPT_CHARS,

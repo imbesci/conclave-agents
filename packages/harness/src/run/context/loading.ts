@@ -1,29 +1,20 @@
+import type { Assignment } from "../state.ts";
 import { toolMatches } from "@conclave/agent-defs";
 import { type CoreClient } from "../../core/client/client.ts";
 import { CoreHttpError } from "../../core/errors.ts";
-import { type TaskRecord } from "../../core/records/tasks.ts";
 import {
   type TaskCalculatorCatalogItem,
   type TaskSlidePackCatalogItem,
 } from "../../core/records/calculators.ts";
 import { type TaskMemoryContextPack } from "../../core/records/memory.ts";
 import { runLog } from "../log.ts";
-import type { NoticedOnTheWay } from "../state.ts";
-import type { RunInput, RunDeps } from "../types.ts";
 
-export function fetchRoomContext({
-  input,
-  task,
-  isBackground,
-  deps,
-  noticed,
-}: {
-  input: RunInput;
-  task: TaskRecord;
-  isBackground: boolean;
-  deps: RunDeps;
-  noticed: NoticedOnTheWay;
-}) {
+export type LoadedMemory = {
+  pack?: TaskMemoryContextPack;
+  legacyPinned?: Awaited<ReturnType<CoreClient["listTaskMemories"]>>;
+};
+
+export function fetchRoomContext({ input, task, isBackground, deps, noticed }: Assignment) {
   const handleInitErr =
     <T>(label: string, fallback: T) =>
     (err: unknown): T => {
@@ -64,10 +55,7 @@ export function fetchRoomContext({
     }
   };
 
-  const loadMemoryContext = async (): Promise<{
-    pack?: TaskMemoryContextPack;
-    legacyPinned?: Awaited<ReturnType<CoreClient["listTaskMemories"]>>;
-  }> => {
+  const loadMemoryContext = async (): Promise<LoadedMemory> => {
     if (!wantMemories) return {};
     if (deps.core.getTaskMemoryContext) {
       try {
@@ -110,3 +98,7 @@ export function fetchRoomContext({
   ]);
   return roomContextPromise;
 }
+type RoomContext = Awaited<ReturnType<typeof fetchRoomContext>>;
+export type LoadedRoomFiles = RoomContext[0];
+export type LoadedSkills = RoomContext[2];
+export type LoadedHistory = RoomContext[5];

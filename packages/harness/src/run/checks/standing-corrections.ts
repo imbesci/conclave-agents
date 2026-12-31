@@ -1,154 +1,81 @@
-import type { Context } from "@earendil-works/chord/context";
-import { type ModelRef, type Conversation, AssistantEntry } from "@earendil-works/pi-durable";
-import type { CoreClient } from "../../core/client/client.ts";
-import type { TaskRecord } from "../../core/records/tasks.ts";
-import { isWholeAnswer } from "../../prompt-notes/house-calculators.ts";
 import {
-  type StandingCorrectionItem,
-  checkStandingCorrections,
   buildCorrectionRetryPrompt,
+  checkStandingCorrections,
+  type CorrectionViolation,
+  type StandingCorrectionItem,
 } from "../../memory/standing-corrections.ts";
-import type { ConclaveModels } from "../../models/types.ts";
+import { isWholeAnswer } from "../../prompt-notes/house-calculators.ts";
 import { resolveTitleModel } from "../../session-title/model.ts";
-import { answerText } from "../answers.ts";
-import type { RunFlags, Submission, Settled, RunAnswer } from "../state.ts";
-import type { RunDeps } from "../types.ts";
+import type { AnsweredRun, Settled } from "../state.ts";
+import { readAnswerText } from "./reading-answers.ts";
 
-export async function enforceStandingCorrections({
-  context,
-  task,
-  isBackground,
-  resultSchema,
-  deps,
-  rtCfg,
-  activeModels,
-  effectiveProvider,
-  standingCorrectionsItems,
-  precheckedRootModel,
-  stopping,
-  run,
-  root,
-  enqueueStream,
-  waitFor,
-  outcome,
-  stoppedEarly,
-}: {
-  context: Context;
-  task: TaskRecord;
-  isBackground: boolean;
-  resultSchema: Record<string, unknown> | undefined;
-  deps: RunDeps;
-  rtCfg: Awaited<ReturnType<CoreClient["runtimeConfig"]>>;
-  activeModels: ConclaveModels;
-  effectiveProvider: string;
-  standingCorrectionsItems: StandingCorrectionItem[];
-  precheckedRootModel: ModelRef;
-  stopping: AbortController;
-  run: RunFlags;
-  root: Conversation;
-  enqueueStream: (
-    ev: Parameters<
-      NonNullable<
-        (
-          taskId: string,
-          event: {
-            kind: "token" | "thinking" | "writing" | "activity" | "steer" | "clear";
-            seq?: number;
-            role?: string;
-            child_task_id?: string;
-            title?: string;
-            started_at?: string;
-            ended_at?: string;
-            text?: string;
-            delta?: string;
-            thinking?: string;
-            reset?: boolean;
-            step_id?: string;
-            tool?: string;
-            label?: string;
-            status?: string;
-            args_preview?: string;
-            detail?: string;
-            error?: string;
-            steer_id?: string;
-            author?: string;
-            applied?: boolean;
-            mode?: "steer" | "follow_up";
-            lines?: number;
-            chars?: number;
-            preview?: string;
-          },
-        ) => Promise<void>
-      >
-    >[1],
-  ) => void;
-  waitFor: (sent: Submission) => Promise<Settled | undefined>;
-  outcome: RunAnswer;
-  stoppedEarly: () => boolean;
-}) {
+export async function enforceStandingCorrections(answered: AnsweredRun) {
+  const { outcome, stoppedEarly } = answered;
   outcome.correctionWarnings = undefined;
-  if (
+  if (!isPersonalAnswer(answered) || stoppedEarly()) return;
+
+  const corrections = await correctionsInForce(answered);
+  if (!corrections.length) return;
+
+  const judge = correctionJudge(answered);
+  const firstText = await readAnswerText(answered, outcome.settled);
+  const first = await checkStandingCorrections(corrections, firstText, judge);
+  if (!first.violated) return;
+
+  const retried = await askForCorrection(answered, first.violations, corrections);
+  if (retried?.status !== "done" || retried.type !== "input" || stoppedEarly()) {
+    outcome.correctionWarnings = first.violations;
+    return;
+  }
+  const secondText = await readAnswerText(answered, retried);
+  const second = await checkStandingCorrections(corrections, secondText, judge);
+  if (!isWholeAnswer(secondText, firstText)) {
+    outcome.correctionWarnings = first.violations;
+    return;
+  }
+  outcome.settled = retried;
+  if (second.violated) outcome.correctionWarnings = second.violations;
+}
+
+function isPersonalAnswer({ outcome, resultSchema, task, isBackground }: AnsweredRun): boolean {
+  return (
     outcome.settled?.status === "done" &&
     outcome.settled.type === "input" &&
     !resultSchema &&
     !task.parent_task_id &&
-    !isBackground &&
-    !stoppedEarly()
-  ) {
-    const liveCorrections: StandingCorrectionItem[] =
-      (await deps.core
-        .listTaskCorrections?.(task.task_id)
-        .then((r) => r.corrections)
-        .catch(() => undefined)) ?? standingCorrectionsItems;
-    if (liveCorrections.length > 0) {
-      const answerOf = async (s: NonNullable<typeof outcome.settled>) =>
-        s.status === "done" && s.type === "input" && s.answer !== undefined
-          ? answerText((await root.commit((tx) => tx.entry(AssistantEntry, s.answer), context))?.model?.[0])
-          : "";
-      const judgeModel =
-        effectiveProvider !== "conclave-scripted"
-          ? resolveTitleModel(activeModels, effectiveProvider, rtCfg, precheckedRootModel.modelId)
-          : undefined;
-      const judgeOpts = judgeModel
-        ? { models: activeModels.models, model: judgeModel, signal: stopping.signal }
-        : undefined;
-      const firstText = await answerOf(outcome.settled);
-      const check1 = await checkStandingCorrections(liveCorrections, firstText, judgeOpts);
-      if (check1.violated) {
-        const corrReqId = `conclave:${task.task_id}:standing-corrections:${outcome.checkCycle}`;
-        const alreadySent = await root
-          .commit((tx) => tx.submissionByRequest(root.id, corrReqId), context)
-          .catch(() => undefined);
-        if (!alreadySent) {
-          clearTimeout(run.streamFlushTimer);
-          enqueueStream({ kind: "clear" });
-          const retrySub = await root
-            .submit(
-              {
-                type: "input",
-                content: buildCorrectionRetryPrompt(check1.violations, liveCorrections),
-                requestId: corrReqId,
-              },
-              context,
-            )
-            .catch(() => undefined);
-          const retried = retrySub ? await waitFor(retrySub) : undefined;
-          if (retried?.status === "done" && retried.type === "input" && !stoppedEarly()) {
-            const secondText = await answerOf(retried);
-            const check2 = await checkStandingCorrections(liveCorrections, secondText, judgeOpts);
-            if (isWholeAnswer(secondText, firstText)) {
-              outcome.settled = retried;
-              if (check2.violated) outcome.correctionWarnings = check2.violations;
-            } else {
-              outcome.correctionWarnings = check1.violations;
-            }
-          } else {
-            outcome.correctionWarnings = check1.violations;
-          }
-        } else {
-          outcome.correctionWarnings = check1.violations;
-        }
-      }
-    }
-  }
+    !isBackground
+  );
+}
+
+async function correctionsInForce({ deps, task, standingCorrectionsItems }: AnsweredRun) {
+  const live = await deps.core
+    .listTaskCorrections?.(task.task_id)
+    .then((r): StandingCorrectionItem[] => r.corrections)
+    .catch(() => undefined);
+  return live ?? standingCorrectionsItems;
+}
+
+function correctionJudge(answered: AnsweredRun) {
+  const { effectiveProvider, activeModels, rtCfg, precheckedRootModel, stopping } = answered;
+  if (effectiveProvider === "conclave-scripted") return undefined;
+  const model = resolveTitleModel(activeModels, effectiveProvider, rtCfg, precheckedRootModel.modelId);
+  return model ? { models: activeModels.models, model, signal: stopping.signal } : undefined;
+}
+
+async function askForCorrection(
+  { root, context, task, run, outcome, enqueueStream, waitFor }: AnsweredRun,
+  violations: CorrectionViolation[],
+  corrections: StandingCorrectionItem[],
+): Promise<Settled | undefined> {
+  const requestId = `conclave:${task.task_id}:standing-corrections:${outcome.checkCycle}`;
+  const alreadySent = await root
+    .commit((tx) => tx.submissionByRequest(root.id, requestId), context)
+    .catch(() => undefined);
+  if (alreadySent) return undefined;
+
+  clearTimeout(run.streamFlushTimer);
+  enqueueStream({ kind: "clear" });
+  const content = buildCorrectionRetryPrompt(violations, corrections);
+  const retry = await root.submit({ type: "input", content, requestId }, context).catch(() => undefined);
+  return retry ? waitFor(retry) : undefined;
 }

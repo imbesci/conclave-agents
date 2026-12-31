@@ -1,9 +1,7 @@
-import type { AgentDefinition } from "@conclave/agent-defs";
-import type { Context } from "@earendil-works/chord/context";
-import type { Harness, Conversation } from "@earendil-works/pi-durable";
-import type { TaskRecord } from "../../core/records/tasks.ts";
-import type { WritingState, RunFlags, StreamProgress } from "../state.ts";
-import type { RunDeps } from "../types.ts";
+import type { StreamEvent } from "../../core/records/stream-events.ts";
+import type { OpenRun } from "../state.ts";
+import type { Conversation } from "@earendil-works/pi-durable";
+import type { StreamProgress } from "../state.ts";
 import { WRITING_EVERY_MS, writingOf } from "./writing-preview.ts";
 
 function createStreamWriter({
@@ -12,13 +10,7 @@ function createStreamWriter({
   deps,
   def,
   run,
-}: {
-  task: TaskRecord;
-  progress: WritingState;
-  deps: RunDeps;
-  def: AgentDefinition;
-  run: RunFlags;
-}) {
+}: Pick<OpenRun, "task" | "progress" | "deps" | "def" | "run">) {
   const stream: StreamProgress = {
     lastSeq: 0,
     lastSentText: "",
@@ -30,7 +22,7 @@ function createStreamWriter({
   };
   const nextSeq = () => (stream.lastSeq = Math.max(stream.lastSeq + 1, Date.now() * 1000));
 
-  const enqueueStream = (ev: Parameters<NonNullable<typeof deps.core.pushStream>>[1]) => {
+  const enqueueStream = (ev: StreamEvent) => {
     void deps.core.pushStream?.(task.root_task_id, ev);
   };
   const flushStream = () => {
@@ -139,16 +131,7 @@ export async function streamConversation({
   harness,
   run,
   root,
-}: {
-  context: Context;
-  task: TaskRecord;
-  progress: WritingState;
-  deps: RunDeps;
-  def: AgentDefinition;
-  harness: Harness;
-  run: RunFlags;
-  root: Conversation;
-}) {
+}: OpenRun & { root: Conversation }) {
   const { nextSeq, enqueueStream, handleView } = createStreamWriter({ task, progress, deps, def, run });
   const obs = await harness
     .observeConversation(
