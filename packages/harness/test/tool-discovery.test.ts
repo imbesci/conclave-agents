@@ -339,7 +339,7 @@ describe("the directory in the prompt", () => {
 
   it("says what a domain is not for, which a search doesn't go by", () => {
     expect(toolDirectory(["artifacts__create"], domainOf, domains)[0]).toContain(
-      'HTML or SVG. For diagrams and whiteboards, use diagrams. When people say "an artifact" they mean a web page with its own link: use pages. HTML here is for when they want a file. Tools:',
+      'HTML or SVG files. For diagrams and whiteboards, use diagrams. When people say "an artifact" they mean a web page with its own link: use pages. HTML here is for when they want a file. Tools:',
     );
     const { load } = find("whiteboards");
     expect(load[0]).toBe("diagrams__create");
