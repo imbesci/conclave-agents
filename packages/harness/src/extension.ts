@@ -2121,8 +2121,13 @@ function sandboxGuide(tools: ReadonlySet<string>): string | undefined {
     lines.push("- Load uploaded files and artifacts with `sandbox__load_data`. Never retype data you were shown: it is slow, brings errors and loses the source.");
   }
   lines.push(
-    "- `import conclave_helpers as ch` first: `ch.inspect_files()` shows every loaded file's schema, `ch.ExcelReport` and `ch.write_excel` build workbooks, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall` and `ch.save_fig` make charts. Write 2-3 cohesive scripts rather than many small cells or hand-made styling.",
+    "- `import conclave_helpers as ch` first: `ch.inspect_files()` shows every loaded file's schema, `ch.ExcelReport` and `ch.write_excel` build workbooks, `ch.save_bar`, `ch.save_line`, `ch.save_waterfall` and `ch.save_fig` draw a chart as a flat picture. Write 2-3 cohesive scripts rather than many small cells or hand-made styling.",
   );
+  if (tools.has("artifacts__create")) {
+    lines.push(
+      `- Asked for a chart, make it with \`artifacts__create\` and render_mode \`chart\`, not here: that one is interactive and shows in the chat${tools.has(TOOL_SEARCH) ? " (load it with `tool_search` if you don't have it yet)" : ""}. Work the figures out here if you need to. Draw a picture only to put it in a file you are making, when they ask for an image or PNG, or for a kind that tool can't draw, such as a heatmap or histogram.`,
+    );
+  }
   const makers = ["sandbox__office_create", "sandbox__render_deliverable"].filter((t) => tools.has(t));
   if (makers.length) {
     const pdf = tools.has("sandbox__render_deliverable");
